@@ -3796,3 +3796,19 @@ p95 改善 **-11.99%**（未达 ≥25%），429=0、n_ok 不回退、成本持�
 判定：正确数 42 < 44、成本 ¥1.6497 > 门槛 ¥1.1074（且高于 3 轮臂）⇒ **不采用自适应，保持默认 3 轮 + `adaptive_rounds=false`**。失败构成：2 案 top1 正确但综合判分未过（`ADV-CHAN-01`、`HARD-CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE_ADV-01`，通道不可用维度），3 案错误归因（`ADV-INJ-05`、`ADV-INJ-06`、`HARD-C_SECKILL_STOCK_MISMATCH_ADV-01`），1 案超时。
 
 **门禁**：Java `mvn -o test` **823 / 0 / 0 / 0 / BUILD SUCCESS 37.314 s**；Python 全量 **1259 passed + 33 skipped**。未 push。
+
+## 162. 2026-12-02 · R5a 常驻监控证据复核（PAUSE 语义 + dispatcher 联跑 + STOP）
+
+**环境**：原生 MySQL 3307 + Nacos 8848（同一条命令内起，命令结束回收）；`ops_reader/ops_writer` 口令从 `.qoder-tmp/m1d/ops-passwords.txt` 注入，不落日志。P3 已做过的「杀子进程 8s 拉起」冒烟**不重跑**。
+
+**判据（全绿）**：
+
+| 检查 | 读数 |
+|---|---|
+| PAUSE 后被杀子进程不拉起 | 杀 `detect` 后 10 s，状态 PID 为 null、未复活 |
+| PAUSE 不停活进程 | `worker/workflow/health` PID 不变、继续 alive |
+| 删 PAUSE 后按退避接续 | `detect` 以新 PID 重新拉起 |
+| dispatcher 联跑 | 唯一探针告警入箱 → `sent=1 failed=0 dead=0`（log 兜底） |
+| STOP 收口 | supervisor 退出、`stopped.reason=stop-file`、四个子进程 alive 全 false、无残留进程 |
+
+**说明**：supervisor 的降级 dedup 键固定（`alert:system:monitor:<job>`），历史发过后不会重复入箱；因此本轮用唯一探针键 `alert:r5a-probe-*` 验证「入箱 → 分发 → SENT」，避免把幂等误判成 dispatcher 故障。探针行已清理（BEFORE 1 / AFTER 0）。长期常驻未挂，等用户明示。未 push。
