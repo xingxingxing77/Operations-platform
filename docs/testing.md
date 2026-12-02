@@ -3812,3 +3812,16 @@ p95 改善 **-11.99%**（未达 ≥25%），429=0、n_ok 不回退、成本持�
 | STOP 收口 | supervisor 退出、`stopped.reason=stop-file`、四个子进程 alive 全 false、无残留进程 |
 
 **说明**：supervisor 的降级 dedup 键固定（`alert:system:monitor:<job>`），历史发过后不会重复入箱；因此本轮用唯一探针键 `alert:r5a-probe-*` 验证「入箱 → 分发 → SENT」，避免把幂等误判成 dispatcher 故障。探针行已清理（BEFORE 1 / AFTER 0）。长期常驻未挂，等用户明示。未 push。
+
+## 163. 2026-12-02 · R5b Zipkin 按需与新 trace 拓扑完整性（最小真栈）
+
+**环境**：原生 MySQL 3307 + Nacos 8848（同一条命令内起）；Zipkin 3 容器（`openzipkin/zipkin:3`，内存存储，端口 9411）；`mall-gateway`（8201）+ `mall-admin`（8080）JVM（`-Xmx512m`，注入 `JASYPT_ENCRYPTOR_PASSWORD`）。Redis 6379 已在跑。
+
+**步骤与读数**：
+
+1. `GET :8201/mall-portal/home/hotProductList`（下游未起，503 可接受）→ Zipkin `/api/v2/services` 返回 `["mall-gateway"]`，`/api/v2/traces?service=mall-gateway&limit=1` 取到新 trace `6b0fb31337962014f169948022cb6ef2`（1 span，服务 `mall-gateway`）。
+2. admin 登录（`test`，JSON body）→ `/ops/observability/traces/{traceId}` 返回 `completeness=complete`。
+3. 插入一条探针 `ops_trace_link`（`source_event_id=r5b-probe`）→ `/ops/observability/orders/990641016/traces` 返回 `partial=false`、该 trace `availability=ok`、无 zipkin 错误。
+4. 清理：探针 link 删除（回读 0 行）、gateway/admin JVM 停止、Zipkin 容器 stop+rm；无残留。
+
+**结论**：新 trace 的采集、单条 trace 完整性与订单拓扑 `partial=false` 均成立；旧 trace 不要求恢复（Zipkin 内存存储，重启即空）。Zipkin 按需启动，不常驻。未 push。
