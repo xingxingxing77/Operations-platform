@@ -37,7 +37,7 @@ from app.text2sql import PlannerUnavailable, QueryShapeInvalid, Text2SqlPlanner
 from app.retrieval.rerank import CrossEncoderReranker
 from app.llm import LlmStream
 from app.cost import LEDGER
-from app.rate_limit import MemberRateLimiter
+from app.rate_limit import build_member_limiter
 from app.security.auth import SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.ticket import PortalUnreachable, TicketRejected, resolve_ticket
 from app.routes_ops import router as ops_router   # MallOps 网关的路由定义在 app/routes_ops.py，挂载见下方 include_router
@@ -171,12 +171,13 @@ async def lifespan(app: FastAPI):
                      max_calls_per_capability=settings.ai_cost_alert_calls_per_capability)
     # 会员级请求闸挂在 app.state 上而不是模块单例（与 LEDGER 不同）：
     # 单例需要测试里额外重置，放在 state 上则每个测试夹具自带一份，不会互相串状态。两个阈值都从配置读。
-    app.state.member_limiter = MemberRateLimiter(
-        max_requests=settings.member_requests_per_minute,
-        window_seconds=settings.rate_limit_window_seconds)
-    LOGGER.info('会员级请求闸=%s（%d 次/分钟，窗口 %ss）⚠️ 生效半径是每 worker',
+    app.state.member_limiter = build_member_limiter(settings)
+    LOGGER.info('会员级请求闸=%s（%d 次/分钟，窗口 %ss，后端=%s%s）',
                 "开" if app.state.member_limiter.armed else "关（配 0 = 不拦）",
-                settings.member_requests_per_minute, settings.rate_limit_window_seconds)
+                settings.member_requests_per_minute, settings.rate_limit_window_seconds,
+                settings.rate_limit_backend,
+                "，生效半径=每 worker" if settings.rate_limit_backend == "memory"
+                else "，生效半径=全实例共享")
     # 商家回复建议起草：只返回文本、不写任何库。两个上限沿用评价分析的配置键，
     # 因为两者同属一个 prompt 家族，不另外拍一组新值（细节见 app/chains/reply_suggestion.py）。
     app.state.suggester = ReplySuggester(app.state.llm_no_retry,

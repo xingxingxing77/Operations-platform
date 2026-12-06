@@ -19,6 +19,7 @@ import copy
 import json
 import math
 import re
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -29,6 +30,58 @@ from app.tools.faq_tools import has_evidence
 
 #: db_readonly 单次返回行数上限（超出截断并在信封里标 truncated）
 MAX_ROWS = 200
+
+#: 只读查询可重试的 MySQL 错误码：连接类（2003 连不上 / 2006 服务端断开 / 2013 连接丢失 /
+#: 1927 连接被杀 / 1040 连接数满 / 1053 服务关闭中）+ 并发类（1205 锁等待超时 / 1213 死锁）。
+#: 只读 SELECT 重试无副作用；语法错/表不存在/权限不足这类确定性错误**不重试**（重发结果不变），
+#: 与 HTTP 只读层"只重试传输类错误"同一条规则。
+_TRANSIENT_DB_ERRNOS = frozenset({1040, 1053, 1205, 1213, 1927, 2003, 2006, 2013})
+#: 重试与退避：最多再补一枪（总尝试 2 次），两次之间等 50ms。
+_DB_MAX_ATTEMPTS = 2
+_DB_RETRY_BACKOFF_SECONDS = 0.05
+#: 工具总时限默认 5s（`DEFAULT_TOOL_TIMEOUT_SECONDS`）；首枪耗时超过 4s 就不再补枪，
+#: 避免重试把「db-error」磨成「tool-timeout」、把真实原因磨没。
+_DB_RETRY_ELAPSED_BUDGET_SECONDS = 4.0
+
+
+def _db_error_errno(exc: BaseException) -> int | None:
+    """从数据库异常里取错误码（pymysql 形：args[0] 是 errno）；取不到返回 None。"""
+    args = getattr(exc, "args", ()) or ()
+    first = args[0] if args else None
+    return first if isinstance(first, int) and not isinstance(first, bool) else None
+
+
+def _is_transient_db_error(exc: BaseException) -> bool:
+    """只重试"临时性"数据库错误；确定性错误（SQL 写错、对象不存在、无权限）不重试。"""
+    name = type(exc).__name__
+    if name == "InterfaceError":       # 连接层错误（pymysql 在连接失效时抛这个）
+        return True
+    if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError)):
+        return True
+    return name == "OperationalError" and _db_error_errno(exc) in _TRANSIENT_DB_ERRNOS
+
+
+async def _db_query_with_retry(db_query: Callable, sql: str, params: dict) -> tuple[list | None, int, BaseException | None]:
+    """执行只读查询：临时错误最多补一枪。返回 `(rows, attempts, last_error)`。
+
+    取消与费用预算异常原样上抛（⛔ 不重试）；确定性错误立即返回，不浪费第二次等待。
+    """
+    attempts = 0
+    started = time.monotonic()
+    last_error: BaseException | None = None
+    while attempts < _DB_MAX_ATTEMPTS:
+        attempts += 1
+        try:
+            return list(await asyncio.to_thread(db_query, sql, params) or []), attempts, None
+        except (asyncio.CancelledError, ops_state.BudgetExhausted):
+            raise
+        except Exception as exc:  # noqa: BLE001 —— 分类后决定重试还是转失败信封
+            last_error = exc
+            if (not _is_transient_db_error(exc) or attempts >= _DB_MAX_ATTEMPTS
+                    or time.monotonic() - started > _DB_RETRY_ELAPSED_BUDGET_SECONDS):
+                return None, attempts, exc
+            await asyncio.sleep(_DB_RETRY_BACKOFF_SECONDS)
+    return None, attempts, last_error
 
 
 @dataclass(frozen=True)
@@ -616,20 +669,17 @@ def _db_readonly_tool(query_id: str, role: str, db_query, evidence_sink,
                 return _failure(tool_name, reason)
         if db_query is None:
             return _failure(tool_name, "db-not-configured")
-        try:
-            rows = list(await asyncio.to_thread(db_query, spec.sql, dict(validated)) or [])
-        except (asyncio.CancelledError, ops_state.BudgetExhausted):
-            raise
-        except Exception as exc:
-            return _failure(tool_name, f"db-error:{type(exc).__name__}")
+        rows, attempts, db_error = await _db_query_with_retry(db_query, spec.sql, dict(validated))
+        if db_error is not None:
+            return _failure(tool_name, f"db-error:{type(db_error).__name__}", attempts=attempts)
         cuts: set[str] = set()
         try:
             facts = _project_rows(rows, query_id, validated, scope, cuts)
         except ValueError as exc:
-            return _failure(tool_name, str(exc))
+            return _failure(tool_name, str(exc), attempts=attempts)
         return await _record_facts(tool_name, validated, scope, facts, cuts,
                                    {"params": validated, "row_count": min(len(rows), MAX_ROWS)},
-                                   role, 1, query_id, evidence_sink)
+                                   role, 1, query_id, evidence_sink, attempts=attempts)
 
     return call
 

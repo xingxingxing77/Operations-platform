@@ -73,6 +73,10 @@ OPTIONAL_KEYS = (
     # 没配也必须有一道，同上面 insight 限额"给默认值是刻意的"那条理由。
     "mall.ai.rate-limit.member.requests-per-minute",
     "mall.ai.rate-limit.window-seconds",
+    # 计数后端：memory（缺省，单进程档）/ mysql（多实例共享档，计数表 ops_ai_rate_bucket）；
+    # fail-open=false（缺省）= 计数库不可用时失败拒绝，true = 事故期临时放行（人为决定）。
+    "mall.ai.rate-limit.backend",
+    "mall.ai.rate-limit.fail-open",
     # 运营异常检测器的阈值/窗口/批次 + 本机库落点。全部是限额类配置（未配置即用默认值，不因此启动失败）；
     # 数据库口令（ops_reader/ops_writer）不在这里——只走环境变量（同 ENV_KEY_SOURCE 纪律，见 app/db_ops.py）。
     "mall.ops.detect.grace-minutes",
@@ -165,6 +169,11 @@ class Settings:
     # 注意这是单个 worker 进程的数，多进程部署时各自的桶独立，边界见 rate_limit.py 文件头。
     member_requests_per_minute: int = 20
     rate_limit_window_seconds: float = 60.0
+    # 计数后端：memory（缺省）= 进程内；mysql = 数据库共享计数表。多进程/多副本必须切 mysql，
+    # 否则上限会静默放大成配置值的 N 倍（边界说明见 app/rate_limit.py 文件头）。
+    # fail_open=true 仅在计数库事故期临时使用；缺省失败拒绝（花钱保护闸不许悄悄失效）。
+    rate_limit_backend: str = "memory"
+    rate_limit_fail_open: bool = False
     # 运营异常检测器（`jobs/ops_detect.py`）：阈值/窗口/批次——都是限额不是凭据，缺省即生效值。
     # grace 30 分钟按运维方案定；timeout 120 分钟等于 oms_order_setting 表里 normal_order_overtime 的值
     #（检测器只读账号没有该表授权 ⇒ 用配置解耦，不硬编码进 SQL）。
@@ -359,6 +368,10 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         #   整个关掉，所以缺省刻意不是 0（显式配 0 = 放行一切，属于需要时人为决定）。
         member_requests_per_minute=_int_or(tree, "mall.ai.rate-limit.member.requests-per-minute", 20),
         rate_limit_window_seconds=_float_or(tree, "mall.ai.rate-limit.window-seconds", 60.0),
+        # 后端值非法在工厂里 fail-loud（见 rate_limit.build_member_limiter），这里只取字符串。
+        rate_limit_backend=(_optional(tree, "mall.ai.rate-limit.backend") or "memory").strip().lower(),
+        rate_limit_fail_open=((_optional(tree, "mall.ai.rate-limit.fail-open") or "false")
+                              .strip().lower() in ("1", "true", "yes", "on")),
         # 运营异常检测器限额键（见 Settings 那段注释；数据库口令不在这里，走环境变量）
         ops_detect_grace_minutes=_int_or(tree, "mall.ops.detect.grace-minutes", 30),
         ops_detect_batch=_int_or(tree, "mall.ops.detect.batch", 200),

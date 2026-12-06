@@ -575,3 +575,22 @@ CREATE TABLE IF NOT EXISTS `ops_trace_span` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='MallOps 观测 trace span（P5-1）· 从现有表派生不埋点，重派生整组 UPSERT，⛔ 手工行不许混入';
 
+-- 3.22 ops_ai_rate_bucket — mall-ai 会员级共享限流桶（多实例档）
+-- 用途：`mall.ai.rate-limit.backend=mysql` 时，各 worker/副本用同一张表做固定窗口计数；
+--   单进程部署仍可用内存档（backend=memory，缺省）。计数主键 = (会员, 窗口起点)，
+--   写入是 `INSERT ... ON DUPLICATE KEY UPDATE request_count = LAST_INSERT_ID(request_count+1)`，
+--   数据库原子自增 ⇒ 多进程同时来不会少记；窗口起点按整窗对齐（数据库时钟），跨实例共享同一时钟源。
+-- 语义：先加后判——被拒请求也计数（窗口内略偏严，但不会让被拒方额外受益）；
+--   旧窗口由 store 按概率有界清理（保留 24 小时）。
+-- 授权面（upgrade-ops-user.sql G-132~G-134）：ops_writer SELECT/INSERT/UPDATE/DELETE（计数 + 清理），
+--   reader / writer_admin 只读。
+CREATE TABLE IF NOT EXISTS `ops_ai_rate_bucket` (
+  `member_id` BIGINT NOT NULL COMMENT '会员 id（唯一计数主体；与票里的 member_id 同源）',
+  `window_start` DATETIME(3) NOT NULL COMMENT '固定窗口起点（按 window_seconds 整窗对齐，数据库时钟）',
+  `request_count` INT NOT NULL DEFAULT 0 COMMENT '本窗口已计数（含被拒请求；先加后判）',
+  `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`member_id`, `window_start`),
+  KEY `idx_ai_rate_window` (`window_start`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='mall-ai 会员级共享限流桶（多实例档）· 数据库原子自增，旧窗口有界清理';
+

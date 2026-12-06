@@ -20,6 +20,7 @@ import pytest
 
 from app import main as app_main
 from app.config import Settings
+from app.rate_limit import MemberRateLimiter
 
 INTERNAL_TOKEN = "pytest-internal-token"
 LLM_KEY = "pytest-llm-key-0123456789"
@@ -125,7 +126,7 @@ def build_app(monkeypatch):
         app_main.app.state.settings = settings
         # 会员级请求限流：夹具不走 lifespan ⇒ 必须与生产同形装上（缺省 0 = 不限流，
         # 所以既有用例的行为逐字不变；要测限流的用例显式传 member_rpm=N）。
-        app_main.app.state.member_limiter = app_main.MemberRateLimiter(
+        app_main.app.state.member_limiter = MemberRateLimiter(
             max_requests=member_rpm, window_seconds=settings.rate_limit_window_seconds)
         # 旁路生成统一用 max_retries=0（快失败）的那枚客户端：
         #    夹具与 lifespan 同形 —— 少这一行，`/retrieval/insight` 与 `/analysis/comment` 会 AttributeError。

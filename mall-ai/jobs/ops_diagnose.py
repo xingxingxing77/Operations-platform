@@ -26,6 +26,8 @@ import dataclasses
 import decimal
 import json
 import logging
+import time
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -788,8 +790,50 @@ def _portal_trade_events(portal_base: str, internal_token: str, limit: int = 50,
     return read
 
 
-def _runbook_retrieve(settings):
-    """L6-2 生产检索缝：专用 BM25（最多 3 块），失败返回 reason，⛔ 抛给图。"""
+class _TtlCache:
+    """进程内短缓存：**只给静态检索结果用**。
+
+    业务事实（订单/支付/库存/退款…）⛔ 不进这里——排查必须读当时的最新状态，
+    跨任务复用旧快照会把诊断建立过期数据上。操作手册是静态知识，重复检索没有正确性代价。
+    容量有界、按最近使用淘汰；过期即删（惰性，不挂定时器）。
+    """
+
+    def __init__(self, *, ttl_seconds: float = 300.0, max_entries: int = 128,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._ttl = max(0.0, float(ttl_seconds))
+        self._max = max(1, int(max_entries))
+        self._clock = clock
+        self._items: OrderedDict[str, tuple[dict, float]] = OrderedDict()
+
+    def get(self, key: str) -> dict | None:
+        item = self._items.get(key)
+        if item is None:
+            return None
+        value, expires_at = item
+        if self._clock() >= expires_at:
+            self._items.pop(key, None)
+            return None
+        self._items.move_to_end(key)
+        return value
+
+    def put(self, key: str, value: dict) -> None:
+        if self._ttl <= 0:
+            return
+        self._items[key] = (value, self._clock() + self._ttl)
+        self._items.move_to_end(key)
+        while len(self._items) > self._max:
+            self._items.popitem(last=False)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+def _runbook_retrieve(settings, *, cache: _TtlCache | None = None):
+    """L6-2 生产检索缝：专用 BM25（最多 3 块），失败返回 reason，⛔ 抛给图。
+
+    `cache` 是进程内短缓存（缺省 300 秒 / 128 条）：同一查询在 TTL 内不再打 ES，
+    只缓存成功结果（有 chunks 且无 reason）——通道恢复后下一个查询立即正常。
+    """
     if not getattr(settings, "es_base_url", None):
         async def _unconfigured(query: str) -> dict:
             return {"reason": "search-unavailable", "items": [], "index_revision": None,
@@ -798,29 +842,43 @@ def _runbook_retrieve(settings):
 
     from app.retrieval import runbook
 
+    store = cache if cache is not None else _TtlCache()
+
     async def _retrieve(query: str) -> dict:
+        key = query.strip()
+        cached = store.get(key)
+        if cached is not None:
+            return cached
         client = runbook.RunbookClient(es_base_url=settings.es_base_url)
         try:
             async with asyncio.timeout(11):
                 result = await client.search(query, page_size=3)
+                out: dict | None = None
                 if result.status != 200:
-                    return {"reason": result.data.get("reason") or "search-unavailable",
-                            "items": [], "index_revision": result.data.get("index_revision"),
-                            "observed_at": None, "query": query}
-                chunks = []
-                for hit in result.data["items"]:
-                    detail = await client.detail(hit["chunk_id"], version=hit["version"],
-                                                 index_revision=result.data["index_revision"])
-                    if detail.status != 200:
-                        return {**result.data, "items": [], "reason": detail.data.get("reason")}
-                    if detail.data.get("content_hash") != hit.get("content_hash"):
-                        return {**result.data, "items": [], "reason": "source-changed"}
-                    chunks.append(detail.data)
-                return {**result.data, "items": chunks}
+                    out = {"reason": result.data.get("reason") or "search-unavailable",
+                           "items": [], "index_revision": result.data.get("index_revision"),
+                           "observed_at": None, "query": query}
+                else:
+                    chunks = []
+                    for hit in result.data["items"]:
+                        detail = await client.detail(hit["chunk_id"], version=hit["version"],
+                                                     index_revision=result.data["index_revision"])
+                        if detail.status != 200:
+                            out = {**result.data, "items": [], "reason": detail.data.get("reason")}
+                            break
+                        if detail.data.get("content_hash") != hit.get("content_hash"):
+                            out = {**result.data, "items": [], "reason": "source-changed"}
+                            break
+                        chunks.append(detail.data)
+                    if out is None:
+                        out = {**result.data, "items": chunks}
         except (TimeoutError, OSError):
-            return {"items": [], "reason": "search-unavailable", "query": query}
+            out = {"items": [], "reason": "search-unavailable", "query": query}
         finally:
             await client.close()
+        if out.get("items") and not out.get("reason"):
+            store.put(key, out)
+        return out
 
     return _retrieve
 

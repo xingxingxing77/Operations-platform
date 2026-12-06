@@ -35,6 +35,30 @@ WEBHOOK_URL_ENV = "MALL_OPS_ALERT_WEBHOOK_URL"
 WEBHOOK_TIMEOUT_SECONDS = 10.0
 JOB_ID = "ops_alert_dispatcher"
 DEFAULT_BATCH_LIMIT = 20
+#: 分发权的数据库命名锁：多实例同时挂分发器时，只有抢到锁的那个跑本轮。
+#: 抢不到直接跳过（不排队）——告警晚一轮无妨，同一条发两次才是要防的。
+DISPATCH_LOCK_NAME = "mall.ops.alert_dispatcher"
+
+
+def try_acquire_dispatch_lock(conn) -> bool:
+    """抢一轮分发权（`GET_LOCK` 零等待）。True=本实例跑本轮，False=另一实例正在发。
+
+    锁是连接级的：进程崩了连接断开，锁自动释放，没记账的行下一轮照常补发。
+    """
+    with conn.cursor() as cur:
+        cur.execute("SELECT GET_LOCK(%s, 0) AS ok", (DISPATCH_LOCK_NAME,))
+        row = cur.fetchone() or {}
+    return int(row.get("ok") or 0) == 1
+
+
+def release_dispatch_lock(conn) -> None:
+    """释放分发权；释放失败不致命（连接关闭时数据库自动释放），只记告警。"""
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT RELEASE_LOCK(%s) AS ok", (DISPATCH_LOCK_NAME,))
+            cur.fetchone()
+    except Exception as exc:  # noqa: BLE001 —— 连接已断时释放失败可接受
+        LOGGER.warning("释放分发锁失败（连接关闭时自动释放）：%s: %s", type(exc).__name__, exc)
 
 
 def effective_interval(seconds: float) -> float:
@@ -155,12 +179,19 @@ def main(argv: list[str] | None = None) -> int:
     instance = f"ops-alert-dispatcher-{args.interval:g}s"
     if args.once or not args.loop:
         _health_call(health, "mark_started", JOB_ID, instance)
+        if not try_acquire_dispatch_lock(conn):
+            LOGGER.info("另一实例正在分发，本轮跳过（不排队，下轮再来）")
+            conn.close()
+            return 0
         try:
             sent, failed, dead = dispatch_round(store, webhook_url=webhook_url, limit=args.limit)
         except Exception as exc:  # noqa: BLE001 —— 单轮异常隔离：记日志非零退出，不静默
             LOGGER.error("分发一轮失败：%s: %s", type(exc).__name__, exc)
             _health_call(health, "mark_failure", JOB_ID, instance, type(exc).__name__)
             return 1
+        finally:
+            release_dispatch_lock(conn)
+            conn.close()
         _health_call(health, "mark_success", JOB_ID, instance, backlog=failed + dead)
         LOGGER.info("分发一轮：sent=%s failed=%s dead=%s", sent, failed, dead)
         return 1 if (failed or dead) else 0
@@ -169,6 +200,10 @@ def main(argv: list[str] | None = None) -> int:
                 "已配置" if webhook_url else "log兜底")
     _health_call(health, "mark_started", JOB_ID, instance)
     while not stop.is_set():
+        if not try_acquire_dispatch_lock(conn):
+            LOGGER.debug("另一实例正在分发，本轮跳过")
+            stop.wait(effective_interval(args.interval))
+            continue
         try:
             sent, failed, dead = dispatch_round(store, webhook_url=webhook_url, limit=args.limit)
             _health_call(health, "mark_success", JOB_ID, instance, backlog=failed + dead)
@@ -176,6 +211,8 @@ def main(argv: list[str] | None = None) -> int:
                 LOGGER.info("分发一轮：sent=%s failed=%s dead=%s", sent, failed, dead)
         except Exception as exc:  # noqa: BLE001 —— 单轮异常隔离，一轮失败不打死循环
             LOGGER.error("分发一轮失败（继续）：%s: %s", type(exc).__name__, exc)
+        finally:
+            release_dispatch_lock(conn)
         stop.wait(effective_interval(args.interval))
     conn.close()
     return 0

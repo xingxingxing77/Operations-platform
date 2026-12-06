@@ -427,6 +427,11 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-129', "GRANT SELECT, INSERT, UPDATE ON mall.ops_trace_span TO 'ops_writer'@'%'"),
  ('grant', 'G-130', "GRANT SELECT ON mall.ops_trace_span TO 'ops_reader'@'%'"),
  ('grant', 'G-131', "GRANT SELECT ON mall.ops_trace_span TO 'ops_writer_admin'@'%'"),
+-- 🔴 mall-ai 共享限流桶（2026-12-06）：ops_writer 计数自增与有界清理（SELECT/INSERT/UPDATE/DELETE），
+--    reader/admin 只读（运维可查当前窗口用量）；DELETE 只服务旧窗口清理，⛔ 不删当前窗口行。
+ ('grant', 'G-132', "GRANT SELECT, INSERT, UPDATE, DELETE ON mall.ops_ai_rate_bucket TO 'ops_writer'@'%'"),
+ ('grant', 'G-133', "GRANT SELECT ON mall.ops_ai_rate_bucket TO 'ops_reader'@'%'"),
+ ('grant', 'G-134', "GRANT SELECT ON mall.ops_ai_rate_bucket TO 'ops_writer_admin'@'%'"),
  ('grant', 'G-64', "GRANT SELECT, UPDATE (fence) ON mall.ops_repair_execution TO 'ops_definer'@'%'");
 
 -- 🔴 实测坑（必须留在脚本里）：例程的**定义者自己**也要 EXECUTE，否则任何调用者（含 root）都报 1370
