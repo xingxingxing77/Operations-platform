@@ -42,6 +42,7 @@
 
 ## 3. 当前状态（指针，不复制细节；细节去 `automation-queue.md`）
 
+- 🔴 **新方案入口（2026-12-06 起）**：`方案/README.md`。本目录继续作为历史台账与执行工装（队列、任务卡、批次表）；**新方案（如 mall-ai 服务化）不再往本目录新增**。
 - **游标（本文件不复制值）**：🔴 唯一真值 = `plan/automation-queue.md` 的 `cursor` 键，一条命令取：`grep -n "^cursor:" plan/automation-queue.md`；下一段做什么取 `next_run_hint`。
   ⚠️ **沿革（为什么不再在这里写批次号）**：本行 09-29 一天之内过期 **4 次**（写「批71 前置：探针⑤ 必须先跑」时，探针⑤ 已在 `27963bf` 结案；写「刚交批70」时批71 已交六小轮）。凡在这里复制批次号/读数，就一定会漂 ⇒ 规则改成**只挂指针**。
 - **刚交**：同上，取 `cursor` 与 `last_result` 两把键。🔴 **2026-10-16 起过程证据不写 `logs/`** —— 落点 = `Plan1/AUTOPILOT_STATE.md` §3 一手读数 + 队列 `cursor` 注记 + `docs/` + commit message（历史批的逐轮取证在 `logs/`，只读不删；索引 `logs/README.md`）；沿革在队列的归档链 `plan/queue-archive-状态头.md`。
