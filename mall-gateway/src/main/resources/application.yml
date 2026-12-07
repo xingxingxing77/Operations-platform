@@ -47,25 +47,36 @@ spring:
                 - Path=/mall-demo/**
               filters:
                 - StripPrefix=1
-            # 批66-3：AI 侧车（Python，端口 8000）。🔴 必须是**静态** uri —— nacos-sdk-python 只读配置、
+            # AI 侧车（Python，端口 8000）。🔴 uri 必须是**静态**地址 —— nacos-sdk-python 只读配置、
             # 不注册服务（D43 裁决 3），所以 lb://mall-ai 永远解析不到实例，写上去就是 503。
-            # metadata.response-timeout 是 B-F5 要求「显式配置并实测长连接不被掐」的那一格：
-            # 不给这一行就吃全局默认（全局没配 = 不设上限），给了它才有一个可证伪的数可以摘掉重跑。
-            # 🔴 2026-10-20 按实测改：原值 60000 是"按一轮真流式对话的最坏时长给"，而真跑一条诊断 run
-            #    （`jobs.ops_diagnose --run-id 46`）读到 **全程 118 s（9 次模型往返 74 s）** ⇒ SSE
-            #    `GET /mall-ai/ops/diagnosis/{runId}/events` 这条长连接会在 60 s 被网关掐断、
-            #    而服务端那一轮还要再跑近一分钟（前端只能退回 2 s 轮询兜底，"实时"名存实亡）。
-            #    ⇒ 抬到 **150000**（118 s 实测 + 约 30 s 余量）；仍只挂在这一条路由上。
-            #    ⚠️ 要再动这个数，先重跑一轮真 run 拿新的全程耗时，⛔ 按感觉加。
-            - id: mall-ai
+            #
+            # 2026-12-07 批A-P2：原来只有一条 `/mall-ai/**`、所有请求共用 150000 ms。长连接和短请求的
+            # 失败方式不一样，拆成两条：
+            #   ① SSE（服务器单向推流）路由：mall-ai 侧一轮诊断最长 600 次 × 1 秒 ≈ 10 分钟，网关给
+            #      620000 ms（600 秒租约 + 20 秒余量）。这条**不套短熔断**：长连接会被 10 秒阈值误判。
+            #   ② 普通 API 路由：短请求必须快速失败，10 秒等不到就由 MallAiFallbackFilter 回 503 降级体。
+            # 历史沿革：2026-10-20 曾按一轮真诊断实测 118 秒把统一超时从 60000 抬到 150000，避免 SSE
+            # 在第 60 秒被掐断；现在按服务端 600 秒租约给足，150 秒只够跑完前两分钟 ⇒ 必须拆。
+            # 🔴 顺序：SSE 必须写在 `/mall-ai/**` 前面，否则后者先匹配，长连接又回到 10 秒。
+            # ⚠️ 要再动这两个数，先说清楚依据（服务端租约或实测全程耗时），⛔ 按感觉加。
+            - id: mall-ai-sse
+              uri: http://127.0.0.1:8000
+              predicates:
+                - Path=/mall-ai/ops/diagnosis/*/events
+              filters:
+                - StripPrefix=1
+              metadata:
+                response-timeout: 620000   # 600 秒诊断租约 + 20 秒余量
+                connect-timeout: 3000
+            - id: mall-ai-api
               uri: http://127.0.0.1:8000
               predicates:
                 - Path=/mall-ai/**
               filters:
                 - StripPrefix=1
               metadata:
-                response-timeout: 150000
-                connect-timeout: 5000
+                response-timeout: 10000
+                connect-timeout: 3000
     sentinel:
       eager: true
       transport:

@@ -127,6 +127,17 @@ E:\python3.13\python.exe -m venv .venv                                  # 首次
 #      查库分支要 MALL_OPS_READER_PASSWORD：缺了服务照常起、/ready 如实回 db_unreachable；
 #      也可用 mall.ai.readiness.check-db=false 临时关掉这一项。开发期起法 = document/sh/start-mall-ai.sh
 #      （exec 给 uvicorn，SIGTERM/CTRL_BREAK 优雅退出；实测空闲态 0.2s 退出，日志有 "Application shutdown complete"）。
+#    A-P2（2026-12-07）起网关把 /mall-ai 拆成两条路由（`mall-gateway/src/main/resources/application.yml`）：
+#      · `mall-ai-sse`：`Path=/mall-ai/ops/diagnosis/*/events`，response-timeout **620000**（600 秒诊断租约 + 20 秒余量）；
+#      · `mall-ai-api`：`Path=/mall-ai/**`，response-timeout **10000**、connect-timeout 3000。
+#      🔴 顺序不能换：SSE 必须排在 `/**` 前面，否则长连接回到 10 秒。mall-ai 连不上/超时统一由
+#      `MallAiFallbackFilter` 回 503 `{"code":50301,"message":"AI 服务暂不可用，请稍后重试","data":null}` + `Retry-After: 5`，
+#      ⛔ 不再把 502/HTML 错误页透给前端。判据：停 mall-ai 后普通接口 1 秒内 503；SSE 静默 15 秒再推事件仍能收到
+#      （10 秒路由会先掐断）——2026-12-07 真栈读数见任务栏 A-P2。
+#    admin → mall-ai 的客户端另有轻量熔断（`MallAiOpsClient`）：连续失败 3 次（连接失败/读超时/5xx）⇒ 30 秒内
+#      直接回同一形状的 50301，不再等 10 秒；到期放一个探活请求，成功关闭、失败重开。三态日志 grep `[mall-ai] 熔断`。
+#      配置键：`mall.ai.read-timeout-ms`（默认 10000）、`mall.ai.connect-timeout-ms`（3000）、
+#      `mall.ai.circuit-breaker.enabled`（true）、`mall.ai.circuit-breaker.failure-threshold`（3）、`mall.ai.circuit-breaker.open-ms`（30000）。
 #    🔴 批236 · T-46 改了这半支的取数来源：`mall.ai.llm.api-key` / `mall.ai.internal.token` / `mall.ai.langfuse.secret-key`
 #    三键的值**不再进 dataId**，改环境变量注入（Python 侧不吃 Jasypt ⇒ 甲案的 Python 半支；⛔ 不引非标库、⛔ 无默认值）：
 #      MALL_AI_LLM_API_KEY / MALL_AI_INTERNAL_TOKEN / MALL_AI_LANGFUSE_SECRET_KEY
