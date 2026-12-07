@@ -2005,3 +2005,10 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **连带孤儿登记**：`app/problem_ledger.py` 与 `app.security.redact` 失去生产写入方/唯一 import 方，按决策保留并在 `tests/test_reachability.py` `DEBT_ALLOWLIST` 登记（owner=批剔除对话链）；`app.cost.CAPABILITIES` 的 chat/marketing/rerank_l2 三行是记账命名空间，保留（死行恒 0）。
 - **读数（一手）**：mall-ai pytest **1396 → 1097 passed**（+33 skipped 不变，26.24s，2026-11-08 实测）；门禁 **823 → 786**（common 54 + admin 348 + search 48 + portal 320 + gateway 16，F=E=skip=0，BUILD SUCCESS / 48.587s；-37 = admin -27 [AiTicketControllerPermissionTest 7 + AiMarketingControllerTest 8 + AiEndpointsShapeTest 3 + MarketingCouponBuilderTest 9] + portal -10 [AiPreferenceGuardTest 3 + MemberAiPreferenceWhitelistTest 7]，**因功能剔除非回归**）；IT 合跑 628 照引、下一枪校准。
 - **前端影响**：mall-app-web 的客服 UI 与 `ai-sse.ts` 失去后端（另一仓，不在本批范围）。
+
+## D115(mall-ai 服务化边界：保持 Python + 静态路由 + 健康/降级/契约三件套；注册中心维持 D43 否决) 2026-12-06 方案起草、2026-12-07 用户令「现在对照任务栏中的流程进行任务」⇒ 本会话落档
+
+- **边界内（本方案要做）**：① 保持 Python 旁挂进程，不迁 Java（AI 生态、26 秒 pytest、故障隔离三个理由，见 `方案/mall-ai服务化/00-方案总览.md` D1）；② 网关地址仍写死 `http://127.0.0.1:8000`，不注册 Nacos（沿用 D43 裁决 3，见同文件 D2）；③ 用三件套补服务化：`/ready` 就绪检查（配置 + checkpoint 目录可写 + 只读库 `SELECT 1`，每项带超时）、网关双路由（SSE 620 秒 / 普通 API 10 秒）加 503 降级信封、Java 与 Python 契约双向比对；④ 部署形态加可选容器 `cm-ai`（compose profile `ai`、`restart: "no"`、健康检查打 `/ready`），开发形态仍是 venv + uvicorn。
+- **边界外（本方案不做）**：不引入 Resilience4j / Prometheus / Nacos SDK（零新依赖，降级用 admin 侧轻量熔断 + 网关 fallback）；不做多实例注册发现、自动扩缩；不改数据库与业务表结构；`/ready` 不检查 Nacos / ES / Redis（避免中间件抖动把整个服务判死）。
+- **为什么现在动**：mall-ai 已是 agent 价值最高的一块（MallOps 诊断/工作流/检索），但只有 `/health`（进程活着），挂了网关要等 150 秒才报错，长诊断会被 150 秒路由超时掐断 ⇒ 服务化边界先钉死，再按统一任务栏 A-P1~A-P7 施工。
+- **执行入口**：`方案/01-统一任务栏.md` 的 A 线；本决策只定边界，具体批次状态只看任务栏。回退方式 = 删 `/ready` 路由、网关恢复单条路由、`mall.ai.circuit-breaker.enabled=false`，均不影响 `/health` 与现有接口。
