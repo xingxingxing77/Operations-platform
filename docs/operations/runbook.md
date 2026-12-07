@@ -121,6 +121,12 @@ E:\python3.13\python.exe -m venv .venv                                  # 首次
 .venv\Scripts\python.exe -m pip install -r requirements.txt            # 首次 / requirements 变更后
 .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 #    就绪判据：日志一行「mall-ai 就绪 {...}」（只报长度不报值）+ GET :8000/health 回 {"code":200,...}
+#    A-P1（2026-12-07）起另加就绪检查 GET :8000/ready：配置已加载 + checkpoint 目录可写 + 只读库 SELECT 1
+#      （ops_reader，连接/读各 1 秒超时）⇒ 全过 200 {"data":{"ready":true}}；任一不过 503 + 稳定 reasons
+#      （config_missing / checkpoint_unwritable / db_unreachable）。/health 只证明进程活着，⛔ 别拿它当就绪。
+#      查库分支要 MALL_OPS_READER_PASSWORD：缺了服务照常起、/ready 如实回 db_unreachable；
+#      也可用 mall.ai.readiness.check-db=false 临时关掉这一项。开发期起法 = document/sh/start-mall-ai.sh
+#      （exec 给 uvicorn，SIGTERM/CTRL_BREAK 优雅退出；实测空闲态 0.2s 退出，日志有 "Application shutdown complete"）。
 #    🔴 批236 · T-46 改了这半支的取数来源：`mall.ai.llm.api-key` / `mall.ai.internal.token` / `mall.ai.langfuse.secret-key`
 #    三键的值**不再进 dataId**，改环境变量注入（Python 侧不吃 Jasypt ⇒ 甲案的 Python 半支；⛔ 不引非标库、⛔ 无默认值）：
 #      MALL_AI_LLM_API_KEY / MALL_AI_INTERNAL_TOKEN / MALL_AI_LANGFUSE_SECRET_KEY

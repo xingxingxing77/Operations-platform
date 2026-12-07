@@ -89,16 +89,20 @@ def _tls_context() -> ssl.SSLContext:
     return ctx
 
 
-def _connect(cfg: DbConfig, user: str, password: str) -> pymysql.connections.Connection:
+def _connect(cfg: DbConfig, user: str, password: str, *,
+             connect_timeout: int = 5, read_timeout: int = 15) -> pymysql.connections.Connection:
+    # 超时默认值沿用业务读写档（连接 5 秒 / 读 15 秒）；就绪检查传 1 秒，由调用方收紧，不改这里。
     return pymysql.connect(
         host=cfg.host, port=cfg.port, user=user, password=password, database=cfg.database,
         charset="utf8mb4", autocommit=True, cursorclass=pymysql.cursors.DictCursor,
-        read_timeout=15, connect_timeout=5, ssl=_tls_context())
+        read_timeout=read_timeout, connect_timeout=connect_timeout, ssl=_tls_context())
 
 
-def open_reader(cfg: DbConfig) -> pymysql.connections.Connection:
-    """只读连接（`ops_reader` 账号）。"""
-    return _connect(cfg, cfg.reader_user, cfg.reader_password)
+def open_reader(cfg: DbConfig, *, connect_timeout: int = 5,
+                read_timeout: int = 15) -> pymysql.connections.Connection:
+    """只读连接（`ops_reader` 账号）；超时可按调用方收紧（就绪检查用 1 秒）。"""
+    return _connect(cfg, cfg.reader_user, cfg.reader_password,
+                    connect_timeout=connect_timeout, read_timeout=read_timeout)
 
 
 def open_writer(cfg: DbConfig) -> pymysql.connections.Connection:

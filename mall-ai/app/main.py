@@ -11,9 +11,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -22,6 +24,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.analysis.comment_analysis import CommentAnalyzer, AnalysisUnavailable
+from app import db_ops
 from app import log_shipping
 from app.config import load_settings
 from app.java_client import JavaClient
@@ -214,6 +217,99 @@ def health(request: Request) -> JSONResponse:
         "message": "success",
         "data": {**request.app.state.settings.fingerprint(), "requestId": _request_id(request)},
     })
+
+
+# ---------------------------------------------------------------------------
+# 就绪检查（A-P1）：/health 只证明进程活着，/ready 回答"现在能不能干活"。
+# 三项检查（配置 / checkpoint 目录可写 / 只读库 SELECT 1）各自带超时；
+# 失败原因用稳定字符串，不拼异常文本，调用方（网关、守护进程）按字符串分流。
+# ---------------------------------------------------------------------------
+
+def _config_loaded(settings) -> bool:
+    """配置是否已装载：三项必填字段都在且非空。只判有无，不打印任何值。"""
+    if settings is None:
+        return False
+    return all(bool(getattr(settings, name, ""))
+               for name in ("llm_base_url", "llm_model", "portal_base_url"))
+
+
+def _checkpoint_dir(settings) -> Path:
+    """checkpoint 目录：配置优先；缺省 `<mall-ai>/data`（与 jobs/ops_diagnose.checkpoint_path 同一落点）。
+
+    配置键给的是 SQLite 文件路径，目录取它的父级；配成不带扩展名的目录时直接用。
+    """
+    configured = (getattr(settings, "ops_checkpoint_path", "") or "").strip()
+    if not configured:
+        return Path(__file__).resolve().parent.parent / "data"
+    path = Path(configured)
+    return path.parent if path.suffix else path
+
+
+def _checkpoint_writable(settings) -> bool:
+    """在 checkpoint 目录写一个探针文件再删；目录不存在先建。写不进一律判不可写。"""
+    try:
+        directory = _checkpoint_dir(settings)
+        directory.mkdir(parents=True, exist_ok=True)
+        probe = directory / f".ready-probe-{uuid4().hex}"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _db_ping(settings) -> bool:
+    """只读库 `SELECT 1`（ops_reader，连接与读各 1 秒）。任何失败都判 not ready。
+
+    不新建连接池：复用 db_ops 的只读连接（与 MallOps 同一条 TLS + 口令纪律），探测完立即关闭。
+    口令缺失同样判失败——就绪检查不在"口令没配"时假装能干活。
+    """
+    try:
+        cfg = db_ops.DbConfig.from_env(host=settings.ops_db_host, port=settings.ops_db_port,
+                                       database=settings.ops_db_name)
+        conn = db_ops.open_reader(cfg, connect_timeout=1, read_timeout=1)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+        finally:
+            conn.close()
+        return True
+    except Exception:  # noqa: BLE001 连接失败/口令缺失/超时都收敛成同一项 not ready
+        # 不带 traceback：守护进程每 10 秒探一次，断库期间会把日志刷满；原因由 reason 字段表达。
+        LOGGER.warning("readiness 数据库探测失败（按 not ready 处理）")
+        return False
+
+
+async def _bounded(check, timeout_seconds: float) -> bool:
+    """把阻塞检查放进线程并加超时；超时或抛异常都判该项不通过（失败关闭）。"""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(check), timeout=timeout_seconds)
+    except Exception:  # noqa: BLE001 超时与异常同档：这一项不可用
+        return False
+
+
+@app.get("/ready")
+async def ready(request: Request) -> JSONResponse:
+    """就绪检查：配置已加载 + checkpoint 目录可写 + 只读库 `SELECT 1`，三项各带超时。
+
+    任一不过 → 真 HTTP 503 + 稳定原因（config_missing / checkpoint_unwritable / db_unreachable）。
+    只查"能不能开始干活"的最小集，不查 Nacos/ES/Redis：中间件抖动不该把整个服务判死。
+    """
+    settings = getattr(request.app.state, "settings", None)
+    timeout = float(getattr(settings, "readiness_timeout_seconds", 1.0) or 1.0)
+    reasons: list[str] = []
+    if not _config_loaded(settings):
+        reasons.append("config_missing")
+    if not await _bounded(lambda: _checkpoint_writable(settings), timeout):
+        reasons.append("checkpoint_unwritable")
+    if getattr(settings, "readiness_check_db", True) and not await _bounded(
+            lambda: _db_ping(settings), timeout):
+        reasons.append("db_unreachable")
+    if reasons:
+        return JSONResponse(status_code=503, content={
+            "code": 50301, "message": "not ready", "data": {"reasons": reasons}})
+    return JSONResponse({"code": 200, "message": "success", "data": {"ready": True}})
 
 
 def _reject_ticket(reason: str, trace_id: str) -> JSONResponse:

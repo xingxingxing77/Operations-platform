@@ -106,6 +106,10 @@ OPTIONAL_KEYS = (
     "mall.ops.diagnosis.price-per-1k-cny",
     "mall.ops.diagnosis.price-table-version",
     "mall.ops.diagnosis.fx-rate-version",
+    # 就绪检查（A-P1，GET /ready）：单次探查的总时长上限与"要不要查库"开关。
+    # 两者都是限额类配置（缺省 1 秒 / 开），不配也必须有默认值，否则 /ready 会无限等。
+    "mall.ai.readiness.timeout-seconds",
+    "mall.ai.readiness.check-db",
 )
 
 
@@ -222,6 +226,10 @@ class Settings:
     #: P2-1 诊断图 checkpoint（SQLite；7 天保留 + 终态删除；MySQL 快照仍是长期审计）
     ops_checkpoint_path: str = ""
     ops_checkpoint_retention_days: int = 7
+    #: A-P1 就绪检查：配置 + checkpoint 目录可写 + 只读库 SELECT 1，每项共用这个时长上限。
+    readiness_timeout_seconds: float = 1.0
+    #: 查库开关：false 只查配置与目录（供本机没配 ops_reader 口令的开发档使用，不让整个服务被判死）
+    readiness_check_db: bool = True
 
     # L1e 集中日志出口（app/log_shipping.py 的 VectorJsonHandler）：缺省全关 ⇒ 不挂 handler，
     # 零行为变化；启用需 host 在场（attach_from_settings 对「开而不配」fail-loud）。
@@ -416,6 +424,11 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_checkpoint_path=(_optional(tree, "mall.ops.diagnosis.checkpoint-path") or ""),
         ops_checkpoint_retention_days=_int_or(
             tree, "mall.ops.diagnosis.checkpoint-retention-days", 7),
+        readiness_timeout_seconds=max(0.1, _float_or(
+            tree, "mall.ai.readiness.timeout-seconds", 1.0)),
+        readiness_check_db=(_optional(
+            tree, "mall.ai.readiness.check-db") or "true").strip().lower()
+            in ("1", "true", "yes", "on"),
         # L1e 集中日志出口四键（缺省关）：enabled 走文本真值解析，与 YAML 布尔两种写法都兼容
         log_ship_enabled=(_optional(tree, "mall.ai.log-ship.enabled") or "").strip().lower()
             in ("1", "true", "yes", "on"),
