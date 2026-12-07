@@ -60,6 +60,13 @@ mybatis:
     - classpath:dao/*.xml
     - classpath*:com/**/mapper/*.xml
 management:
+  # C-P2：p95/p99 需要可合并的桶。这里给 http.server.requests 配 SLO 边界（Micrometer 的
+  # publishPercentileHistogram 在本版本 SimpleMeterRegistry 上记不出桶，SLO 桶实测可读）；
+  # 采集器把各 tag 组合的 SLO 桶按边界合并后求分位。⛔ 不开全局百分位，避免所有指标凭空加内存。
+  metrics:
+    distribution:
+      slo:
+        http.server.requests: 1ms,5ms,10ms,25ms,50ms,100ms,250ms,500ms,1s,2s,5s,10s
   tracing:
     sampling:
       probability: 1.0 # dev 全量；prod 由 Nacos 覆盖

@@ -384,3 +384,33 @@ Java 侧那套是 Micrometer→Zipkin（§1~§2）；Python 侧车这一侧走 *
 **⚠️ v4 events_only 的 API 边界**：本部署 `GET /api/public/traces*` 一律 **404**（body 明说 "not available on deployments running in Langfuse v4 events_only mode"）⇒ 程序化读数走 **ClickHouse `events_full`**；人读走 UI。
 **起停**：本批起 langfuse 六件 + `cm-es`/`cm-nacos` + 原生 `ollama` + mall-ai uvicorn；**收口全停**（数据在命名卷；
 重启 = `cd E:\langfuse && docker compose up -d` ＋ mall-ai 带 `.qoder-tmp/b236/ai-env.sh` 起）。
+
+---
+
+## 8. 指标快照（C-P2 · 2026-12-07 已实测）
+
+**接口**：`GET /internal/ops/metrics-snapshot`（mall-admin；`/internal/**` 由 `InternalAuthConfig` 统一要求 `X-Mall-Internal-Token`，匿名 401）。
+
+**形状**：`CommonResult.data` = `{observed_at, window:"since_start", completeness, http:{total, server_errors, server_error_rate, histogram_samples, p95_ms, p99_ms}, datasource:{kind,active,pooling,max,waiting,completeness}, gc:{collections,collection_time_ms,collectors[]}, executors:[{name,active,pool_size,queue_size,queue_capacity}], mq:{completeness:"missing",reason}, missing:[...]}`。
+
+- `window=since_start`：Micrometer 计数是累计值，v0 不造滚动窗口；C-P3 用两次快照的差分做"最近周期"。
+- `p95/p99` 来自 **SLO 桶**（`management.metrics.distribution.slo.http.server.requests=1ms,5ms,…,10s`）。
+  🔴 **分母用 `histogram_samples`（真的进了桶的样本数），不是 `total`**：2026-12-07 真栈现证，个别 timer 没进桶时
+  目标分位永远达不到、落到 `lastKey=10s` ⇒ p95 假报 10000ms；覆盖不全时 `missing` 会出现 `http.percentile_partial`。
+- `mq` 固定 missing：admin 没有 amqp 依赖；队列深度由 `jobs/ops_observe.py` 的 rabbitmq 观察器写 `source=rabbitmq` 行。
+- 连接池兼容 Druid（本项目现用）与 Hikari；两种都不是就报 missing，⛔ 不猜。
+
+**采集作业**：`mall-ai/jobs/ops_metrics_snapshot.py`
+
+```bash
+python -m jobs.ops_metrics_snapshot --once --write          # 跑一轮并落库
+python -m jobs.ops_metrics_snapshot --loop --interval 60 --write
+```
+
+只读 admin 接口 + 只写 `ops_observation_snapshot`（`source=jvm`、`object_id=mall-admin`、`collector_version=jvm-metrics-v1`）；
+`observed_at` 会从 Java 的 Instant 转成 `DATETIME(3)` 认的 `YYYY-MM-DD HH:MM:SS.fff`（9 位纳秒直接写会被 MySQL 1292 拒绝，真栈现证）。
+取不到时写 `completeness=unavailable` + 稳定错误码（TIMEOUT / HTTP_500 / BUSINESS_403 …），不抛异常退出循环。
+
+**2026-12-07 真栈读数**：匿名 401；带令牌 200 / 3.8 ms；`http.total=31 / histogram_samples=31 / p95=100 ms / p99=100 ms`；
+Druid `active=0 pooling=5 max=20`；GC G1 Young 32 次 / 168 ms；`executors=[applicationTaskExecutor]`；`missing=["mq"]`；
+`completeness=complete`；采集 `--once --write` 700 ms，写 1 行可回读。
