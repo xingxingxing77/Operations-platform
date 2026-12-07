@@ -86,7 +86,7 @@ class QueryFact:
 @dataclass
 class RuleReport:
     rule_id: str
-    status: str = "ok"      # ok / alias / needs_grant / failed
+    status: str = "ok"      # ok / alias / needs_grant / unsupported / failed
     scanned: int = 0
     hits: int = 0
     created: int = 0
@@ -262,16 +262,20 @@ def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
                   seckill_mismatches=None,
                   rule_ids: list[str] | None = None, params: dict | None = None,
                   dry_run: bool = False, cursor_store=None,
-                  compensate: bool = False) -> Report:
+                  compensate: bool = False,
+                  rules: tuple[Rule, ...] | None = None) -> Report:
     """扫一轮库。回调约定：`portal_query(order_id, order_sn) -> QueryFact` 主动查单；
     `stock_anomalies() -> list[dict]` 与 `seckill_mismatches() -> list[dict]` 分别是 C1/C2 规则的
     HTTP 取数器，未传入时对应规则记为 failed。
-    `compensate=True`：规则跑完后执行证据补偿阶段（缺证事件入队 + 批量补齐）；dry-run 不跑。"""
+    `compensate=True`：规则跑完后执行证据补偿阶段（缺证事件入队 + 批量补齐）；dry-run 不跑。
+    `rules`：默认用注册表 `RULES`，仅供测试注入假规则（例如 `source_kind=metric` 的未实现来源）。"""
+    registry = tuple(rules) if rules is not None else RULES
     if rule_ids:
-        unknown_ids = set(rule_ids) - set(RULES_BY_ID)
+        known_ids = {r.rule_id for r in registry}
+        unknown_ids = set(rule_ids) - known_ids
         if unknown_ids:
-            raise ValueError(f"未知规则：{sorted(unknown_ids)}（注册表只有 {sorted(RULES_BY_ID)}）")
-    selected = [r for r in RULES if rule_ids is None or r.rule_id in rule_ids]
+            raise ValueError(f"未知规则：{sorted(unknown_ids)}（注册表只有 {sorted(known_ids)}）")
+    selected = [r for r in registry if rule_ids is None or r.rule_id in rule_ids]
     params = dict(params or {})
     report = Report()
     for rule in selected:
@@ -284,6 +288,14 @@ def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
         if rule.source == "needs_grant":
             rr.status = "needs_grant"
             rr.note = rule.impl_ref
+            continue
+        kind = ops_rules.source_kind_of(rule)
+        if kind not in ops_rules.EXECUTABLE_SOURCE_KINDS:
+            # C-P1：来源分派先落地、执行器后补。未实现的来源必须显式出现，⛔ 不能静默当成 ok，
+            # 也不能掉进下面的 SQL 分支被当成"取数失败"。
+            rr.status = "unsupported"
+            rr.note = (f"来源 {kind} 暂无执行器（本轮只有 sql/http）；"
+                       f"window_seconds={rule.window_seconds} threshold={rule.threshold}")
             continue
         if rule.source == "sql" and cursor_store is not None:
             try:
@@ -628,15 +640,21 @@ def main(argv: list[str] | None = None) -> int:
               f" pages={rr.pages} created={rr.created} merged={rr.merged} evidence={rr.evidence}"
               f" normal={rr.normal} unknown={rr.unknown} failed={rr.failed}{flag}"
               + (f" | {rr.note}" if rr.note else ""))
+    unsupported = unsupported_count(report)
     print(f"[m3] 汇总: created={report.total('created')} merged={report.total('merged')}"
           f" evidence={report.total('evidence')} unknown={report.total('unknown')}"
-          f" failed={report.total('failed')}")
+          f" failed={report.total('failed')} unsupported={unsupported}")
     if report.backlog is not None:
         flag = " 🔴" if report.backlog.status == "failed" or report.backlog.failed else ""
         print(f"[m3] 证据补偿队列{flag}: {report.backlog.as_summary()}"
               + (f" | {report.backlog.note}" if report.backlog.note else ""))
     # L1a：任一规则/命中失败都非零退出，⛔ 用 exit 0 掩盖部分失败；补偿队列自身故障同罪
     return failed_exit_code(report)
+
+
+def unsupported_count(report: Report) -> int:
+    """未实现来源的规则数：必须显式出现在汇总里，⛔ 不计成功。"""
+    return sum(1 for rr in report.rules if rr.status == "unsupported")
 
 
 def failed_exit_code(report: Report) -> int:

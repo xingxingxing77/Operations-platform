@@ -53,6 +53,13 @@ class Rule:
     rescan: bool = False
     owner: str = "mall-ai"  # 负责人（P4-4 覆盖闸要求非空）：默认 mall-ai 自研自维；换负责方必须在这条 Rule
     # 的构造处显式写明，不许靠改默认值顺手带翻全部规则。
+    #: 信号来源：sql/http/metric/log/trace。None = 沿用 `source` 的旧行为（sql/http 两档），
+    #: 因此 20 条存量规则一条都不用改（C-P1）。
+    source_kind: str | None = None
+    #: 指标/日志/链路检测器的时间窗口（秒）；None = 不适用/未声明（C-P1 只登记字段，不消费）
+    window_seconds: int | None = None
+    #: 指标/日志/链路检测器的阈值；None = 不适用/未声明（C-P1 只登记字段，不消费）
+    threshold: float | None = None
 
 
 RULES: tuple[Rule, ...] = (
@@ -340,6 +347,18 @@ RULES: tuple[Rule, ...] = (
 )
 
 RULES_BY_ID: dict[str, Rule] = {r.rule_id: r for r in RULES}
+
+#: 检测信号的五种来源。sql/http 本轮已有执行器；metric/log/trace 等 C-P2/C-P3 与后续批次实现。
+SOURCE_KINDS = ("sql", "http", "metric", "log", "trace")
+#: 本轮真正有执行器的来源；其余一律报 `unsupported`，⛔ 不计成功。
+EXECUTABLE_SOURCE_KINDS = ("sql", "http")
+
+
+def source_kind_of(rule: Rule) -> str:
+    """有效信号来源：显式 `source_kind` 优先；未声明时按旧 `source` 推断（http→http，其余→sql）。"""
+    if rule.source_kind:
+        return rule.source_kind
+    return "http" if rule.source == "http" else "sql"
 
 #: 这些事件的检测行主键是售后单 id（不是订单 id）：诊断的 apply_id 参数由此映射。
 _APPLY_ID_INCIDENT_TYPES = frozenset({
