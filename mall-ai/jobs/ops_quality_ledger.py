@@ -1,0 +1,111 @@
+# -*- coding: utf-8 -*-
+"""C-P0 检测质量账本 CLI（只读）：按规则输出事件数 / 检出次数 / 误报 / 确认率 / MTTR。
+
+用法：
+  python -m jobs.ops_quality_ledger                          # 最近 30 天，表格
+  python -m jobs.ops_quality_ledger --days 7 --format json
+  python -m jobs.ops_quality_ledger --all                    # 不限时间
+
+只走 `ops_reader`：SQL 只有 SELECT，不写库、不改产品接口；也只要 reader 口令，
+⛔ 不因为 `DbConfig.from_env` 还会要 writer 口令就把写权限带进只读作业。
+
+退出码：0 = 成功；2 = 配置/连接/查询失败（缺口令、库不可达等）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+from app import db_ops, ops_quality, ops_rules
+
+#: 只看最近 N 天：`INTERVAL %(days)s DAY` 是参数占位，⛔ 不拼字符串
+LEDGER_SQL_SINCE = (
+    "SELECT fingerprint, status, detected_at, resolved_at, detect_count"
+    " FROM ops_incident"
+    " WHERE detected_at >= NOW() - INTERVAL %(days)s DAY"
+    " ORDER BY detected_at"
+)
+
+#: `--all` 用：不做时间过滤（老数据回看时才用）
+LEDGER_SQL_ALL = (
+    "SELECT fingerprint, status, detected_at, resolved_at, detect_count"
+    " FROM ops_incident"
+    " ORDER BY detected_at"
+)
+
+
+def load_rows(db_query, *, days: int | None) -> list[dict]:
+    """执行一条只读 SELECT；`db_query(sql, params)` 由调用方注入，测试可传假函数。"""
+    if days is None:
+        return db_query(LEDGER_SQL_ALL, {})
+    return db_query(LEDGER_SQL_SINCE, {"days": days})
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"需要正整数，实际：{text}") from exc
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"需要正整数，实际：{text}")
+    return value
+
+
+def _reader_config(env: dict[str, str] | None = None) -> db_ops.DbConfig:
+    """只构造只读账号的配置；缺 `MALL_OPS_READER_PASSWORD` 直接报错，不取默认口令。"""
+    env = os.environ if env is None else env
+    password = (env.get("MALL_OPS_READER_PASSWORD") or "").strip()
+    if not password:
+        raise db_ops.DbError(
+            "缺环境变量 MALL_OPS_READER_PASSWORD（口令只走环境变量，⛔ 不进文件/日志）")
+    return db_ops.DbConfig(
+        host=(env.get("MALL_OPS_DB_HOST") or "127.0.0.1").strip(),
+        port=int(env.get("MALL_OPS_DB_PORT") or 3307),
+        database=(env.get("MALL_OPS_DB_NAME") or "mall").strip(),
+        reader_password=password,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="jobs.ops_quality_ledger",
+        description="按规则汇总 ops_incident 的命中/误报/确认率/MTTR（只读）")
+    parser.add_argument("--days", type=_positive_int, default=30,
+                        help="按 detected_at 回看天数（默认 30）")
+    parser.add_argument("--all", action="store_true", help="不限时间（优先于 --days）")
+    parser.add_argument("--format", choices=("table", "json"), default="table")
+    args = parser.parse_args(argv)
+
+    try:
+        config = _reader_config()
+        connection = db_ops.open_reader(config)
+    except db_ops.DbError as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"连接失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        rows = load_rows(lambda sql, params: db_ops.scan(connection, sql, params),
+                         days=None if args.all else args.days)
+    except Exception as exc:
+        print(f"查询失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        connection.close()
+
+    ledger = ops_quality.build_ledger(rows, known_rule_ids=ops_rules.RULES_BY_ID.keys())
+    if args.format == "json":
+        print(json.dumps(ops_quality.ledger_as_dict(ledger), ensure_ascii=False,
+                         indent=2, default=str))
+    else:
+        print(ops_quality.render_table(ledger))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
