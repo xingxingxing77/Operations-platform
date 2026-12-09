@@ -50,6 +50,7 @@ JOB_POLICIES: dict[str, JobPolicy] = {
     "ops_worker": JobPolicy(stale_after_seconds=180, expected_interval_seconds=30),
     "ops_detect": JobPolicy(stale_after_seconds=180, expected_interval_seconds=60),
     "ops_observe": JobPolicy(stale_after_seconds=300, expected_interval_seconds=60),
+    "ops_metrics_snapshot": JobPolicy(stale_after_seconds=120, expected_interval_seconds=60),
     "ops_health": JobPolicy(stale_after_seconds=120, expected_interval_seconds=15, required=False),
     # P3-2 告警分发器：常驻间隔默认 15s；required=False——没部署不告警（它自己就是告警链路的一环）。
     "ops_alert_dispatcher": JobPolicy(stale_after_seconds=120, expected_interval_seconds=15, required=False),

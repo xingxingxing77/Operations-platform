@@ -20,9 +20,19 @@ import threading
 import time
 from pathlib import Path
 
-from jobs.ops_supervisor import SUPERVISOR_JOB_ID, ChildSpec, Supervisor
+from jobs.ops_supervisor import DEFAULT_CHILDREN, SUPERVISOR_JOB_ID, ChildSpec, Supervisor
 
 DUMMY = Path(__file__).resolve().parent / "supervisor_dummy_child.py"
+
+
+def test_metrics_snapshot_collector_is_supervised_by_default():
+    specs = {spec.name: spec for spec in DEFAULT_CHILDREN}
+
+    assert "metrics_snapshot" in specs
+    spec = specs["metrics_snapshot"]
+    assert spec.module == "jobs.ops_metrics_snapshot"
+    assert spec.args == ("--loop", "--interval", "60", "--write")
+    assert spec.job_id == "ops_metrics_snapshot"
 
 
 def _read_state(state_dir: Path) -> dict:

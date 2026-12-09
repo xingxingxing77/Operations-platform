@@ -124,6 +124,16 @@ public class MetricsSnapshotCollector {
         http.put("server_errors", serverErrors);
         http.put("server_error_rate", total == 0 ? null : round(serverErrors / (double) total, 4));
         http.put("histogram_samples", (long) covered);
+        // C-FIX：保留每个耗时边界的累计计数，让 C-P3 能对两次快照做差得到最近窗口 p99。
+        // 只有 p95/p99 两个结果数时，两个累计值不能相减。
+        List<Map<String, Object>> bucketList = new ArrayList<>();
+        for (Map.Entry<Double, Double> bucket : buckets.entrySet()) {
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("le_ms", round(bucket.getKey() / 1_000_000.0, 3));
+            one.put("cumulative_count", Math.round(bucket.getValue()));
+            bucketList.add(one);
+        }
+        http.put("histogram_buckets", bucketList);
         http.put("p95_ms", covered > 0 ? percentileMs(buckets, covered, 0.95) : null);
         http.put("p99_ms", covered > 0 ? percentileMs(buckets, covered, 0.99) : null);
         if (covered == 0) {

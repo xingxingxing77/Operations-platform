@@ -34,6 +34,8 @@ def _payload(**overrides):
         "window": "since_start",
         "completeness": "complete",
         "http": {"total": 15, "server_errors": 5, "server_error_rate": 0.3333,
+                 "histogram_buckets": [{"le_ms": 100.0, "cumulative_count": 10},
+                                       {"le_ms": 500.0, "cumulative_count": 15}],
                  "p95_ms": 500.0, "p99_ms": 500.0},
         "datasource": {"kind": "druid", "completeness": "complete"},
         "gc": {"collections": 3},
@@ -52,8 +54,9 @@ def test_success_payload_becomes_complete_observation():
     assert observation.object_type == "service"
     assert observation.object_id == "mall-admin"
     assert observation.completeness == ops_observe.COMPLETE
-    assert observation.freshness_seconds == 0
+    assert observation.freshness_seconds >= 0
     assert observation.metrics["http"]["server_error_rate"] == 0.3333
+    assert observation.metrics["http"]["histogram_buckets"][-1]["le_ms"] == 500.0
 
     row = observation.row()
     assert row["observation_id"].startswith("jvm:service:mall-admin:jvm-metrics-v1:")
@@ -79,6 +82,39 @@ def test_partial_or_unknown_completeness_stays_partial():
         _payload(completeness="partial")).completeness == ops_observe.PARTIAL
     assert ops_metrics_snapshot.build_observation(
         _payload(completeness="weird")).completeness == ops_observe.PARTIAL
+
+
+def test_freshness_is_measured_from_observed_at():
+    now = dt.datetime(2026, 12, 7, 13, 0, 10, tzinfo=dt.timezone.utc)
+
+    observation = ops_metrics_snapshot.build_observation(_payload(), now=now)
+
+    assert observation.freshness_seconds == 9
+
+
+def test_latest_snapshot_age_reads_newest_row(monkeypatch):
+    from app import db_ops
+    now = dt.datetime(2026, 12, 7, 13, 5, 0)
+    calls = {}
+
+    def fake_scan(reader, sql, params):
+        calls.update({"sql": sql, "params": params})
+        return [{"observed_at": now - dt.timedelta(seconds=130)}]
+
+    monkeypatch.setattr(db_ops, "scan", fake_scan)
+
+    age = ops_metrics_snapshot.latest_snapshot_age_seconds(object(), now=now)
+
+    assert age == 130
+    assert "ORDER BY observed_at DESC" in calls["sql"]
+    assert calls["params"] == {"source": "jvm", "object_id": "mall-admin"}
+
+
+def test_latest_snapshot_age_is_none_when_table_has_no_row(monkeypatch):
+    from app import db_ops
+    monkeypatch.setattr(db_ops, "scan", lambda *a, **k: [])
+
+    assert ops_metrics_snapshot.latest_snapshot_age_seconds(object()) is None
 
 
 def test_failure_becomes_unavailable_with_stable_code():

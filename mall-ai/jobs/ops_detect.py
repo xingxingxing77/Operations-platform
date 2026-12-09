@@ -657,10 +657,24 @@ def unsupported_count(report: Report) -> int:
     return sum(1 for rr in report.rules if rr.status == "unsupported")
 
 
-def failed_exit_code(report: Report) -> int:
+def failure_reason(report: Report) -> str:
+    """一轮检测失败的稳定原因；空字符串 = 全部成功（含 alias / needs_grant）。
+
+    未实现来源（metric/log/trace 暂无执行器）也算失败：报告里出现 `unsupported`
+    时调度不得刷新成功时间，否则会出现"规则一条没跑、任务账显示健康"的假绿。
+    """
     rule_failed = sum(1 for rr in report.rules if rr.status == "failed")
-    backlog_failed = report.backlog is not None and report.backlog.status == "failed"
-    return 1 if (report.total("failed") + rule_failed) or backlog_failed else 0
+    if report.total("failed") or rule_failed:
+        return "rule_failed"
+    if unsupported_count(report):
+        return "unsupported"
+    if report.backlog is not None and report.backlog.status == "failed":
+        return "backlog_failed"
+    return ""
+
+
+def failed_exit_code(report: Report) -> int:
+    return 1 if failure_reason(report) else 0
 
 
 if __name__ == "__main__":  # pragma: no cover

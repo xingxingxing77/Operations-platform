@@ -29,15 +29,32 @@ MIN_INTERVAL_SECONDS = 5
 
 def _log_report(report) -> None:
     failed_rules = [rr.rule_id for rr in report.rules if rr.status == "failed"]
-    LOGGER.info("检测一轮：created=%s merged=%s evidence=%s unknown=%s failed=%s rules_failed=%s",
+    unsupported_rules = [rr.rule_id for rr in report.rules if rr.status == "unsupported"]
+    LOGGER.info("检测一轮：created=%s merged=%s evidence=%s unknown=%s failed=%s "
+                "rules_failed=%s rules_unsupported=%s",
                 report.total("created"), report.total("merged"), report.total("evidence"),
-                report.total("unknown"), report.total("failed"), failed_rules)
+                report.total("unknown"), report.total("failed"), failed_rules,
+                unsupported_rules)
     # L1a 证据补偿队列：pending/failed 存量进常驻日志（可查询读数见 db_ops.evidence_backlog_status）；
     # failed 存量 > 0 或队列自身故障 = 告警读数（LOGGER.warning，⛔ 静默积压）
     if report.backlog is not None:
         br = report.backlog
         log = LOGGER.warning if (br.status == "failed" or br.failed) else LOGGER.info
         log("证据补偿队列：%s%s", br.as_summary(), f" | {br.note}" if br.note else "")
+
+
+def record_round_health(health, instance: str, report) -> str:
+    """把一轮报告写进任务账；返回失败原因（空 = 成功）。
+
+    单轮有失败/未实现规则时都记失败，⛔ 不刷新成功时间；`health=None` 时只返回原因。
+    """
+    reason = ops_detect.failure_reason(report)
+    if health is not None:
+        if reason:
+            health.mark_failure("ops_detect", instance, reason)
+        else:
+            health.mark_success("ops_detect", instance)
+    return reason
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -69,8 +86,7 @@ def main(argv: list[str] | None = None) -> int:
             if health is not None:
                 health.mark_failure("ops_detect", instance, type(exc).__name__)
             raise
-        if health is not None:
-            health.mark_success("ops_detect", instance)
+        record_round_health(health, instance, report)
         return report
 
     if args.once:

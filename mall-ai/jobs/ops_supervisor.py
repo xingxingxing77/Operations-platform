@@ -126,6 +126,8 @@ DEFAULT_CHILDREN: tuple[ChildSpec, ...] = (
     ChildSpec("worker", module="jobs.ops_worker", job_id="ops_worker"),
     ChildSpec("workflow", module="jobs.ops_workflow_daemon", args=("--interval", "300"), job_id="ops_workflow"),
     ChildSpec("health", module="jobs.ops_health", args=("--loop", "--interval", "15", "--write"), job_id="ops_health"),
+    ChildSpec("metrics_snapshot", module="jobs.ops_metrics_snapshot",
+              args=("--loop", "--interval", "60", "--write"), job_id="ops_metrics_snapshot"),
 )
 
 

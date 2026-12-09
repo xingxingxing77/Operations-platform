@@ -90,6 +90,16 @@ class MetricsSnapshotCollectorTest {
         assertThat(http.get("histogram_samples")).isEqualTo(15L);
         assertThat((Double) http.get("p95_ms")).isNotNull().isBetween(250.0, 1000.0);
         assertThat((Double) http.get("p99_ms")).isNotNull().isGreaterThanOrEqualTo((Double) http.get("p95_ms"));
+        List<Map<String, Object>> buckets = (List<Map<String, Object>>) http.get("histogram_buckets");
+        assertThat(buckets).isNotEmpty();
+        assertThat(buckets).anySatisfy(bucket -> {
+            assertThat(bucket).containsKeys("le_ms", "cumulative_count");
+            assertThat(((Number) bucket.get("le_ms")).doubleValue()).isGreaterThan(0);
+            assertThat(((Number) bucket.get("cumulative_count")).longValue()).isBetween(1L, 15L);
+        });
+        assertThat(buckets.stream()
+                .mapToLong(bucket -> ((Number) bucket.get("cumulative_count")).longValue())
+                .max().orElse(0L)).isEqualTo(15L);
         assertThat((List<String>) snapshot.get("missing")).doesNotContain("http.percentile_partial");
         assertThat(snapshot.get("window")).isEqualTo("since_start");
         assertThat(snapshot.get("completeness")).isEqualTo("partial");

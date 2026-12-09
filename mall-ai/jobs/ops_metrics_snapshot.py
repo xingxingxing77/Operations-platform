@@ -25,7 +25,7 @@ import threading
 
 import httpx
 
-from app import db_ops, ops_observe
+from app import db_ops, ops_health, ops_observe
 
 LOGGER = logging.getLogger("mall-ai.ops_metrics_snapshot")
 
@@ -36,7 +36,13 @@ OBJECT_TYPE = "service"
 OBJECT_ID = "mall-admin"
 COLLECTOR_VERSION = "jvm-metrics-v1"
 DEFAULT_INTERVAL_SECONDS = 60
+DEFAULT_MAX_AGE_SECONDS = 120
 MIN_INTERVAL_SECONDS = 5
+_LATEST_SNAPSHOT_SQL = (
+    "SELECT observed_at FROM ops_observation_snapshot "
+    "WHERE source=%(source)s AND object_id=%(object_id)s "
+    "ORDER BY observed_at DESC LIMIT 1"
+)
 
 
 class SnapshotRejected(RuntimeError):
@@ -57,21 +63,58 @@ def _error_code(exc: Exception) -> str:
     return type(exc).__name__.upper()[:64]
 
 
+def _parse_instant(value) -> dt.datetime | None:
+    if isinstance(value, dt.datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    return parsed.astimezone() if parsed.tzinfo is not None else parsed
+
+
 def _normalized_observed_at(value: str | None, now: dt.datetime | None = None) -> str:
     """把 admin 的 ISO-8601（Instant，可能带 9 位纳秒 + Z）转成 MySQL DATETIME(3) 认的形状。
 
     列是 `DATETIME(3)`：直接塞 `...670240400Z` 会被 MySQL 以 1292 拒绝（真栈现证）。
     统一转本地时区、保留 3 位毫秒，与既有观察器 `datetime.now().isoformat()` 的落库口径一致。
     """
-    if isinstance(value, str) and value.strip():
-        try:
-            parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-            if parsed.tzinfo is not None:
-                parsed = parsed.astimezone()
-            return parsed.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-        except ValueError:
-            pass
+    parsed = _parse_instant(value)
+    if parsed is not None:
+        return parsed.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
     return (now or dt.datetime.now()).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+
+def snapshot_age_seconds(value, *, now: dt.datetime | None = None) -> int | None:
+    """返回快照距当前时间的数据年龄；无法解析时返回 None，⛔ 不写 0 冒充新。
+
+    这是"读取时算年龄"的唯一入口：数据库里的 `freshness_seconds` 只记录采集当时的
+    处理延迟，旧快照要靠本函数用当前时间减 `observed_at` 重新判断。
+    """
+    observed = _parse_instant(value)
+    if observed is None:
+        return None
+    if now is None:
+        current = dt.datetime.now(observed.tzinfo) if observed.tzinfo else dt.datetime.now()
+    else:
+        current = now
+        if current.tzinfo is None and observed.tzinfo is not None:
+            current = current.astimezone()
+        elif current.tzinfo is not None and observed.tzinfo is None:
+            observed = observed.astimezone()
+    return max(0, int((current - observed).total_seconds()))
+
+
+def latest_snapshot_age_seconds(reader, *, now: dt.datetime | None = None) -> int | None:
+    """查最近一条 JVM 快照的数据年龄；没有行时返回 None。只执行 SELECT。"""
+    rows = db_ops.scan(reader, _LATEST_SNAPSHOT_SQL,
+                       {"source": SOURCE, "object_id": OBJECT_ID})
+    if not rows:
+        return None
+    return snapshot_age_seconds(rows[0].get("observed_at"), now=now)
 
 
 def build_observation(payload: dict | None, *, error_code: str | None = None,
@@ -95,10 +138,12 @@ def build_observation(payload: dict | None, *, error_code: str | None = None,
     completeness = payload.get("completeness")
     if completeness not in (ops_observe.COMPLETE, ops_observe.PARTIAL):
         completeness = ops_observe.PARTIAL
+    freshness = snapshot_age_seconds(payload.get("observed_at"), now=now)
     return ops_observe.Observation(
         source=SOURCE, object_type=OBJECT_TYPE, object_id=OBJECT_ID,
         observed_at=observed_at, completeness=completeness,
-        freshness_seconds=0, metrics=payload, collector_version=COLLECTOR_VERSION)
+        freshness_seconds=freshness if freshness is not None else 0,
+        metrics=payload, collector_version=COLLECTOR_VERSION)
 
 
 async def fetch_snapshot(client: httpx.AsyncClient, *, admin_base_url: str,
@@ -159,6 +204,19 @@ def _run_once(args) -> int:
     return 0 if observation.completeness in (ops_observe.COMPLETE, ops_observe.PARTIAL) else 1
 
 
+def _check_freshness(args) -> int:
+    """只读检查最近快照年龄；用于外部看护/巡检，不触发采集。"""
+    reader = db_ops.open_reader(db_ops.DbConfig.from_env())
+    try:
+        age = latest_snapshot_age_seconds(reader)
+    finally:
+        reader.close()
+    print(json.dumps({"source": SOURCE, "object_id": OBJECT_ID,
+                      "age_seconds": age, "max_age_seconds": args.max_age},
+                     ensure_ascii=False))
+    return 0 if age is not None and age <= args.max_age else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -170,11 +228,22 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"循环间隔秒（下限 {MIN_INTERVAL_SECONDS}）")
     parser.add_argument("--write", action="store_true", help="写 ops_observation_snapshot")
     parser.add_argument("--timeout", type=float, default=5.0, help="单次 HTTP 超时秒")
+    parser.add_argument("--check-freshness", action="store_true",
+                        help="只读检查最近快照年龄；超过上限退出非零")
+    parser.add_argument("--max-age", type=int, default=DEFAULT_MAX_AGE_SECONDS,
+                        help=f"快照年龄上限秒（默认 {DEFAULT_MAX_AGE_SECONDS}）")
     args = parser.parse_args(argv)
+
+    if args.check_freshness:
+        return _check_freshness(args)
 
     if not args.loop:
         return _run_once(args)
 
+    from app.config import load_settings
+    settings = load_settings()
+    health = ops_health.open_health_store(settings)
+    instance = getattr(settings, "ops_worker_id", "") or "ops-metrics-snapshot"
     interval = max(MIN_INTERVAL_SECONDS, int(args.interval))
     stop = threading.Event()
 
@@ -184,12 +253,26 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
-    while not stop.is_set():
-        try:
-            _run_once(args)
-        except Exception:  # noqa: BLE001 - 循环不能因单轮异常退出
-            LOGGER.exception("指标采集轮失败（循环继续）")
-        stop.wait(interval)
+    try:
+        while not stop.is_set():
+            if health is not None:
+                health.mark_started("ops_metrics_snapshot", instance)
+            try:
+                rc = _run_once(args)
+            except Exception:  # noqa: BLE001 - 循环不能因单轮异常退出
+                LOGGER.exception("指标采集轮失败（循环继续）")
+                if health is not None:
+                    health.mark_failure("ops_metrics_snapshot", instance, "collector_exception")
+            else:
+                if health is not None:
+                    if rc == 0:
+                        health.mark_success("ops_metrics_snapshot", instance)
+                    else:
+                        health.mark_failure("ops_metrics_snapshot", instance, "snapshot_unavailable")
+            stop.wait(interval)
+    finally:
+        if health is not None:
+            health.close()
     return 0
 
 

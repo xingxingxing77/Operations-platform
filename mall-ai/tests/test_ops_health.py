@@ -28,6 +28,9 @@ def _row(job_id="ops_worker", **over):
 
 
 def _evaluate(rows):
+    rows = list(rows)
+    if not any(row.get("job_id") == "ops_metrics_snapshot" for row in rows):
+        rows.append(_row("ops_metrics_snapshot"))
     out = ops_health.evaluate(rows, now=NOW)
     return {job.job_id: job for job in out}
 
@@ -133,7 +136,26 @@ def _query_factory(heartbeats, backlog_rows=None, backlog_boom=False):
 
 
 def _healthy_rows():
-    return [_row(), _row("ops_detect"), _row("ops_observe")]
+    return [_row(), _row("ops_detect"), _row("ops_observe"), _row("ops_metrics_snapshot")]
+
+
+def test_metrics_snapshot_job_is_required_and_stale_heartbeat_alerts():
+    policy = ops_health.JOB_POLICIES["ops_metrics_snapshot"]
+    assert policy.required is True
+    assert policy.stale_after_seconds == 120
+    healthy_jobs = _evaluate([
+        _row(), _row("ops_detect"), _row("ops_observe"),
+        _row("ops_metrics_snapshot", last_heartbeat_at=NOW - dt.timedelta(seconds=120)),
+    ])
+    assert healthy_jobs["ops_metrics_snapshot"].status == ops_health.HEALTHY
+
+    stale_jobs = _evaluate([
+        _row(), _row("ops_detect"), _row("ops_observe"),
+        _row("ops_metrics_snapshot", last_heartbeat_at=NOW - dt.timedelta(seconds=121)),
+    ])
+    assert stale_jobs["ops_metrics_snapshot"].status == ops_health.STALE
+    assert stale_jobs["ops_metrics_snapshot"].reason == "heartbeat_older_than_120s"
+    assert stale_jobs["ops_metrics_snapshot"].needs_alert is True
 
 
 def test_backlog_failed_is_alerted_with_stable_fingerprint():
