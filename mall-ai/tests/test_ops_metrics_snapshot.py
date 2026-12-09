@@ -31,11 +31,16 @@ def _client(handler):
 def _payload(**overrides):
     data = {
         "observed_at": "2026-12-07T13:00:00.123Z",
-        "window": "since_start",
+        "window": "process_lifetime",
+        "process_started_at": "2026-12-07T12:00:00Z",
         "completeness": "complete",
-        "http": {"total": 15, "server_errors": 5, "server_error_rate": 0.3333,
+        "http": {"total": 15, "total_scope": "since_process_start",
+                 "server_errors": 5, "server_error_rate": 0.3333,
+                 "histogram_window": "rolling_3650d", "histogram_window_total": 15,
+                 "histogram_samples": 15,
                  "histogram_buckets": [{"le_ms": 100.0, "cumulative_count": 10},
-                                       {"le_ms": 500.0, "cumulative_count": 15}],
+                                       {"le_ms": 500.0, "cumulative_count": 15},
+                                       {"le_ms": None, "le": "+Inf", "cumulative_count": 15}],
                  "p95_ms": 500.0, "p99_ms": 500.0},
         "datasource": {"kind": "druid", "completeness": "complete"},
         "gc": {"collections": 3},
@@ -56,7 +61,10 @@ def test_success_payload_becomes_complete_observation():
     assert observation.completeness == ops_observe.COMPLETE
     assert observation.freshness_seconds >= 0
     assert observation.metrics["http"]["server_error_rate"] == 0.3333
-    assert observation.metrics["http"]["histogram_buckets"][-1]["le_ms"] == 500.0
+    assert observation.metrics["http"]["total"] == 15
+    assert observation.metrics["http"]["histogram_window_total"] == 15
+    assert observation.metrics["http"]["histogram_buckets"][-1]["le"] == "+Inf"
+    assert observation.metrics["http"]["histogram_buckets"][-1]["le_ms"] is None
 
     row = observation.row()
     assert row["observation_id"].startswith("jvm:service:mall-admin:jvm-metrics-v1:")

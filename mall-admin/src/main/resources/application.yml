@@ -65,6 +65,8 @@ management:
   # 采集器把各 tag 组合的 SLO 桶按边界合并后求分位。⛔ 不开全局百分位，避免所有指标凭空加内存。
   metrics:
     distribution:
+      # 固定边界 SLO 桶只持有常量级计数；一年保留窗避免默认 2 分钟/3 桶造成 40 秒轮换。
+      # C-P3 对两次快照差值时，重启或窗口滚出会表现为计数回退，必须按缺项处理。
       slo:
         http.server.requests: 1ms,5ms,10ms,25ms,50ms,100ms,250ms,500ms,1s,2s,5s,10s
   tracing:

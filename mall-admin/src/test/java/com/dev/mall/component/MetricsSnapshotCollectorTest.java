@@ -1,7 +1,9 @@
 package com.dev.mall.component;
 
 import com.alibaba.druid.pool.DruidDataSource;
+import io.micrometer.core.instrument.MockClock;
 import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.simple.SimpleConfig;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -31,8 +33,14 @@ import static org.mockito.Mockito.when;
 @DisplayName("C-P2 指标快照采集器")
 class MetricsSnapshotCollectorTest {
 
-    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    private final SimpleMeterRegistry registry = registryWithHttpWindow();
     private ThreadPoolExecutor pool;
+
+    private static SimpleMeterRegistry registryWithHttpWindow() {
+        SimpleMeterRegistry target = new SimpleMeterRegistry();
+        target.config().meterFilter(MetricsSnapshotCollector.httpHistogramWindowFilter());
+        return target;
+    }
 
     @AfterEach
     void tearDown() {
@@ -56,6 +64,10 @@ class MetricsSnapshotCollectorTest {
     }
 
     private void record(String status, String outcome, long count, long millis) {
+        record(registry, status, outcome, count, millis);
+    }
+
+    private void record(SimpleMeterRegistry target, String status, String outcome, long count, long millis) {
         Timer timer = Timer.builder("http.server.requests")
                 .tag("status", status)
                 .tag("outcome", outcome)
@@ -66,7 +78,7 @@ class MetricsSnapshotCollectorTest {
                         Duration.ofMillis(100), Duration.ofMillis(250), Duration.ofMillis(500),
                         Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(5),
                         Duration.ofSeconds(10))
-                .register(registry);
+                .register(target);
         for (long i = 0; i < count; i++) {
             timer.record(Duration.ofMillis(millis));
         }
@@ -85,8 +97,11 @@ class MetricsSnapshotCollectorTest {
         Map<String, Object> http = (Map<String, Object>) snapshot.get("http");
 
         assertThat(http.get("total")).isEqualTo(15L);
+        assertThat(http.get("total_scope")).isEqualTo("since_process_start");
         assertThat(http.get("server_errors")).isEqualTo(5L);
         assertThat((Double) http.get("server_error_rate")).isEqualTo(0.3333);
+        assertThat(http.get("histogram_window")).isEqualTo("rolling_3650d");
+        assertThat(http.get("histogram_window_total")).isEqualTo(15L);
         assertThat(http.get("histogram_samples")).isEqualTo(15L);
         assertThat((Double) http.get("p95_ms")).isNotNull().isBetween(250.0, 1000.0);
         assertThat((Double) http.get("p99_ms")).isNotNull().isGreaterThanOrEqualTo((Double) http.get("p95_ms"));
@@ -100,8 +115,13 @@ class MetricsSnapshotCollectorTest {
         assertThat(buckets.stream()
                 .mapToLong(bucket -> ((Number) bucket.get("cumulative_count")).longValue())
                 .max().orElse(0L)).isEqualTo(15L);
+        assertThat(buckets.get(buckets.size() - 1))
+                .containsEntry("le", "+Inf")
+                .containsEntry("cumulative_count", 15L);
+        assertThat(buckets.get(buckets.size() - 1).get("le_ms")).isNull();
         assertThat((List<String>) snapshot.get("missing")).doesNotContain("http.percentile_partial");
-        assertThat(snapshot.get("window")).isEqualTo("since_start");
+        assertThat(snapshot.get("window")).isEqualTo("process_lifetime");
+        assertThat(snapshot.get("process_started_at")).isNotNull();
         assertThat(snapshot.get("completeness")).isEqualTo("partial");
     }
 
@@ -122,8 +142,12 @@ class MetricsSnapshotCollectorTest {
         Map<String, Object> http = (Map<String, Object>) snapshot.get("http");
 
         assertThat(http.get("total")).isEqualTo(12L);
+        assertThat(http.get("histogram_window_total")).isEqualTo(12L);
         assertThat(http.get("histogram_samples")).isEqualTo(10L);
         assertThat(http.get("p95_ms")).isEqualTo(50.0);
+        List<Map<String, Object>> buckets = (List<Map<String, Object>>) http.get("histogram_buckets");
+        assertThat(buckets.get(buckets.size() - 1)).containsEntry("le", "+Inf")
+                .containsEntry("cumulative_count", 12L);
         assertThat((List<String>) snapshot.get("missing")).contains("http.percentile_partial");
     }
 
@@ -181,10 +205,64 @@ class MetricsSnapshotCollectorTest {
                 .contains("datasource", "executors", "mq", "http.p95_ms", "http.p99_ms");
         Map<String, Object> http = (Map<String, Object>) snapshot.get("http");
         assertThat(http.get("total")).isEqualTo(0L);
+        assertThat(http.get("histogram_window_total")).isEqualTo(0L);
         assertThat(http.get("server_error_rate")).isNull();
         assertThat(http.get("p95_ms")).isNull();
+        List<Map<String, Object>> buckets = (List<Map<String, Object>>) http.get("histogram_buckets");
+        assertThat(buckets).hasSize(1);
+        assertThat(buckets.get(0)).containsEntry("le", "+Inf")
+                .containsEntry("cumulative_count", 0L);
         assertThat(snapshot.get("completeness")).isEqualTo("partial");
         assertThat((Map<String, Object>) snapshot.get("mq")).containsEntry("completeness", "missing");
+    }
+
+    @Test
+    @DisplayName("跨 40 秒轮换边界和 60 秒采集间隔时窗口计数仍可相减")
+    @SuppressWarnings("unchecked")
+    void histogramWindowSurvivesOldRotationBoundary() {
+        MockClock clock = new MockClock();
+        SimpleMeterRegistry stableRegistry = new SimpleMeterRegistry(SimpleConfig.DEFAULT, clock);
+        try {
+            stableRegistry.config().meterFilter(MetricsSnapshotCollector.httpHistogramWindowFilter());
+            record(stableRegistry, "200", "SUCCESS", 2, 40);
+            MetricsSnapshotCollector collector = new MetricsSnapshotCollector(
+                    stableRegistry, dataSourceProvider(null), contextWithExecutors(Map.of()));
+            Map<String, Object> first = (Map<String, Object>) collector.snapshot().get("http");
+
+            clock.add(Duration.ofSeconds(40));
+            record(stableRegistry, "200", "SUCCESS", 1, 60);
+            Map<String, Object> second = (Map<String, Object>) collector.snapshot().get("http");
+
+            clock.add(Duration.ofSeconds(60));
+            Map<String, Object> third = (Map<String, Object>) collector.snapshot().get("http");
+
+            assertThat(first.get("histogram_window_total")).isEqualTo(2L);
+            assertThat(second.get("histogram_window_total")).isEqualTo(3L);
+            assertThat(third.get("histogram_window_total")).isEqualTo(3L);
+            assertThat(second.get("total")).isEqualTo(3L);
+            assertThat(third.get("total")).isEqualTo(3L);
+            assertThat(bucketCount(second, 100.0)).isEqualTo(3L);
+            assertThat(bucketCount(third, 100.0)).isEqualTo(3L);
+            assertThat(second.get("p99_ms")).isEqualTo(100.0);
+            assertThat(third.get("p99_ms")).isEqualTo(100.0);
+            assertThat((List<Map<String, Object>>) second.get("histogram_buckets"))
+                    .last().satisfies(bucket -> {
+                        assertThat(bucket).containsEntry("le", "+Inf")
+                                .containsEntry("cumulative_count", 3L);
+                    });
+        } finally {
+            stableRegistry.close();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private long bucketCount(Map<String, Object> http, double leMs) {
+        return ((List<Map<String, Object>>) http.get("histogram_buckets")).stream()
+                .filter(bucket -> bucket.get("le_ms") instanceof Number number
+                        && number.doubleValue() == leMs)
+                .mapToLong(bucket -> ((Number) bucket.get("cumulative_count")).longValue())
+                .findFirst()
+                .orElse(0L);
     }
 
     @Test

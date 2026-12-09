@@ -3,9 +3,12 @@ package com.dev.mall.component;
 import com.alibaba.druid.pool.DruidDataSource;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
+import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.config.MeterFilter;
 import io.micrometer.core.instrument.distribution.CountAtBucket;
+import io.micrometer.core.instrument.distribution.DistributionStatisticConfig;
 import io.micrometer.core.instrument.distribution.HistogramSnapshot;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,6 +20,7 @@ import org.springframework.stereotype.Component;
 import javax.sql.DataSource;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -36,8 +40,10 @@ import java.util.concurrent.ThreadPoolExecutor;
  *
  * <p>口径先说清楚（C-P3 的阈值规则按这个口径写）：
  * <ul>
- *   <li><b>时间窗 = 进程启动至今</b>（Micrometer 计数是累计值）。v0 不造滚动窗口；需要"最近 N 分钟"时
- *       由 C-P3 在两次快照之间做差值，⛔ 不要在这里假装是窗口值。</li>
+ *   <li><b>HTTP 计数时间窗 = 进程启动至今</b>。`http.total` 与 `http.histogram_window_total`
+ *       都取同一个 Timer 快照，C-P3 对两次快照做差即可得到两次采集之间的固定窗口。</li>
+ *   <li><b>SLO 桶保留窗 = 3650 天</b>（application.yml 的 `expiry`）。固定边界直方图只保存常量级计数，
+ *       不再按 Micrometer 默认的 40 秒小窗轮换；若服务真的跨过保留窗或重启，差分必须按负增量拒绝。</li>
  *   <li><b>5xx 率</b> = `http.server.requests` 里 status 以 5 开头（或 outcome=SERVER_ERROR）的计数 / 总计数。</li>
  *   <li><b>p95 / p99</b> = 把各 tag 组合的 SLO 桶按边界合并后求分位（需要
  *       `management.metrics.distribution.slo.http.server.requests=1ms,5ms,…`；没开就报 null + missing）。</li>
@@ -52,6 +58,7 @@ public class MetricsSnapshotCollector {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MetricsSnapshotCollector.class);
     private static final String HTTP_TIMER = "http.server.requests";
+    private static final Duration HTTP_HISTOGRAM_RETENTION = Duration.ofDays(3650);
 
     private final MeterRegistry meterRegistry;
     private final ObjectProvider<DataSource> dataSourceProvider;
@@ -65,12 +72,32 @@ public class MetricsSnapshotCollector {
         this.applicationContext = applicationContext;
     }
 
+    /** HTTP 计时器创建前固定 SLO 直方图的保留窗，避免默认约 40 秒轮换。 */
+    static MeterFilter httpHistogramWindowFilter() {
+        return new MeterFilter() {
+            @Override
+            public DistributionStatisticConfig configure(Meter.Id id,
+                                                         DistributionStatisticConfig config) {
+                if (!HTTP_TIMER.equals(id.getName())) {
+                    return config;
+                }
+                return DistributionStatisticConfig.builder()
+                        .expiry(HTTP_HISTOGRAM_RETENTION)
+                        .bufferLength(1)
+                        .build()
+                        .merge(config);
+            }
+        };
+    }
+
     /** 一次快照；`missing` 里逐项列出没拿到的字段，`completeness` 只看核心两项（HTTP + 连接池）。 */
     public Map<String, Object> snapshot() {
         List<String> missing = new ArrayList<>();
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("observed_at", Instant.now().toString());
-        data.put("window", "since_start");
+        data.put("window", "process_lifetime");
+        data.put("process_started_at",
+                Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime()).toString());
 
         Map<String, Object> http = httpSnapshot(missing);
         data.put("http", http);
@@ -93,23 +120,27 @@ public class MetricsSnapshotCollector {
     private Map<String, Object> httpSnapshot(List<String> missing) {
         Collection<Timer> timers = meterRegistry.find(HTTP_TIMER).timers();
         long total = 0L;
+        long histogramWindowTotal = 0L;
         long serverErrors = 0L;
         SortedMap<Double, Double> buckets = new TreeMap<>();
 
         for (Timer timer : timers) {
-            long count = timer.count();
+            HistogramSnapshot snapshot = timer.takeSnapshot();
+            long count = snapshot.count();
             total += count;
+            histogramWindowTotal += count;
             String status = timer.getId().getTag("status");
             String outcome = timer.getId().getTag("outcome");
             if ((status != null && status.startsWith("5"))
                     || "SERVER_ERROR".equalsIgnoreCase(outcome)) {
                 serverErrors += count;
             }
-            HistogramSnapshot snapshot = timer.takeSnapshot();
             CountAtBucket[] counts = snapshot.histogramCounts();
             if (counts != null && counts.length > 0) {
                 for (CountAtBucket bucket : counts) {
-                    buckets.merge(bucket.bucket(), bucket.count(), Double::sum);
+                    if (!Double.isInfinite(bucket.bucket())) {
+                        buckets.merge(bucket.bucket(), bucket.count(), Double::sum);
+                    }
                 }
             }
         }
@@ -121,11 +152,12 @@ public class MetricsSnapshotCollector {
                 .mapToDouble(Double::doubleValue).max().orElse(0d);
         Map<String, Object> http = new LinkedHashMap<>();
         http.put("total", total);
+        http.put("total_scope", "since_process_start");
         http.put("server_errors", serverErrors);
         http.put("server_error_rate", total == 0 ? null : round(serverErrors / (double) total, 4));
+        http.put("histogram_window", "rolling_3650d");
+        http.put("histogram_window_total", histogramWindowTotal);
         http.put("histogram_samples", (long) covered);
-        // C-FIX：保留每个耗时边界的累计计数，让 C-P3 能对两次快照做差得到最近窗口 p99。
-        // 只有 p95/p99 两个结果数时，两个累计值不能相减。
         List<Map<String, Object>> bucketList = new ArrayList<>();
         for (Map.Entry<Double, Double> bucket : buckets.entrySet()) {
             Map<String, Object> one = new LinkedHashMap<>();
@@ -133,13 +165,20 @@ public class MetricsSnapshotCollector {
             one.put("cumulative_count", Math.round(bucket.getValue()));
             bucketList.add(one);
         }
+        Map<String, Object> infinity = new LinkedHashMap<>();
+        infinity.put("le_ms", null);
+        infinity.put("le", "+Inf");
+        infinity.put("cumulative_count", histogramWindowTotal);
+        bucketList.add(infinity);
         http.put("histogram_buckets", bucketList);
-        http.put("p95_ms", covered > 0 ? percentileMs(buckets, covered, 0.95) : null);
-        http.put("p99_ms", covered > 0 ? percentileMs(buckets, covered, 0.99) : null);
-        if (covered == 0) {
+        http.put("p95_ms", histogramWindowTotal > 0 && covered > 0
+                ? percentileMs(buckets, covered, 0.95) : null);
+        http.put("p99_ms", histogramWindowTotal > 0 && covered > 0
+                ? percentileMs(buckets, covered, 0.99) : null);
+        if (histogramWindowTotal == 0) {
             missing.add("http.p95_ms");
             missing.add("http.p99_ms");
-        } else if (covered < total) {
+        } else if (covered < histogramWindowTotal) {
             // 分位只覆盖了部分样本：数值可用，但必须让读的人知道分母不是全量。
             missing.add("http.percentile_partial");
         }
