@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
-"""MallOps 巡检规则注册表：五个业务域、十六条检测规则（E2 为 alias 同源规则，另计）。
+"""MallOps 巡检规则注册表：五个业务域、二十三条检测规则（E2 为 alias 同源规则，另计）。
 
 每条规则自带四件东西：只读 SQL（或显式来源）、归并指纹规则、判定档位、impl_ref。
 没有 impl_ref（出处说明）的规则不许登记进表——`test_ops_detect.py` 会检查这一点。
 
-来源分四档（`source` 字段）：
+来源分五档（`source` 字段）：
 - `sql`：SQL 跑在 `ops_reader` 有读权限的表上，直接执行取数；
 - `http`：复用现成的只读对账接口，不重写一套异常检测 SQL（例如 C1 走 `/internal/stock/anomalies`）；
+- `metric`：读取 `ops_observation_snapshot` 的 admin 指标快照并执行窗口差分；
 - `needs_grant`：检测所需表当前不在 `ops_reader` 的授权清单里，只登记、暂不执行；
   扩大数据库读权限需要另行审批。当前无规则使用此档：D3（`sms_coupon_history`）与
   D5（`ums_member`）的扩授权 G-98 / G-99+G-100 已落，二者均为 `sql`；C4 的
@@ -37,7 +38,7 @@ class Rule:
     severity: int           # 1 Critical / 2 High / 3 Medium / 4 Low
     object_name: str        # 指纹第三段：受影响对象的表名
     key_field: str          # 指纹第二段取哪一列（受影响对象主键）
-    source: str             # sql / http / alias / needs_grant
+    source: str             # sql / http / metric / alias / needs_grant
     sql: str | None         # 只读 SELECT；source=sql 时必填，用 pymysql 命名占位符
     params: tuple[str, ...]  # SQL 用到的参名（与占位符逐一对应）
     title_tpl: str          # 事件标题模板（{列名} 从查询结果行里取）
@@ -344,14 +345,47 @@ RULES: tuple[Rule, ...] = (
         impl_ref="P4-1 + mall-portal RabbitMqConfig（mall.order.cancel.failed / mall.seckill.cancel.failed"
                  " 刻意无消费者，Plan1/08 C-3/E-2）⇒ 经 RabbitMQ 管理口只读探积压，修复面 = 人工消费",
     ),
+    Rule(
+        rule_id="M1", domain="E", incident_type="HTTP_5XX_RATE_HIGH", severity=2,
+        object_name="service", key_field="object_id", source="metric",
+        sql=None, params=(),
+        title_tpl="HTTP 5xx 率超阈值：{server_error_rate:.4f} > {threshold:.4f}"
+                  "（窗口 {window_seconds}s，{server_errors_delta}/{total_delta}）",
+        tier="READ-ONLY", risk_level=1, repairable=False,
+        impl_ref="方案/检测面与告警治理/00-方案总览.md §7 C-P3；"
+                 "jobs/ops_detect.py 的 metric 执行器读取两次 admin 快照",
+        source_kind="metric", window_seconds=120, threshold=0.05,
+    ),
+    Rule(
+        rule_id="M2", domain="E", incident_type="HTTP_P99_HIGH", severity=2,
+        object_name="service", key_field="object_id", source="metric",
+        sql=None, params=(),
+        title_tpl="HTTP 窗口 p99 超阈值：{window_p99_ms:.1f}ms > {threshold_ms:.1f}ms"
+                  "（N={histogram_samples_delta}，rank={target_rank}）",
+        tier="READ-ONLY", risk_level=1, repairable=False,
+        impl_ref="方案/检测面与告警治理/00-方案总览.md §7 C-P3；"
+                 "两次快照的有限桶累计差分，不使用快照 p95/p99",
+        source_kind="metric", window_seconds=120, threshold=1000.0,
+    ),
+    Rule(
+        rule_id="M3", domain="E", incident_type="DATASOURCE_POOL_EXHAUSTED", severity=2,
+        object_name="service", key_field="object_id", source="metric",
+        sql=None, params=(),
+        title_tpl="数据库连接池耗尽：active={active} max={max} waiting={waiting}"
+                  " utilization={pool_utilization:.4f}",
+        tier="READ-ONLY", risk_level=1, repairable=False,
+        impl_ref="方案/检测面与告警治理/00-方案总览.md §7 C-P3；"
+                 "取最新 admin 快照的 datasource 瞬时值",
+        source_kind="metric", window_seconds=120, threshold=0.9,
+    ),
 )
 
 RULES_BY_ID: dict[str, Rule] = {r.rule_id: r for r in RULES}
 
-#: 检测信号的五种来源。sql/http 本轮已有执行器；metric/log/trace 等 C-P2/C-P3 与后续批次实现。
+#: 检测信号的五种来源。sql/http/metric 已有执行器；log/trace 留待后续批次。
 SOURCE_KINDS = ("sql", "http", "metric", "log", "trace")
 #: 本轮真正有执行器的来源；其余一律报 `unsupported`，⛔ 不计成功。
-EXECUTABLE_SOURCE_KINDS = ("sql", "http")
+EXECUTABLE_SOURCE_KINDS = ("sql", "http", "metric")
 
 
 def source_kind_of(rule: Rule) -> str:

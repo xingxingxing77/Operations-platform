@@ -1,0 +1,222 @@
+# -*- coding: utf-8 -*-
+"""C-P3 指标规则与 metric 执行器判据。"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import pytest
+
+from app import db_ops, ops_metric_rules, ops_rules
+from jobs import ops_detect
+
+
+NOW = dt.datetime(2026, 12, 9, 12, 0, 0)
+
+
+def _bucket(le_ms, count):
+    return {"le_ms": le_ms, "cumulative_count": count}
+
+
+def _snapshot(*, observed_at="2026-12-09 11:59:30", started="2026-12-09T10:00:00Z",
+              total=100, errors=0, samples=100, buckets=None, missing=None,
+              data_source=None, snapshot_id=1):
+    if buckets is None:
+        buckets = [_bucket(25.0, samples), _bucket(50.0, samples)]
+    metrics = {
+        "process_started_at": started,
+        "missing": list(missing or []),
+        "http": {
+            "total": total,
+            "histogram_window_total": total,
+            "histogram_samples": samples,
+            "server_errors": errors,
+            "histogram_buckets": [*buckets, {"le_ms": None, "le": "+Inf",
+                                              "cumulative_count": total}],
+        },
+        "datasource": data_source or {
+            "kind": "druid", "completeness": "complete",
+            "active": 1, "max": 20, "waiting": 0,
+        },
+    }
+    return {"id": snapshot_id, "observed_at": observed_at,
+            "completeness": "complete", "error_code": None,
+            "metrics": json.dumps(metrics)}
+
+
+def test_5xx_rate_uses_window_deltas():
+    older = _snapshot(total=100, errors=0, samples=100, snapshot_id=1)
+    latest = _snapshot(observed_at="2026-12-09 12:00:00", total=120, errors=4,
+                       samples=120, snapshot_id=2)
+
+    decision = ops_metric_rules.evaluate(ops_rules.RULES_BY_ID["M1"], [latest, older], now=NOW)
+
+    assert decision.state == ops_metric_rules.FIRING
+    assert decision.row["total_delta"] == 20
+    assert decision.row["server_errors_delta"] == 4
+    assert decision.row["server_error_rate"] == 0.2
+
+
+def test_p99_uses_only_finite_sample_delta_and_ceil_rank():
+    older = _snapshot(total=100, samples=100, snapshot_id=1,
+                      buckets=[_bucket(25.0, 100), _bucket(50.0, 100),
+                               _bucket(100.0, 100)])
+    latest = _snapshot(observed_at="2026-12-09 12:00:00", total=200, samples=200,
+                       snapshot_id=2,
+                       buckets=[_bucket(25.0, 197), _bucket(50.0, 199),
+                                _bucket(100.0, 200)])
+
+    decision = ops_metric_rules.evaluate(ops_rules.RULES_BY_ID["M2"], [latest, older], now=NOW)
+
+    assert decision.state == ops_metric_rules.CLEAR
+    assert decision.row["histogram_samples_delta"] == 100
+    assert decision.row["target_rank"] == 99
+    assert decision.row["window_p99_ms"] == 50.0
+
+
+def test_p99_ignores_snapshot_percentiles_and_inf_denominator():
+    older = _snapshot(total=100, samples=100, snapshot_id=1,
+                      buckets=[_bucket(25.0, 100)])
+    latest = _snapshot(observed_at="2026-12-09 12:00:00", total=200, samples=101,
+                       snapshot_id=2, buckets=[_bucket(25.0, 101)])
+    metrics = json.loads(latest["metrics"])
+    metrics["http"]["p95_ms"] = 1.0
+    metrics["http"]["p99_ms"] = 1.0
+    latest["metrics"] = json.dumps(metrics)
+
+    decision = ops_metric_rules.evaluate(ops_rules.RULES_BY_ID["M2"], [latest, older], now=NOW)
+
+    assert decision.row["histogram_samples_delta"] == 1
+    assert decision.row["window_p99_ms"] == 25.0
+
+
+def test_process_restart_partial_negative_and_stale_fail_closed():
+    m2 = ops_rules.RULES_BY_ID["M2"]
+    older = _snapshot(snapshot_id=1)
+    restarted = _snapshot(observed_at="2026-12-09 12:00:00", snapshot_id=2,
+                          started="2026-12-09T11:00:00Z")
+    assert ops_metric_rules.evaluate(m2, [restarted, older], now=NOW).reason == "process_restarted"
+
+    partial = _snapshot(observed_at="2026-12-09 12:00:00", snapshot_id=2,
+                        missing=["http.percentile_partial"])
+    assert ops_metric_rules.evaluate(m2, [partial, older], now=NOW).reason == "histogram_partial"
+
+    negative = _snapshot(observed_at="2026-12-09 12:00:00", total=99, samples=99,
+                         snapshot_id=2)
+    assert ops_metric_rules.evaluate(m2, [negative, older], now=NOW).reason == \
+        "counter_delta_negative"
+
+    stale = _snapshot(observed_at="2026-12-09 11:57:00", snapshot_id=2)
+    assert ops_metric_rules.evaluate(m2, [stale, older], now=NOW).reason == "snapshot_stale"
+
+
+def test_unavailable_and_missing_sections_fail_closed():
+    older = _snapshot(snapshot_id=1)
+    latest = _snapshot(observed_at="2026-12-09 12:00:00", snapshot_id=2)
+    latest["completeness"] = "unavailable"
+    latest["error_code"] = "TIMEOUT"
+    assert ops_metric_rules.evaluate(
+        ops_rules.RULES_BY_ID["M1"], [latest, older], now=NOW).reason == "snapshot_unavailable"
+
+    missing_http = _snapshot(observed_at="2026-12-09 12:00:00", snapshot_id=3)
+    metrics = json.loads(missing_http["metrics"])
+    del metrics["http"]
+    missing_http["metrics"] = json.dumps(metrics)
+    assert ops_metric_rules.evaluate(
+        ops_rules.RULES_BY_ID["M2"], [missing_http, older], now=NOW).reason == "snapshot_shape_invalid"
+
+    missing_pool = _snapshot(observed_at="2026-12-09 12:00:00",
+                             data_source={"kind": "unknown", "completeness": "missing"})
+    assert ops_metric_rules.evaluate(
+        ops_rules.RULES_BY_ID["M3"], [missing_pool], now=NOW).reason == "datasource_unavailable"
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda m: m["http"].__setitem__("total", 99),
+    lambda m: m["http"].__setitem__("histogram_window_total", 99),
+    lambda m: m["http"].__setitem__("histogram_samples", 99),
+    lambda m: m["http"]["histogram_buckets"][0].__setitem__("cumulative_count", 99),
+])
+def test_any_counter_regression_fails_closed(mutation):
+    older = _snapshot(snapshot_id=1)
+    latest = _snapshot(observed_at="2026-12-09 12:00:00", snapshot_id=2)
+    metrics = json.loads(latest["metrics"])
+    mutation(metrics)
+    latest["metrics"] = json.dumps(metrics)
+
+    decision = ops_metric_rules.evaluate(ops_rules.RULES_BY_ID["M2"], [latest, older], now=NOW)
+
+    assert decision.state == ops_metric_rules.UNAVAILABLE
+
+
+def test_zero_requests_are_explicit_not_alerts():
+    older = _snapshot(total=10, errors=1, samples=10, snapshot_id=1)
+    latest = _snapshot(observed_at="2026-12-09 12:00:00", total=10, errors=1,
+                       samples=10, snapshot_id=2)
+
+    m1 = ops_metric_rules.evaluate(ops_rules.RULES_BY_ID["M1"], [latest, older], now=NOW)
+    m2 = ops_metric_rules.evaluate(ops_rules.RULES_BY_ID["M2"], [latest, older], now=NOW)
+
+    assert m1.state == ops_metric_rules.ZERO_REQUESTS
+    assert m2.state == ops_metric_rules.ZERO_REQUESTS
+
+
+def test_zero_requests_accepts_inf_only_bucket_list():
+    older = _snapshot(total=10, errors=1, samples=10, buckets=[], snapshot_id=1)
+    latest = _snapshot(observed_at="2026-12-09 12:00:00", total=10, errors=1,
+                       samples=10, buckets=[], snapshot_id=2)
+
+    decision = ops_metric_rules.evaluate(ops_rules.RULES_BY_ID["M2"], [latest, older], now=NOW)
+
+    assert decision.state == ops_metric_rules.ZERO_REQUESTS
+
+
+def test_pool_uses_latest_instantaneous_value_and_stale_rejects():
+    latest = _snapshot(data_source={"kind": "druid", "completeness": "complete",
+                                    "active": 20, "max": 20, "waiting": 2})
+    decision = ops_metric_rules.evaluate(ops_rules.RULES_BY_ID["M3"], [latest], now=NOW)
+    assert decision.state == ops_metric_rules.FIRING
+    assert decision.row["pool_utilization"] == 1.0
+    assert decision.row["waiting"] == 2
+
+    stale = _snapshot(observed_at="2026-12-09 11:57:00", data_source={
+        "kind": "druid", "completeness": "complete", "active": 20, "max": 20, "waiting": 2})
+    assert ops_metric_rules.evaluate(
+        ops_rules.RULES_BY_ID["M3"], [stale], now=NOW).reason == "snapshot_stale"
+
+
+def test_pool_age_boundary_is_120_seconds():
+    at_boundary = _snapshot(observed_at="2026-12-09 11:58:00")
+    over_boundary = _snapshot(observed_at="2026-12-09 11:57:59")
+
+    assert ops_metric_rules.evaluate(
+        ops_rules.RULES_BY_ID["M3"], [at_boundary], now=NOW).state == ops_metric_rules.CLEAR
+    assert ops_metric_rules.evaluate(
+        ops_rules.RULES_BY_ID["M3"], [over_boundary], now=NOW).reason == "snapshot_stale"
+
+
+def test_metric_executor_persists_firing_incident_with_metric_evidence(monkeypatch):
+    now = dt.datetime.now()
+    latest = _snapshot(observed_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+                       total=120, errors=4,
+                       samples=120, snapshot_id=2)
+    older = _snapshot(observed_at=(now - dt.timedelta(seconds=30)).strftime("%Y-%m-%d %H:%M:%S"),
+                      total=100, errors=0, samples=100, snapshot_id=1)
+    writes = []
+
+    monkeypatch.setattr(db_ops, "scan", lambda reader, sql, params: [latest, older])
+
+    def fake_upsert(conn, **kwargs):
+        writes.append(kwargs)
+        return 101, True, 1
+
+    monkeypatch.setattr(db_ops, "upsert_incident_with_evidence", fake_upsert)
+
+    report = ops_detect.run_detection(
+        object(), object(), None, rules=(ops_rules.RULES_BY_ID["M1"],))
+    rr = report.by_rule("M1")
+
+    assert rr.status == "ok" and rr.scanned == 1 and rr.hits == 1, rr.note
+    assert writes[0]["incident_type"] == "HTTP_5XX_RATE_HIGH"
+    assert writes[0]["fingerprint"] == "M1:mall-admin:service"
+    assert writes[0]["evidences"][0][2]["row"]["server_error_rate"] == 0.2

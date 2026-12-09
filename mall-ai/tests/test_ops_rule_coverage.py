@@ -29,7 +29,7 @@ def test_every_rule_has_owner_and_source():
     """每条规则 owner 非空、source 在四种合法取值内；source=sql 时取数语句必填。"""
     for rule in ops_rules.RULES:
         assert rule.owner, f"{rule.rule_id} 缺负责人（P4-4：规则必须可寻址，构造处显式写 owner）"
-        assert rule.source in {"sql", "http", "alias", "needs_grant"}, \
+        assert rule.source in {"sql", "http", "metric", "alias", "needs_grant"}, \
             f"{rule.rule_id} source={rule.source!r} 不在合法取值内"
         if rule.source == "sql":
             assert rule.sql and rule.sql.strip(), f"{rule.rule_id} source=sql 但取数语句为空"

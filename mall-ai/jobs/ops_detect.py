@@ -28,7 +28,7 @@ from uuid import uuid4
 
 import httpx
 
-from app import db_ops, ops_rules
+from app import db_ops, ops_metric_rules, ops_rules
 from app.ops_rules import RULES, RULES_BY_ID, Rule
 
 #: 规则集版本：规则 SQL/判定语义变更时 +1；游标按版本重置，⛔ 混版续扫
@@ -258,6 +258,38 @@ def _run_sql_paged(rule: Rule, reader, writer, portal_query, rr: RuleReport,
             return
 
 
+_METRIC_SNAPSHOT_SQL = (
+    "SELECT id, observation_id, observed_at, completeness, error_code, metrics"
+    " FROM ops_observation_snapshot"
+    " WHERE source = 'jvm' AND object_id = 'mall-admin'"
+    " ORDER BY observed_at DESC, id DESC LIMIT 2"
+)
+
+
+def _run_metric_rule(rule: Rule, reader, writer, portal_query, rr: RuleReport,
+                     dry_run: bool) -> None:
+    """读取 admin 快照并执行 C-P3 窗口规则；缺项/陈旧/重置均失败关闭。"""
+    snapshots = db_ops.scan(reader, _METRIC_SNAPSHOT_SQL, {})
+    decision = ops_metric_rules.evaluate(rule, snapshots)
+    rr.scanned = 1
+    if decision.state == ops_metric_rules.FIRING:
+        rr.hits = 1
+        rr.note = decision.reason
+        if decision.row is not None:
+            try:
+                _process_hit(rule, decision.row, portal_query, writer, rr, dry_run)
+            except Exception as exc:
+                rr.failed += 1
+                rr.note = f"{decision.reason}; {type(exc).__name__}: {exc}"
+        return
+    if decision.state in (ops_metric_rules.CLEAR, ops_metric_rules.ZERO_REQUESTS):
+        rr.status = "ok"
+        rr.note = decision.reason
+        return
+    rr.status = "failed"
+    rr.note = decision.reason
+
+
 def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
                   seckill_mismatches=None,
                   rule_ids: list[str] | None = None, params: dict | None = None,
@@ -296,6 +328,13 @@ def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
             rr.status = "unsupported"
             rr.note = (f"来源 {kind} 暂无执行器（本轮只有 sql/http）；"
                        f"window_seconds={rule.window_seconds} threshold={rule.threshold}")
+            continue
+        if kind == "metric":
+            try:
+                _run_metric_rule(rule, reader, writer, portal_query, rr, dry_run)
+            except Exception as exc:
+                rr.status = "failed"
+                rr.note = f"{type(exc).__name__}: {exc}"
             continue
         if rule.source == "sql" and cursor_store is not None:
             try:

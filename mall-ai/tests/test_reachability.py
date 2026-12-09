@@ -77,6 +77,9 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 #    它按规则扫全量 `ops_incident`，属于运营按需查看的离线统计，不挂 HTTP 进程。
 #    删除条件 = 账本改由服务内定时任务/接口装配进 main（届时与 ops_observe 同一批处理）。
     'app.ops_quality': ('批C-P0', '检测质量账本：刻意只由离线 CLI 消费，不进 HTTP 进程'),
+# 登记（2026-12-09，C-P3）：指标窗口计算由离线检测作业 `jobs/ops_detect.py` 消费；
+#    它读快照并产生事件，属于检测执行面，不挂 HTTP 进程。
+    'app.ops_metric_rules': ('批C-P3', '指标窗口差分与守卫：随检测作业消费，不进 HTTP 进程'),
 # 登记（2026-10-24，补课线 L2b）：进程内共享模型调用并发闸由 `jobs/ops_diagnose.py` 与
 #    `jobs/ops_worker.py` 消费；并发闸属于诊断执行面，不挂在 HTTP 服务进程里。
 #    删除条件 = 若服务进程内也要跑诊断（届时应由 main/lifespan 装配同一枚闸）。

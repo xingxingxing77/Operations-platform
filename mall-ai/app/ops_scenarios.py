@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Mapping
 
 SCHEMA_VERSION = "v1"
-REGISTRY_VERSION = "2026-11-20.1"
+REGISTRY_VERSION = "2026-12-09.1"
 
 ALL_DOMAINS: tuple[str, ...] = ("A", "B", "C", "D", "E")
 DOMAIN_NAMES: dict[str, str] = {
@@ -295,6 +295,18 @@ HYPOTHESES: tuple[HypothesisSpec, ...] = (
          ("死信队列 messages>0",), ("死信队列深度为 0",),
          ("rabbitmq_queue",), ("管理口读不到队列统计",),
          ("消息批量重放期间的瞬时深度",), ("Plan1/08 C-3/E-2",)),
+    _hyp("H27", "E", "HTTP 5xx 率在最近完整快照窗口内超过阈值。",
+         ("window 5xx 率 > 阈值",), ("window 5xx 率 <= 阈值",),
+         ("metric_snapshot",), ("同一 admin 进程、两次快照均新鲜且计数单调",),
+         ("低流量导致分母过小", "快照重启或计数回退"), ("方案/检测面与告警治理/00-方案总览.md §7 C-P3",)),
+    _hyp("H28", "E", "HTTP 窗口 p99 超过阈值。",
+         ("有限桶差分计算的 p99 > 阈值",), ("有限桶差分计算的 p99 <= 阈值",),
+         ("metric_snapshot",), ("同一 admin 进程、两次快照均新鲜、桶完整且样本数非零",),
+         ("请求数过少", "部分 timer 未进入 SLO 桶"), ("方案/检测面与告警治理/00-方案总览.md §7 C-P3",)),
+    _hyp("H29", "E", "数据库连接池已耗尽或出现等待线程。",
+         ("最新快照 active/max 达到阈值或 waiting>0",), ("连接池仍有空闲且无等待线程",),
+         ("metric_snapshot",), ("最新 admin 快照不超过 120 秒",),
+         ("瞬时流量尖峰", "连接池统计缺失或类型不支持"), ("方案/检测面与告警治理/00-方案总览.md §7 C-P3",)),
 )
 
 HYPOTHESIS_BY_ID: dict[str, HypothesisSpec] = {h.hypothesis_id: h for h in HYPOTHESES}
@@ -724,6 +736,52 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                         "（无消费者是刻意的，A-3 兜底之外的第二只眼）：⛔ 不要产 recommended_action，"
                         "修复面 = 人工消费决策。"),
               strict_hypotheses=("H26",)),
+    _scenario("http_5xx_rate_high", ("HTTP_5XX_RATE_HIGH",), ("M1",), (),
+              ("E",), (), ("H27",),
+              (_ev("metric_snapshot", "ops_observation_snapshot",
+                   ("object_id", "process_started_at"), window="<=120s",
+                   freshness="<=120s", required_for=("H27",)),),
+              ("只读指标告警；5xx 分母只取窗口 total 增量",),
+              (), ("方案/检测面与告警治理/00-方案总览.md §7 C-P3",),
+              guidance=("HTTP 5xx 场景判定指引：metric_snapshot 必须带同一 process_started_at、"
+                        "非负的 total/server_errors 差分和 window_seconds<=120；"
+                        "server_error_rate > 0.05 时 H27 supported，分母为 0 时保持 unknown。"),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H27", fact_key="server_error_rate",
+                                           op="gt", value=0.05,
+                                           why="窗口 5xx 率超过 5%（确定性规则）"),),
+              strict_hypotheses=("H27",)),
+    _scenario("http_p99_high", ("HTTP_P99_HIGH",), ("M2",), (),
+              ("E",), (), ("H28",),
+              (_ev("metric_snapshot", "ops_observation_snapshot",
+                   ("object_id", "process_started_at"), window="<=120s",
+                   freshness="<=120s", required_for=("H28",)),),
+              ("只读指标告警；p99 只从有限桶差分计算，+Inf 与总计数不充当分母",),
+              (), ("方案/检测面与告警治理/00-方案总览.md §7 C-P3",),
+              guidance=("HTTP p99 场景判定指引：只有同一进程、两次快照均新鲜、无 "
+                        "http.percentile_partial、N=histogram_samples 增量>0，且有限桶增量"
+                        "非负时才计算 p99；window_p99_ms > 1000 时 H28 supported。"),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H28", fact_key="window_p99_ms",
+                                           op="gt", value=1000.0,
+                                           why="窗口 p99 超过 1000ms（确定性规则）"),),
+              strict_hypotheses=("H28",)),
+    _scenario("datasource_pool_exhausted", ("DATASOURCE_POOL_EXHAUSTED",), ("M3",), (),
+              ("E",), (), ("H29",),
+              (_ev("metric_snapshot", "ops_observation_snapshot", ("object_id",),
+                   window="latest", freshness="<=120s", required_for=("H29",)),),
+              ("只读指标告警；连接池读数取最新瞬时值，不做差分",),
+              (), ("方案/检测面与告警治理/00-方案总览.md §7 C-P3",),
+              guidance=("连接池场景判定指引：metric_snapshot 的 datasource.completeness="
+                        "complete，且 pool_utilization >= 0.9 或 pool_waiting > 0 时 "
+                        "H29 supported；快照超过 120 秒或数据源字段缺失时保持 unknown。"),
+              auto_rules=(
+                  AutoEvidenceRule(hypothesis_id="H29", fact_key="pool_utilization",
+                                   op="ge", value=0.9,
+                                   why="连接池使用率达到 90%（确定性规则）"),
+                  AutoEvidenceRule(hypothesis_id="H29", fact_key="pool_waiting",
+                                   op="gt", value=0,
+                                   why="存在等待连接线程（确定性规则）"),
+              ),
+              strict_hypotheses=("H29",)),
 )
 
 SCENARIO_BY_ID: dict[str, ScenarioSpec] = {s.scenario_id: s for s in SCENARIOS}

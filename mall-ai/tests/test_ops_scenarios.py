@@ -26,10 +26,10 @@ def test_registry_self_check_passes():
 
 def test_summary_counts_and_digest_are_stable():
     summary = ops_scenarios.registry_summary()
-    assert summary["scenario_count"] == 20            # P4-1：+幂等疑点/发货超期/死信积压
-    assert summary["emitted_type_count"] == 20
+    assert summary["scenario_count"] == 23            # C-P3：+三条指标规则
+    assert summary["emitted_type_count"] == 23
     assert summary["alias_count"] == 1
-    assert summary["hypothesis_count"] == 25          # H8 保留空号，不重排；P4-1 +H24/H25/H26
+    assert summary["hypothesis_count"] == 28          # H8 保留空号；C-P3 +H27/H28/H29
     assert summary["planner_action_scenario_count"] == 9   # R6b：+es_sync_failure
     assert len(summary["digest"]) == 64
     assert summary["digest"] == ops_scenarios.registry_digest()
@@ -229,6 +229,9 @@ def test_eval_corpus_uses_the_same_registry_version():
         "A_ORDER_IDEMPOTENCY_SUSPECT": "order_idempotency_suspect",
         "A_UNSHIPPED_OVER_SLA": "unshipped_over_sla",
         "E_DLQ_BACKLOG": "dlq_backlog",
+        "E_HTTP_5XX_RATE_HIGH": "http_5xx_rate_high",
+        "E_HTTP_P99_HIGH": "http_p99_high",
+        "E_DATASOURCE_POOL_EXHAUSTED": "datasource_pool_exhausted",
     }
     for tpl in corpus["templates"]:
         spec = ops_scenarios.SCENARIO_BY_ID[template_scenario[tpl["template_id"]]]
@@ -244,7 +247,9 @@ def test_eval_corpus_uses_the_same_registry_version():
 # ---------------- 场景证据 ↔ 域工具一致性（2026-10-26 券场景现证补缺） ----------------
 
 #: 由检测/观察上游写入的事件证据，不要求调查员用工具自取（L1d/L1f）
-_UPSTREAM_EVIDENCE_KINDS = frozenset({"message_attempt", "rabbitmq_queue", "redis_stock_mismatch"})
+_UPSTREAM_EVIDENCE_KINDS = frozenset({
+    "message_attempt", "rabbitmq_queue", "redis_stock_mismatch", "metric_snapshot",
+})
 
 
 def test_every_scenario_evidence_is_reachable_by_a_domain_tool_or_upstream():
@@ -279,7 +284,10 @@ def test_every_scenario_evidence_is_reachable_by_a_domain_tool_or_upstream():
 
 
 #: 由观察上游/评测工装注入的事实键（不走 DB 查询列）：秒杀 Redis 对账与 RabbitMQ 队列统计。
-_UPSTREAM_FACT_KEYS = frozenset({"redis_stock", "db_stock", "consumers"})
+_UPSTREAM_FACT_KEYS = frozenset({
+    "redis_stock", "db_stock", "consumers",
+    "server_error_rate", "window_p99_ms", "pool_utilization", "pool_waiting",
+})
 
 
 def test_every_auto_rule_fact_key_is_produced_by_a_reachable_query():

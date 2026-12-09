@@ -45,6 +45,8 @@ FROZEN_RULE_IDS = {
     # P4-1（2026-11-21）：A7 下单幂等（SETNX 守卫失效面）/ A8 发货超期（矩阵 A-6 只读告警）/
     # E3 死信积压（RabbitMQ 管理口只读探）。加规则 = 决策：动这里必须连着 impl_ref/评测覆盖一起改。
     "A7", "A8", "E3",
+    # C-P3（2026-12-09）：admin 指标窗口规则。
+    "M1", "M2", "M3",
 }
 
 #: ops_reader 的授权表清单（基础十一张 + 2026-10-19 扩授权的 sms_coupon_history/ums_member/
@@ -59,7 +61,7 @@ GRANTED_TABLES = {
 }
 
 VALID_TIERS = {"REUSABLE", "NEEDS-GUARD", "NEEDS-API", "READ-ONLY"}
-VALID_SOURCES = {"sql", "http", "alias", "needs_grant"}
+VALID_SOURCES = {"sql", "http", "metric", "alias", "needs_grant"}
 
 
 def test_registry_matches_frozen_grid():

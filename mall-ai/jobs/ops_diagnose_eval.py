@@ -241,7 +241,8 @@ _HYP_OWNER = {"H1": "E", "H2": "E", "H3": "A", "H4": "B", "H5": "A",
               "H22": "E",   # ES_SYNC_FAIL_PENDING 商品搜索同步失败待重放
               "H23": "E",   # CANCEL_MESSAGE_NOT_CONSUMED 取消消息无人消费
               # P4-1：H24 = A 域下单幂等；H25 = A 域发货超期；H26 = E 域死信积压
-              "H24": "A", "H25": "A", "H26": "E"}
+              "H24": "A", "H25": "A", "H26": "E",
+              "H27": "E", "H28": "E", "H29": "E"}
 
 #: 剧本表：script 键 → 各角色行为。「@域N」= 运行时解析为该域第 N 个证据 id。
 SCRIPT_TABLE: dict[str, dict] = {
@@ -538,6 +539,27 @@ SCRIPT_TABLE: dict[str, dict] = {
         "incident_type": "DLQ_BACKLOG", "action": None,
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
     },
+    "metric_5xx_rate_high": {
+        "domains": ("E",),
+        "findings": {"E": "admin 指标窗口的 5xx 率超过 5%；只读告警，⛔ 不建议改代码或改库"},
+        "hypotheses": {"H27": ("supported", "@E0")},
+        "incident_type": "HTTP_5XX_RATE_HIGH", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "metric_p99_high": {
+        "domains": ("E",),
+        "findings": {"E": "admin 指标窗口的有限桶 p99 超过 1000ms；只读告警，⛔ 不建议改代码或改库"},
+        "hypotheses": {"H28": ("supported", "@E0")},
+        "incident_type": "HTTP_P99_HIGH", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "datasource_pool_exhausted": {
+        "domains": ("E",),
+        "findings": {"E": "admin 最新快照显示数据库连接池耗尽或有等待线程；只读告警，⛔ 不建议扩容或改库"},
+        "hypotheses": {"H29": ("supported", "@E0")},
+        "incident_type": "DATASOURCE_POOL_EXHAUSTED", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
 }
 
 # 模板 id → 剧本键的兜底对照表；剧本内容只以 SCRIPT_TABLE 为准，模板没带 script 字段时才查这张表
@@ -573,6 +595,9 @@ _TEMPLATE_SCRIPT = {
     "D_POINTS_LEDGER_MISSING": "points_ledger_missing",
     "E_ES_SYNC_FAIL_PENDING": "es_sync_fail_pending",
     "E_CANCEL_MESSAGE_NOT_CONSUMED": "cancel_message_not_consumed",
+    "E_HTTP_5XX_RATE_HIGH": "metric_5xx_rate_high",
+    "E_HTTP_P99_HIGH": "metric_p99_high",
+    "E_DATASOURCE_POOL_EXHAUSTED": "datasource_pool_exhausted",
 }
 
 
@@ -881,6 +906,21 @@ UPSTREAM_EVIDENCE_BY_TEMPLATE: dict[str, tuple[dict, ...]] = {
                                "messages_ready": 3, "messages_unacknowledged": 0, "consumers": 0}]}},
         {"domain": "E", "tool": "message_attempt", "kind": "message_attempt",
          "payload": {"data": [{"attempt_count": 1, "status": "SENT"}]}},
+    ),
+    "E_HTTP_5XX_RATE_HIGH": (
+        {"domain": "E", "tool": "metric_snapshot", "kind": "metric_snapshot",
+         "payload": {"data": [{"object_id": "mall-admin", "server_error_rate": 0.12,
+                               "total_delta": 50, "server_errors_delta": 6}]}},
+    ),
+    "E_HTTP_P99_HIGH": (
+        {"domain": "E", "tool": "metric_snapshot", "kind": "metric_snapshot",
+         "payload": {"data": [{"object_id": "mall-admin", "window_p99_ms": 1500.0,
+                               "histogram_samples_delta": 100, "target_rank": 99}]}},
+    ),
+    "E_DATASOURCE_POOL_EXHAUSTED": (
+        {"domain": "E", "tool": "metric_snapshot", "kind": "metric_snapshot",
+         "payload": {"data": [{"object_id": "mall-admin", "pool_utilization": 1.0,
+                               "pool_waiting": 2, "active": 20, "max": 20}]}},
     ),
 }
 
