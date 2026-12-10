@@ -541,14 +541,16 @@ SCRIPT_TABLE: dict[str, dict] = {
     },
     "metric_5xx_rate_high": {
         "domains": ("E",),
-        "findings": {"E": "admin 指标窗口的 5xx 率超过 5%；只读告警，⛔ 不建议改代码或改库"},
+        "findings": {"E": "admin 指标窗口 N=50 的 5xx 率超过 5%；只读告警，"
+                          "⛔ 不建议改代码或改库"},
         "hypotheses": {"H27": ("supported", "@E0")},
         "incident_type": "HTTP_5XX_RATE_HIGH", "action": None,
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
     },
     "metric_p99_high": {
         "domains": ("E",),
-        "findings": {"E": "admin 指标窗口的有限桶 p99 超过 1000ms；只读告警，⛔ 不建议改代码或改库"},
+        "findings": {"E": "admin 指标窗口 N=100 的有限桶 p99 超过 1000ms；只读告警，"
+                          "⛔ 不建议改代码或改库"},
         "hypotheses": {"H28": ("supported", "@E0")},
         "incident_type": "HTTP_P99_HIGH", "action": None,
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
@@ -923,6 +925,9 @@ UPSTREAM_EVIDENCE_BY_TEMPLATE: dict[str, tuple[dict, ...]] = {
                                "pool_waiting": 2, "active": 20, "max": 20}]}},
     ),
 }
+
+# 评测假件的 M1/M2 样本数分别为 50/100，确保进入 N>=20 的阈值分支；
+# 低流量与零请求只应生成独立状态，不得改写成命中事件。
 
 
 def seed_upstream_evidence(case: "Case", log) -> int:
