@@ -77,8 +77,8 @@ def test_p99_uses_only_finite_sample_delta_and_ceil_rank():
 def test_p99_ignores_snapshot_percentiles_and_inf_denominator():
     older = _snapshot(total=100, samples=100, snapshot_id=1,
                       buckets=[_bucket(25.0, 100)])
-    latest = _snapshot(observed_at="2026-12-09 12:00:00", total=200, samples=101,
-                       snapshot_id=2, buckets=[_bucket(25.0, 101)])
+    latest = _snapshot(observed_at="2026-12-09 12:00:00", total=120, samples=120,
+                       snapshot_id=2, buckets=[_bucket(25.0, 120)])
     metrics = json.loads(latest["metrics"])
     metrics["http"]["p95_ms"] = 1.0
     metrics["http"]["p99_ms"] = 1.0
@@ -86,7 +86,7 @@ def test_p99_ignores_snapshot_percentiles_and_inf_denominator():
 
     decision = ops_metric_rules.evaluate(ops_rules.RULES_BY_ID["M2"], [latest, older], now=NOW)
 
-    assert decision.row["histogram_samples_delta"] == 1
+    assert decision.row["histogram_samples_delta"] == 20
     assert decision.row["window_p99_ms"] == 25.0
 
 
@@ -169,6 +169,72 @@ def test_zero_requests_accepts_inf_only_bucket_list():
     decision = ops_metric_rules.evaluate(ops_rules.RULES_BY_ID["M2"], [latest, older], now=NOW)
 
     assert decision.state == ops_metric_rules.ZERO_REQUESTS
+
+
+def test_low_traffic_boundary_is_nineteen_but_not_twenty():
+    older = _snapshot(total=100, samples=100, snapshot_id=1,
+                      buckets=[_bucket(25.0, 100)])
+    nineteen = _snapshot(observed_at="2026-12-09 12:00:00", total=119, errors=1,
+                         samples=119, snapshot_id=2,
+                         buckets=[_bucket(25.0, 118), _bucket(5000.0, 119)])
+    twenty = _snapshot(observed_at="2026-12-09 12:00:00", total=120, errors=2,
+                       samples=120, snapshot_id=3,
+                       buckets=[_bucket(25.0, 119), _bucket(5000.0, 120)])
+
+    assert ops_metric_rules.evaluate(
+        ops_rules.RULES_BY_ID["M1"], [nineteen, older], now=NOW).state == \
+        ops_metric_rules.LOW_TRAFFIC
+    assert ops_metric_rules.evaluate(
+        ops_rules.RULES_BY_ID["M2"], [nineteen, older], now=NOW).state == \
+        ops_metric_rules.LOW_TRAFFIC
+    assert ops_metric_rules.evaluate(
+        ops_rules.RULES_BY_ID["M1"], [twenty, older], now=NOW).state == ops_metric_rules.FIRING
+    assert ops_metric_rules.evaluate(
+        ops_rules.RULES_BY_ID["M2"], [twenty, older], now=NOW).state == ops_metric_rules.FIRING
+
+
+def test_low_traffic_is_visible_and_does_not_write_events(monkeypatch):
+    now = dt.datetime.now()
+    older = _snapshot(observed_at=(now - dt.timedelta(seconds=30)).strftime("%Y-%m-%d %H:%M:%S"),
+                      total=100, samples=100, snapshot_id=1)
+    latest = _snapshot(observed_at=now.strftime("%Y-%m-%d %H:%M:%S"), total=119, errors=1,
+                       samples=119, snapshot_id=2)
+    writes = []
+
+    monkeypatch.setattr(db_ops, "scan", lambda reader, sql, params: [latest, older])
+    monkeypatch.setattr(db_ops, "upsert_incident_with_evidence",
+                        lambda *args, **kwargs: writes.append((args, kwargs)))
+
+    report = ops_detect.run_detection(
+        object(), object(), None,
+        rules=(ops_rules.RULES_BY_ID["M1"], ops_rules.RULES_BY_ID["M2"]))
+
+    assert [rr.status for rr in report.rules] == ["low_traffic", "low_traffic"]
+    assert report.total("hits") == 0
+    assert report.total("failed") == 0
+    assert ops_detect.failed_exit_code(report) == 0
+    assert writes == []
+
+
+def test_zero_requests_is_visible_in_report_and_does_not_fail(monkeypatch):
+    now = dt.datetime.now()
+    older = _snapshot(observed_at=(now - dt.timedelta(seconds=30)).strftime("%Y-%m-%d %H:%M:%S"),
+                      total=10, errors=1, samples=10, snapshot_id=1)
+    latest = _snapshot(observed_at=now.strftime("%Y-%m-%d %H:%M:%S"), total=10, errors=1,
+                       samples=10, snapshot_id=2)
+    writes = []
+
+    monkeypatch.setattr(db_ops, "scan", lambda reader, sql, params: [latest, older])
+    monkeypatch.setattr(db_ops, "upsert_incident_with_evidence",
+                        lambda *args, **kwargs: writes.append((args, kwargs)))
+
+    report = ops_detect.run_detection(
+        object(), object(), None, rules=(ops_rules.RULES_BY_ID["M1"],))
+    rr = report.by_rule("M1")
+
+    assert (rr.status, rr.hits, rr.failed) == ("zero_requests", 0, 0)
+    assert ops_detect.failed_exit_code(report) == 0
+    assert writes == []
 
 
 def test_pool_uses_latest_instantaneous_value_and_stale_rejects():
