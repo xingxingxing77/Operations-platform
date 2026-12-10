@@ -259,21 +259,39 @@ def _run_sql_paged(rule: Rule, reader, writer, portal_query, rr: RuleReport,
 
 
 _METRIC_SNAPSHOT_SQL = (
-    "SELECT id, observation_id, observed_at, completeness, error_code, metrics"
-    " FROM ops_observation_snapshot"
-    " WHERE source = 'jvm' AND object_id = 'mall-admin'"
-    " ORDER BY observed_at DESC, id DESC LIMIT 2"
+    "SELECT id, observation_id, observed_at, object_id, completeness, error_code, metrics"
+    " FROM ("
+    "   SELECT id, observation_id, observed_at, object_id, completeness, error_code, metrics,"
+    "          ROW_NUMBER() OVER (PARTITION BY object_id ORDER BY observed_at DESC, id DESC)"
+    "            AS snapshot_rank"
+    "   FROM ops_observation_snapshot"
+    "   WHERE source = 'jvm'"
+    " ) ranked"
+    " WHERE snapshot_rank <= 2"
+    " ORDER BY object_id, observed_at DESC, id DESC"
 )
 
 
 def _run_metric_rule(rule: Rule, reader, writer, portal_query, rr: RuleReport,
                      dry_run: bool) -> None:
-    """读取 admin 快照并执行 C-P3 窗口规则；缺项/陈旧/重置均失败关闭。"""
+    """按快照 object_id 分组执行 C-P3 规则；缺项/陈旧/重置均失败关闭。"""
     snapshots = db_ops.scan(reader, _METRIC_SNAPSHOT_SQL, {})
-    decision = ops_metric_rules.evaluate(rule, snapshots)
-    rr.scanned = 1
+    grouped = {}
+    for snapshot in snapshots:
+        grouped.setdefault(str(snapshot.get("object_id") or ""), []).append(snapshot)
+    if not grouped:
+        grouped[""] = []
+    rr.scanned = len(grouped)
+
+    for object_id in sorted(grouped):
+        decision = ops_metric_rules.evaluate(rule, grouped[object_id])
+        _record_metric_decision(rule, decision, writer, portal_query, rr, dry_run)
+
+
+def _record_metric_decision(rule: Rule, decision, writer, portal_query, rr: RuleReport,
+                            dry_run: bool) -> None:
     if decision.state == ops_metric_rules.FIRING:
-        rr.hits = 1
+        rr.hits += 1
         rr.note = decision.reason
         if decision.row is not None:
             try:
@@ -283,11 +301,16 @@ def _run_metric_rule(rule: Rule, reader, writer, portal_query, rr: RuleReport,
                 rr.note = f"{decision.reason}; {type(exc).__name__}: {exc}"
         return
     if decision.state == ops_metric_rules.CLEAR:
-        rr.status = "ok"
         rr.note = decision.reason
         return
-    if decision.state in (ops_metric_rules.ZERO_REQUESTS, ops_metric_rules.LOW_TRAFFIC):
-        rr.status = decision.state
+    if decision.state == ops_metric_rules.ZERO_REQUESTS:
+        if rr.status == "ok":
+            rr.status = decision.state
+        rr.note = decision.reason
+        return
+    if decision.state == ops_metric_rules.LOW_TRAFFIC:
+        if rr.status != "failed":
+            rr.status = decision.state
         rr.note = decision.reason
         return
     rr.status = "failed"
