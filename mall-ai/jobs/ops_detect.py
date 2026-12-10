@@ -86,7 +86,7 @@ class QueryFact:
 @dataclass
 class RuleReport:
     rule_id: str
-    status: str = "ok"      # ok / alias / needs_grant / unsupported / failed
+    status: str = "ok"      # ok / zero_requests / low_traffic / alias / needs_grant / unsupported / failed
     scanned: int = 0
     hits: int = 0
     created: int = 0
@@ -282,8 +282,12 @@ def _run_metric_rule(rule: Rule, reader, writer, portal_query, rr: RuleReport,
                 rr.failed += 1
                 rr.note = f"{decision.reason}; {type(exc).__name__}: {exc}"
         return
-    if decision.state in (ops_metric_rules.CLEAR, ops_metric_rules.ZERO_REQUESTS):
+    if decision.state == ops_metric_rules.CLEAR:
         rr.status = "ok"
+        rr.note = decision.reason
+        return
+    if decision.state in (ops_metric_rules.ZERO_REQUESTS, ops_metric_rules.LOW_TRAFFIC):
+        rr.status = decision.state
         rr.note = decision.reason
         return
     rr.status = "failed"
@@ -674,7 +678,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"[m3] 检测完成（dry-run={args.dry_run}）")
     for rr in report.rules:
-        flag = "" if rr.status == "ok" or rr.status in ("alias", "needs_grant") else f" 🔴{rr.status}"
+        flag = "" if rr.status in ("ok", "zero_requests", "low_traffic", "alias", "needs_grant") \
+            else f" 🔴{rr.status}"
         print(f"[m3] {rr.rule_id:<3} {rr.status:<11} scanned={rr.scanned} hits={rr.hits}"
               f" pages={rr.pages} created={rr.created} merged={rr.merged} evidence={rr.evidence}"
               f" normal={rr.normal} unknown={rr.unknown} failed={rr.failed}{flag}"
