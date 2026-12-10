@@ -14,3 +14,20 @@ GRANT EXECUTE ON PROCEDURE mall.ops_detect_upsert_incident TO 'ops_definer'@'%';
 -- 回滚：
 -- REVOKE EXECUTE ON PROCEDURE mall.ops_detect_upsert_incident FROM 'ops_writer'@'%';
 -- REVOKE EXECUTE ON PROCEDURE mall.ops_detect_upsert_incident FROM 'ops_definer'@'%';
+
+-- 2026-12-10 经 owner 明确批准，仅补定义者执行该过程时缺失的三组列级权限。
+-- 不授予整表写权限，不授予 DELETE、DDL、库级权限或其它账号权限。
+GRANT INSERT (incident_no, fingerprint, type, severity, order_id, order_sn, title, detected_at, source)
+  ON mall.ops_incident TO 'ops_definer'@'%';
+GRANT UPDATE (last_seen_at, detect_count)
+  ON mall.ops_incident TO 'ops_definer'@'%';
+GRANT INSERT (incident_id, source_type, reference_id, payload, observed_at, collected_by)
+  ON mall.ops_incident_evidence TO 'ops_definer'@'%';
+
+-- 本次三项列级授权回滚（逐条执行）：
+-- REVOKE INSERT (incident_no, fingerprint, type, severity, order_id, order_sn, title, detected_at, source)
+--   ON mall.ops_incident FROM 'ops_definer'@'%';
+-- REVOKE UPDATE (last_seen_at, detect_count)
+--   ON mall.ops_incident FROM 'ops_definer'@'%';
+-- REVOKE INSERT (incident_id, source_type, reference_id, payload, observed_at, collected_by)
+--   ON mall.ops_incident_evidence FROM 'ops_definer'@'%';
