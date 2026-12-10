@@ -20,7 +20,7 @@ def _bucket(le_ms, count):
 
 def _snapshot(*, observed_at="2026-12-09 11:59:30", started="2026-12-09T10:00:00Z",
               total=100, errors=0, samples=100, buckets=None, missing=None,
-              data_source=None, snapshot_id=1):
+              data_source=None, snapshot_id=1, object_id="mall-admin"):
     if buckets is None:
         buckets = [_bucket(25.0, samples), _bucket(50.0, samples)]
     metrics = {
@@ -39,7 +39,7 @@ def _snapshot(*, observed_at="2026-12-09 11:59:30", started="2026-12-09T10:00:00
             "active": 1, "max": 20, "waiting": 0,
         },
     }
-    return {"id": snapshot_id, "observed_at": observed_at,
+    return {"id": snapshot_id, "observed_at": observed_at, "object_id": object_id,
             "completeness": "complete", "error_code": None,
             "metrics": json.dumps(metrics)}
 
@@ -108,6 +108,11 @@ def test_process_restart_partial_negative_and_stale_fail_closed():
 
     stale = _snapshot(observed_at="2026-12-09 11:57:00", snapshot_id=2)
     assert ops_metric_rules.evaluate(m2, [stale, older], now=NOW).reason == "snapshot_stale"
+
+    other_object = _snapshot(observed_at="2026-12-09 12:00:00", snapshot_id=3,
+                             object_id="service-b")
+    assert ops_metric_rules.evaluate(m2, [other_object, older], now=NOW).reason == \
+        "object_identity_mismatch"
 
 
 def test_unavailable_and_missing_sections_fail_closed():
@@ -239,11 +244,13 @@ def test_zero_requests_is_visible_in_report_and_does_not_fail(monkeypatch):
 
 def test_pool_uses_latest_instantaneous_value_and_stale_rejects():
     latest = _snapshot(data_source={"kind": "druid", "completeness": "complete",
-                                    "active": 20, "max": 20, "waiting": 2})
+                                    "active": 20, "max": 20, "waiting": 2},
+                       object_id="service-pool-b")
     decision = ops_metric_rules.evaluate(ops_rules.RULES_BY_ID["M3"], [latest], now=NOW)
     assert decision.state == ops_metric_rules.FIRING
     assert decision.row["pool_utilization"] == 1.0
     assert decision.row["waiting"] == 2
+    assert decision.row["object_id"] == "service-pool-b"
 
     stale = _snapshot(observed_at="2026-12-09 11:57:00", data_source={
         "kind": "druid", "completeness": "complete", "active": 20, "max": 20, "waiting": 2})
@@ -286,3 +293,64 @@ def test_metric_executor_persists_firing_incident_with_metric_evidence(monkeypat
     assert writes[0]["incident_type"] == "HTTP_5XX_RATE_HIGH"
     assert writes[0]["fingerprint"] == "M1:mall-admin:service"
     assert writes[0]["evidences"][0][2]["row"]["server_error_rate"] == 0.2
+
+
+def test_metric_default_path_isolates_objects_and_merges_same_object(monkeypatch):
+    now = dt.datetime.now()
+    older_a = _snapshot(observed_at=(now - dt.timedelta(seconds=30)).strftime("%Y-%m-%d %H:%M:%S"),
+                        total=100, samples=100, snapshot_id=11, object_id="service-a")
+    latest_a = _snapshot(observed_at=now.strftime("%Y-%m-%d %H:%M:%S"), total=120, errors=4,
+                         samples=120, snapshot_id=12, object_id="service-a")
+    older_b = _snapshot(observed_at=(now - dt.timedelta(seconds=30)).strftime("%Y-%m-%d %H:%M:%S"),
+                        total=100, samples=100, snapshot_id=21, object_id="service-b")
+    latest_b = _snapshot(observed_at=now.strftime("%Y-%m-%d %H:%M:%S"), total=120, errors=4,
+                         samples=120, snapshot_id=22, object_id="service-b")
+    scans = iter(([latest_b, older_a, latest_a, older_b],
+                  [latest_a, older_a]))
+    monkeypatch.setattr(db_ops, "scan", lambda reader, sql, params: next(scans))
+
+    events = {}
+    calls = []
+    old_global_events = {
+        8254: {"last_seen_at": "2026-12-10 20:21:42", "evidence_count": 1},
+        8255: {"last_seen_at": None, "evidence_count": 1},
+        8256: {"last_seen_at": None, "evidence_count": 1},
+    }
+
+    def fake_upsert(_conn, *, fingerprint, evidences, **_kwargs):
+        calls.append((fingerprint, evidences))
+        if fingerprint in events:
+            return events[fingerprint], False, 0
+        event_id = 9001 + len(events)
+        events[fingerprint] = event_id
+        return event_id, True, len(evidences)
+
+    monkeypatch.setattr(db_ops, "upsert_incident_with_evidence", fake_upsert)
+
+    first = ops_detect.run_detection(
+        object(), object(), None, rules=(ops_rules.RULES_BY_ID["M1"],))
+    second = ops_detect.run_detection(
+        object(), object(), None, rules=(ops_rules.RULES_BY_ID["M1"],))
+
+    assert first.by_rule("M1").scanned == 2
+    assert (first.by_rule("M1").created, first.by_rule("M1").merged,
+            first.by_rule("M1").evidence) == (2, 0, 2)
+    assert (second.by_rule("M1").created, second.by_rule("M1").merged,
+            second.by_rule("M1").evidence) == (0, 1, 0)
+    assert [call[0] for call in calls] == [
+        "M1:service-a:service", "M1:service-b:service", "M1:service-a:service"]
+    assert [call[1][0][1] for call in calls] == [
+        "service:service-a", "service:service-b", "service:service-a"]
+    assert len(set(events.values())) == 2
+    assert old_global_events == {
+        8254: {"last_seen_at": "2026-12-10 20:21:42", "evidence_count": 1},
+        8255: {"last_seen_at": None, "evidence_count": 1},
+        8256: {"last_seen_at": None, "evidence_count": 1},
+    }
+
+
+def test_metric_snapshot_query_partitions_by_persisted_object_id():
+    sql = ops_detect._METRIC_SNAPSHOT_SQL
+    assert "object_id" in sql
+    assert "PARTITION BY object_id" in sql
+    assert "mall-admin" not in sql
