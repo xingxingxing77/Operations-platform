@@ -741,11 +741,13 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("metric_snapshot", "ops_observation_snapshot",
                    ("object_id", "process_started_at"), window="<=120s",
                    freshness="<=120s", required_for=("H27",)),),
-              ("只读指标告警；5xx 分母只取窗口 total 增量",),
+              ("只读指标告警；N=Δ(total)，N<20 为低流量证据不足，N=0 为零请求，"
+               "N>=20 才进入 5xx 阈值判断",),
               (), ("方案/检测面与告警治理/00-方案总览.md §7 C-P3",),
               guidance=("HTTP 5xx 场景判定指引：metric_snapshot 必须带同一 process_started_at、"
                         "非负的 total/server_errors 差分和 window_seconds<=120；"
-                        "server_error_rate > 0.05 时 H27 supported，分母为 0 时保持 unknown。"),
+                        "N=Δ(total) 小于 20 时返回 low_traffic，N=0 时返回 zero_requests，"
+                        "两者都保持 unknown；N>=20 且 server_error_rate > 0.05 时 H27 supported。"),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H27", fact_key="server_error_rate",
                                            op="gt", value=0.05,
                                            why="窗口 5xx 率超过 5%（确定性规则）"),),
@@ -755,11 +757,13 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("metric_snapshot", "ops_observation_snapshot",
                    ("object_id", "process_started_at"), window="<=120s",
                    freshness="<=120s", required_for=("H28",)),),
-              ("只读指标告警；p99 只从有限桶差分计算，+Inf 与总计数不充当分母",),
+              ("只读指标告警；N=Δ(histogram_samples)，N<20 为低流量证据不足，"
+               "N=0 为零请求，N>=20 才计算窗口 p99",),
               (), ("方案/检测面与告警治理/00-方案总览.md §7 C-P3",),
               guidance=("HTTP p99 场景判定指引：只有同一进程、两次快照均新鲜、无 "
-                        "http.percentile_partial、N=histogram_samples 增量>0，且有限桶增量"
-                        "非负时才计算 p99；window_p99_ms > 1000 时 H28 supported。"),
+                        "http.percentile_partial、N=histogram_samples 增量>=20，且有限桶增量"
+                        "非负时才计算 p99；N<20 返回 low_traffic，N=0 返回 zero_requests，"
+                        "两者都保持 unknown；window_p99_ms > 1000 时 H28 supported。"),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H28", fact_key="window_p99_ms",
                                            op="gt", value=1000.0,
                                            why="窗口 p99 超过 1000ms（确定性规则）"),),
@@ -768,7 +772,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ("E",), (), ("H29",),
               (_ev("metric_snapshot", "ops_observation_snapshot", ("object_id",),
                    window="latest", freshness="<=120s", required_for=("H29",)),),
-              ("只读指标告警；连接池读数取最新瞬时值，不做差分",),
+              ("只读指标告警；连接池读数取最新瞬时值，不做差分，也不受 N=20 样本门槛影响",),
               (), ("方案/检测面与告警治理/00-方案总览.md §7 C-P3",),
               guidance=("连接池场景判定指引：metric_snapshot 的 datasource.completeness="
                         "complete，且 pool_utilization >= 0.9 或 pool_waiting > 0 时 "
