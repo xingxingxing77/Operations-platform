@@ -97,6 +97,16 @@ def test_unsupported_rules_make_exit_nonzero():
     assert ops_detect.failed_exit_code(report) == 1
 
 
+def test_zero_requests_does_not_mask_unsupported_exit():
+    report = ops_detect.Report(rules=[
+        ops_detect.RuleReport("M1", status="zero_requests"),
+        ops_detect.RuleReport("L1", status="unsupported"),
+    ])
+
+    assert ops_detect.failure_reason(report) == "unsupported"
+    assert ops_detect.failed_exit_code(report) == 1
+
+
 def test_healthy_backlog_with_failed_stock_does_not_fail_round():
     """历史 FAILED 存量是告警读数；队列自身健康时不得让每轮检测退出失败。"""
     report = ops_detect.Report(backlog=ops_detect.BacklogReport(
