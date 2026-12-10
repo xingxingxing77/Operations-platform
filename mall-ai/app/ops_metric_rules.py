@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""C-P3 指标规则：对同一进程的 admin 快照计算固定窗口 5xx 率与 p99。"""
+"""C-P3 指标规则：按快照真实 object_id 计算固定窗口 5xx 率与 p99。"""
 
 from __future__ import annotations
 
@@ -41,6 +41,13 @@ def _window(rule: Rule, snapshots: Sequence[Mapping], *, now) -> MetricDecision:
         return MetricDecision(UNAVAILABLE, "need_two_snapshots")
     ordered = sorted(snapshots[:2], key=lambda row: str(row.get("observed_at") or ""))
     older, latest = ordered
+    try:
+        older_object_id = _object_id(older)
+        latest_object_id = _object_id(latest)
+    except (TypeError, ValueError):
+        return MetricDecision(UNAVAILABLE, "object_identity_missing")
+    if older_object_id != latest_object_id:
+        return MetricDecision(UNAVAILABLE, "object_identity_mismatch")
     if any(str(row.get("completeness") or "") == "unavailable" or row.get("error_code")
            for row in ordered):
         return MetricDecision(UNAVAILABLE, "snapshot_unavailable")
@@ -90,6 +97,7 @@ def _window(rule: Rule, snapshots: Sequence[Mapping], *, now) -> MetricDecision:
         return MetricDecision(UNAVAILABLE, "snapshot_shape_invalid")
 
     evidence = {
+        "object_id": latest_object_id,
         "from_snapshot_id": older.get("id"),
         "to_snapshot_id": latest.get("id"),
         "from_observed_at": str(older.get("observed_at")),
@@ -121,7 +129,6 @@ def _window(rule: Rule, snapshots: Sequence[Mapping], *, now) -> MetricDecision:
                          "threshold": rule.threshold})
         state = FIRING if rule.threshold is not None and rate > rule.threshold else CLEAR
         reason = "http_5xx_rate_high" if state == FIRING else "below_threshold"
-        evidence["object_id"] = "mall-admin"
         return MetricDecision(state, reason, evidence)
 
     if rule.incident_type == "HTTP_P99_HIGH":
@@ -138,7 +145,7 @@ def _window(rule: Rule, snapshots: Sequence[Mapping], *, now) -> MetricDecision:
         if selected is None:
             return MetricDecision(UNAVAILABLE, "p99_bucket_missing")
         evidence.update({"target_rank": rank, "window_p99_ms": selected,
-                         "threshold_ms": rule.threshold, "object_id": "mall-admin"})
+                         "threshold_ms": rule.threshold})
         state = FIRING if rule.threshold is not None and selected > rule.threshold else CLEAR
         reason = "http_p99_high" if state == FIRING else "below_threshold"
         return MetricDecision(state, reason, evidence)
@@ -159,6 +166,7 @@ def _pool(rule: Rule, snapshots: Sequence[Mapping], *, now) -> MetricDecision:
         return MetricDecision(UNAVAILABLE, "snapshot_stale")
     try:
         metrics = _metrics(latest)
+        object_id = _object_id(latest)
         datasource = metrics.get("datasource")
         if not isinstance(datasource, Mapping) or datasource.get("completeness") != "complete":
             return MetricDecision(UNAVAILABLE, "datasource_unavailable")
@@ -175,7 +183,7 @@ def _pool(rule: Rule, snapshots: Sequence[Mapping], *, now) -> MetricDecision:
     evidence = {
         "snapshot_id": latest.get("id"),
         "observed_at": str(latest.get("observed_at")),
-        "object_id": "mall-admin",
+        "object_id": object_id,
         "kind": datasource.get("kind"),
         "active": active,
         "max": maximum,
@@ -197,6 +205,13 @@ def _metrics(snapshot: Mapping) -> dict:
         if isinstance(decoded, dict):
             return decoded
     raise TypeError("metrics 不是对象")
+
+
+def _object_id(snapshot: Mapping) -> str:
+    value = str(snapshot.get("object_id") or "").strip()
+    if not value:
+        raise ValueError("object_id 为空")
+    return value
 
 
 def _missing(metrics: Mapping) -> tuple[str, ...]:
