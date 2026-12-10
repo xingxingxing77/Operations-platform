@@ -353,7 +353,7 @@ RULES: tuple[Rule, ...] = (
                   "（窗口 {window_seconds}s，{server_errors_delta}/{total_delta}）",
         tier="READ-ONLY", risk_level=1, repairable=False,
         impl_ref="方案/检测面与告警治理/00-方案总览.md §7 C-P3；"
-                 "jobs/ops_detect.py 的 metric 执行器读取两次 admin 快照",
+                 "jobs/ops_detect.py 按快照 object_id 读取两次同对象快照",
         source_kind="metric", window_seconds=120, threshold=0.05,
     ),
     Rule(
@@ -364,7 +364,7 @@ RULES: tuple[Rule, ...] = (
                   "（N={histogram_samples_delta}，rank={target_rank}）",
         tier="READ-ONLY", risk_level=1, repairable=False,
         impl_ref="方案/检测面与告警治理/00-方案总览.md §7 C-P3；"
-                 "两次快照的有限桶累计差分，不使用快照 p95/p99",
+                 "同一 object_id 两次快照的有限桶累计差分，不使用快照 p95/p99",
         source_kind="metric", window_seconds=120, threshold=1000.0,
     ),
     Rule(
@@ -463,6 +463,10 @@ def incident_object_hints(incident_type: str | None, payloads) -> dict:
 
 
 def fingerprint(rule: Rule, row: dict) -> str:
-    """归并指纹 = `{rule_id}:{受影响对象主键}:{对象表名}`；第二段取主键列（`key_field`），不用 order_sn。"""
+    """归并指纹 = `{rule_id}:{受影响对象主键}:{对象表名}`。
+
+    第二段取主键列（`key_field`）；metric 规则的快照必须提供真实 `object_id`，
+    证据引用同时写成 `service:{object_id}`，不同对象因此不会归并到同一事件。
+    """
     key = row.get(rule.key_field)
     return f"{rule.rule_id}:{key}:{rule.object_name}"
