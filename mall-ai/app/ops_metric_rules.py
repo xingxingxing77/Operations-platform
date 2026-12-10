@@ -12,10 +12,12 @@ from app.ops_rules import Rule
 from jobs.ops_metrics_snapshot import snapshot_age_seconds
 
 MAX_SNAPSHOT_AGE_SECONDS = 120
+MIN_TRAFFIC_SAMPLES = 20
 
 FIRING = "firing"
 CLEAR = "clear"
 ZERO_REQUESTS = "zero_requests"
+LOW_TRAFFIC = "low_traffic"
 UNAVAILABLE = "unavailable"
 
 
@@ -112,6 +114,8 @@ def _window(rule: Rule, snapshots: Sequence[Mapping], *, now) -> MetricDecision:
         evidence.update({"server_errors_delta": errors_delta})
         if total_delta == 0:
             return MetricDecision(ZERO_REQUESTS, "zero_requests", evidence)
+        if total_delta < MIN_TRAFFIC_SAMPLES:
+            return MetricDecision(LOW_TRAFFIC, "low_traffic", evidence)
         rate = errors_delta / total_delta
         evidence.update({"server_error_rate": rate,
                          "threshold": rule.threshold})
@@ -127,6 +131,8 @@ def _window(rule: Rule, snapshots: Sequence[Mapping], *, now) -> MetricDecision:
             return MetricDecision(UNAVAILABLE, "histogram_partial")
         if samples_delta == 0:
             return MetricDecision(ZERO_REQUESTS, "zero_requests", evidence)
+        if samples_delta < MIN_TRAFFIC_SAMPLES:
+            return MetricDecision(LOW_TRAFFIC, "low_traffic", evidence)
         rank = int(math.ceil(0.99 * samples_delta))
         selected = next((boundary for boundary in boundaries if deltas[boundary] >= rank), None)
         if selected is None:
