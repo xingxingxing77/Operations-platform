@@ -1,14 +1,15 @@
 # AGENTS.md — 给 AI 开发代理的开工须知（mall-dev）
 
 **适用对象**：在 `E:\java-agent\mall-dev`（分支 `dev`）上干活的任何 coding agent（Trae / Qoder / Codex / Claude Code…）与人。
-**一句话规矩**：**先读本文件 → 再读 `plan/README.md`（计划目录）→ 再读 `plan/automation-queue.md` 的状态头 → 领 `cursor` 指向的那一批**。不许凭记忆、上下文残片或 `docs/` 猜进度。
+**一句话规矩**：**先读本文件 → 再读 `方案/README.md` → 再读 `方案/01-统一任务栏.md`（当前指针与判据）→ 再读 `plan/automation-queue.md` 的状态头（基线与历史批次）→ 只做当前指针那一项**。不许凭记忆、上下文残片或 `docs/` 猜进度。
 🔴 **提交一律只做本地 `git commit`，不许 `git push`**（推送由用户执行；本仓推 `master` 与 `dev` 两条分支，需成对）。
 
 ---
 
-## 0. 🔴 分工规则（2026-09-29 17:0x 用户令翻面 · 优先于下文所有口径）
+## 0. 🔴 分工规则（2026-12-11 用户令更新 · 优先于下文所有口径）
 
-- **单一开发方模式：接手那棒会话自己开发 + 自己验证**，不再有「开发方 / 验证方」两方。用户令「现在由你接手本项目的计划开发，不需要使用 trae 开发，qoder 验证的模式了」⇒ **Qoder 会话领批写码、自跑门禁/IT/探针/端到端、并自己回写基线**，⛔ **不再产出「验证单」交给另一方执行**。
+- 🔴 **2026-12-11 用户令（现行，优先于本节其余口径）**：ZCode 负责按 `方案/01-统一任务栏.md` **推进开发、执行门禁/IT/探针与收口**；**方案设计、技术实现、步骤规划、决策交给 Trae 中的 minimax-m4**。需要定方案或技术路线时，**只列自包含问题**（带 `文件:行号` 与可选项）交用户转达，⛔ 不自行拍板。执行与验收仍由同一会话完成，§6 四条硬规矩一条不松。
+- **单一开发方模式（执行侧）：接手那棒会话自己开发 + 自己验证**，不再有「开发方 / 验证方」两方。用户令「现在由你接手本项目的计划开发，不需要使用 trae 开发，qoder 验证的模式了」⇒ **Qoder 会话领批写码、自跑门禁/IT/探针/端到端、并自己回写基线**，⛔ **不再产出「验证单」交给另一方执行**。
 - ⛔ **但「执行者自己标绿」的门一点没松**：§6 的四条硬规矩（阳性对照 / 变异证明 / 证据落盘 / 三分法）就是为「写码的人和验码的人是同一个」量身设定的，⛔ 不许因为没人交叉就降低判据口径，也不许把 🟡「已修未实测」写成 ✅。
 - 🟠 **沿革（当时都是真实规则，别当成笔误）**：09-25「开发权只归 TraeWork、Qoder 只验」+ 同日追加「凡消耗 token 的执行动作全交验证方」→ 09-26「你可以修改后端」（当次）→ 09-27「后端代开发常态化」→ 09-28 23:2x「代开发常态授权作废，回到只验不写」→ **09-29 17:0x 全面接手（现行）**。取证：`logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`、`plan/2026-09-29-会话交接-批70剩余半边与批71起点.md` §题注、本文件的历史版本。
 - ⚠️ **不随分工翻面而放宽的东西**：§2 的门与禁令（`git push`、停/重启 Docker 引擎、动别人容器与进程、碰 `pms_sku_stock` 98/102、改共享种子数据换判据绿、凭据入库/进对话）**一条不动**。🔴 唯一被用户当面改过口径的是「任何 DDL」那半句 —— 10-11 起改为「**备份先行、四步硬序**」（决策 **D92**，见 §2 第一条），⛔ 别拿它推广成「数据库随便动」。
@@ -21,9 +22,10 @@
 | 层 | 是什么 | 用法 |
 |---|---|---|
 | 代码 + 实测读数 | 一手事实 | 任何结论要能落到 `文件:行号` 或一条命令的输出 |
-| `plan/automation-queue.md` | **进度真值**：状态头 `mode`/`cursor`/`last_run`/`last_result`/`next_run_hint`/`verification_mode` | 🔴 **09-29 卫生轮起：状态头只有 30 行**，一条命令取六把键 + 三条基线现值（见 §4）；`*_archived_*` 归档链已整体搬到 `plan/queue-archive-状态头.md`，**别在队列里新建归档键** |
-| `plan/README.md` + `plan/0X-*.md` | 计划体系（v3.0 拆分：目录 + 6 份分计划 + 任务卡 `08`） | 按目录 §1 的读取顺序取**当前那一份** |
-| 🔴 `方案/`（**2026-12-06 起新方案入口**） | 新方案：mall-ai 服务化等 | 开发前先读 `方案/README.md`；`plan/` 与 `Plan1/` 保留为历史台账/施工依据，**新方案不再往这两处新增** |
+| 🔴 `方案/01-统一任务栏.md`（**唯一执行入口**） | 当前执行项、指针、判据与打勾状态 | **先做哪一项只认这里**；子方案只作详细设计，不在子方案维护状态 |
+| `plan/automation-queue.md` | 进度台账 + 基线现值 | 状态头七把键 + 三条 `baseline_*`（见 §4）；历史批次与归档链在 `plan/queue-archive-状态头.md` |
+| `plan/README.md` + `plan/0X-*.md` / `plan/08` | 历史计划体系（施工依据） | 仅供追溯；A/B/C 线**不再从 `plan/08` 领批**（该卡最后更新 2026-10-12） |
+| `方案/` 其余（README / 路线图 / 子方案） | 新方案的详细设计 | 开发前先读 `方案/README.md`；状态只在 `方案/01` 维护 |
 | `docs/`（进 git，可审） | 做完之后的**真实行为**、契约、决策、运维手册 | 改完要同步它，每条带证据 |
 | `logs/`（进 git） | 🔴 **2026-10-16 起停写停读（用户令）**：⛔ 不再新建五段日志；各读链（本表 / §4 / §5 / §6、`Plan1/` 规则件、`plan/README.md`）已摘除它；历史文件原样不动（67+ 处引它当证据，未授权删除） | 过程证据改挂四落点：`Plan1/AUTOPILOT_STATE.md` §3 一手读数 + 队列 `cursor` 注记 + `docs/` + commit message；收口**六件套→五件套**（见 §6） |
 | `../Plan-humun.md` | 人读投影 | 不承载判据，与上面冲突以上面为准 |
@@ -78,19 +80,19 @@ python -c "import socket;print({p:('通' if socket.socket().connect_ex(('127.0.0
 - ⚠️ **IT 档依赖本机 MinIO 在 9000 上在位**（批60 现证：缺位会让上传类 IT 以 `code:500` 伪装成测试失败）。现在由 `cm-minio` 提供（它复用旧卷 `mall-minio-data`，239 个对象在位）；旧的 `mall-minio` 容器已停。
 - ⚠️ **数据重灌流程**（云机已下线，这是唯一的数据来源纪律）：`docker volume rm commercemind_mysql-data` → 起空库 → `docker exec -i cm-mysql … mysql -uroot mall < mall-<日期>.sql` → **`mysql < document/sql/upgrade-ai-readonly-user.sql`**（`mysqldump <库>` 不带用户/授权，漏这步 text2sql 读路径必挂）。
 - **备份**：本机现在是唯一数据点 ⇒ 跑 `document/sh/local-backup.sh`（MySQL 全量 + Nacos 7 份 + Mongo mall-port + MinIO 对象 + ES 结构 → `H:\mall-cloud-backup\daily\<日期>\`，保留 14 天；每次跑往同目录 `backup.log` 追加一行 `ok/fail/skip`）。🔴 **批287 挂过一条每日计划任务 `MallDev-LocalBackup`，已于 10-11 01:4x 按用户令删除**（用户没有要这条自动化 ⇒ ⛔ agent 不要再自行挂回去；要挂由用户明说，命令在 `docs/operations/cloud-middleware.md` §17.2）。**脚本本身三处静默缺陷的修复保留**（停着的栈上旧版打"成功"并 `exit 0` = 一份看着像成功的空备份；`tar czf -` 那个 `-` 被 MSYS 换成盘符路径 ⇒ 0 字节产物却 [OK]；ES mapping 同天叠双份）⇒ 手工跑同样受益，且现在有 `backup.log` 一行可查。收口顺手跑一次照旧。
-- ℹ️ **历史（别照做）**：2026-09-24 18:5x ~ 2026-10-10，中间件曾常驻一台云机、本机靠一条 `ssh -fN mallcloud` 的八口 `LocalForward` 隧道访问（`~/.ssh/config`）。**2026-10-10 云机下线，隧道退役**：`ssh mallcloud` 与那份 ssh config 不再需要；遇到任何文档里"开工第一条命令 = `ssh -fN mallcloud`"的写法，按本段口径无视。云机侧资产已全量回搬并留档：`H:\mall-cloud-backup\2026-10-10\`（含 MySQL/Nacos/Mongo/MQ/Redis/ES 与云机自己的历史备份），对账读数见 `docs/operations/cloud-middleware.md` §15。
+- ℹ️ **历史（别照做）**：2026-09-24 ~ 2026-10-10 中间件曾常驻云机、本机靠 `ssh -fN mallcloud` 八口隧道访问；**2026-10-10 云机下线、隧道退役**，遇到"开工第一条命令 = `ssh -fN mallcloud`"的写法按本段无视。资产留档 `H:\mall-cloud-backup\2026-10-10\`，对账读数见 `docs/operations/cloud-middleware.md` §15。
 
 
 ## 4. Agent 上下文预算（这条最容易栽）
 
 - 🔴 **驱动器形态（2026-10-11 用户令，决策 **D93**）**：**一批收口即开下一批，⛔ 不再按小时空转**。能连跑的驱动器只有**有排程能力的那个会话本身**（手工会话）；cron 拉起的执行会话**没有排程工具**（本仓现证累计 7 次），且它开出的第二棒再建会话会被策略拒（「不能继续创建嵌套会话」）⇒ 接力链**只能自续一棒**，不存在无头自循环。作业 `0c184a29` 因此改为**手动把手**（`enabled=false`、无时间槽，一次 `action=run` = 一批），⛔ 不许再 enable 成 `0 * * * *`，也不许把「作业没被 enable」报成「自动化坏了」。批次序列见 `plan/09` §5（十二批链）。
-- **一次只做一批**。队列文件 1000+ 行、本轮起 625 KB（曾 1,183,049 bytes）：状态头**按锚点读、不按行数**——
+- **一次只做一项（`方案/01-统一任务栏.md` 当前指针那一条）**。队列文件 1000+ 行、本轮起 625 KB（曾 1,183,049 bytes）：状态头**按锚点读、不按行数**——
   `grep -n "^mode:\|^cursor:\|^last_run:\|^last_result:\|^next_run_hint:\|^self_stop:\|^verification_mode:\|^baseline[a-z_]*:" plan/automation-queue.md`
-  这七把键 + 三条 `baseline_*` 现值就是全部进度真值（卫生轮实测：原口径「只读 ~130 行」时状态头实际是 **330 行 / 432 KB**，
+  这七把键 + 三条 `baseline_*` 现值是**基线与历史批次**的真值；**当前做什么只认 `方案/01` 的指针**（卫生轮实测：原口径「只读 ~130 行」时状态头实际是 **330 行 / 432 KB**，
   且 `next_run_hint`（下一批做什么）根本在那 ~130 行之外 ⇒ 按原口径读等于**必读段读不到、必读段吞掉新会话三分之一上下文**）。
   🔴 归档链（每轮上一轮的 `cursor`/`last_run`/…）在 **`plan/queue-archive-状态头.md`**（append-only）；⛔ **收口不许在队列里把上一轮改名成 `*_archived_*` 留着** ——
   那一个动作产出了三类缺陷（键名 off-by-one 错位、丢冒号导致 `grep "^key:"` 读不到、重名键导致归档链不可寻址），协议去掉它缺陷类就没了。
-  其余照旧：+ `plan/08-任务卡.md` 里对应那一张卡 + `plan/0X` 相关那一份分计划。**不要 `cat` 全文。**
+  其余照旧：+ `方案/01` 当前项对应的子方案 + `plan/0X` 里相关那份（仅供追溯）。`plan/08-任务卡.md` 是历史施工卡（最后更新 2026-10-12），A/B/C 线**不读**。**不要 `cat` 全文。**
 - 台账/日志按行号片段读；探针脚本一律写到 `.qoder-tmp/*.py` 再跑（`python -c` 会把反引号和正则转义吃掉，本仓已踩 ≥4 次）。
 - 大输出别吞进上下文：`mvn ... > .qoder-tmp/xxx.log 2>&1` 之后 `grep -E "Tests run:|BUILD|Total time" | tail`；Windows 控制台是 GBK，读日志用 `errors='replace'` 或设 `PYTHONIOENCODING=utf-8`。
 - 汇报里的每个数字都要当场实测得到并带口径；来不及实测就写"估的"。
@@ -98,7 +100,7 @@ python -c "import socket;print({p:('通' if socket.socket().connect_ex(('127.0.0
 ## 5. 命令模板（照抄，别自己发明）
 
 ```bash
-# 默认门禁（不含 @Tag("integration") 的 IT；基线 **205** 条全绿 = common 32 + admin 22 + search 16 + portal **126** + gateway 9，09-28 03:1x 实跑 BUILD SUCCESS / 30.256 s（🔴 批53-1 新建 `SeckillWindowRelativeFixtureTest` +3 条 portal 判据；上一档 202 = portal 123，09-27 19:1x 实跑 24.610 s）（沿革：147→150 批30 P2；150→165 批31；165→166 批32；166→178 批33；178→185 批35 购物车状态列；185→193 批36 券门槛逐值比；193→198 批37 下单闸门；198→202 批38 满减选档同族（portal 119→123，+4 条 `CartFullReductionThresholdTest`）；取证 `logs/2026-09-27-满减选档同族截断-批38.md`））
+# 默认门禁（不含 @Tag("integration") 的 IT）。🔴 三条基线只认队列现值：baseline_gate / baseline_it_combined / baseline_mallai_pytest（取法见 §4）；本文件不写数字，避免过期。
 mvn -o test
 
 # IT：单类（把 -Dtest= 换成类名）
@@ -106,7 +108,7 @@ mvn -o -pl mall-portal test "-Dtest=PaymentCallbackIT" "-Dtest.excludedGroups=" 
   "-Dsurefire.failIfNoSpecifiedTests=false" \
   "-DargLine=-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1 -Djdk.attach.allowAttachSelf=true -Dfile.encoding=UTF-8"
 
-# IT 合跑（三模块，基线 150 = admin 21 + search 3 + portal 126；09-27 22:24:49~22:42:22 实跑 BUILD SUCCESS / **墙钟 17 分 33 秒** / F=E=skip=0，🔴 第二次现证 09-28 01:08:13~01:24:52 = 135 且 `Total time: 16:38 min`（同一枚代码、两法交叉相等），🔴 第三次现证 09-28 02:23:41~02:41:39 = **142**（P-20 落码当批收口前跑的那一枪，portal 111→118，增量唯一来源 = 新建的 `MemberProfileUpdateIT` 七发），🔴 第四次现证 09-28 16:2x~17:1x = **150**（25 枚类，portal 118→**126**；+8 分两笔不同归属 = 批60 未迁移形态负向夹具 `UnmigratedSchemaGuardIT` 5 条 + 另一会话批55 把 `OrderCalcAndIdempotencyIT` 8→11；第一枪那一发 `MemberFileUploadIT` 红是**环境因**（本机 MinIO 被停），起回后该类 3/3、portal 整体复跑 126 全绿）⇒ 🔴 **2026-10-01 批99 更正：成本按 ~27 分钟记**（当日两枪：批82 = 27:25 / 批99 = 27:22；「17~18 分钟」是本文件更早的读数，已过期）；🔴 **2026-10-03 批126 实测 = 30:35 / 34 类（195 条）⇒ 按 ~30 分钟记**（四枪：17m33s / 16m38s / 18m00s / 17m58s），两法交叉：reactor 各模块汇总行与 surefire `TEST-*IT.xml` 逐类求和第四枪都 = 150（25 个类，🔴 XML 那法**先把 mtime cutoff 落盘再取集合**，否则会串进上一枪的报告；🔴 第五枪 09-28 18:5x~19:0x = 150 / 17:39 min，与第四枪逐字相同 ⇒ 数没漂、代码改动（批64 改了 RabbitMqConfig 主干）没减断言）；沿革 88→95 批28、95→115 批29 第三步、115→118→124 批30 P0、124→129 批30 P1、129→132 批30 P2、132→134 批33、134→135 批44（+1 = 批37 那条 `offShelfProductCannotBeOrdered`）、135→142 批54（+7 = `MemberProfileUpdateIT`）、142→150 批60（+8 = 负向夹具 5 + 另一会话批55 那 3）—— 取证 `logs/2026-09-28-批54-P20会员资料写口与七发IT与IT真数142.md`、`logs/2026-09-27-批44-IT合跑真数135与反向结论硬口径.md` 与 `logs/2026-09-27-三模块IT合跑真数与门禁复跑.md`；⚠️ **交叉核对脚本的日志路径以前是硬编码上一跑那份**（09-28 批54 先量出 135 vs 142 不相等才暴露），现已改成 `sys.argv[2]` 传参 ⇒ 复跑必带日志路径，别回去信"上次那个数"）—— 上面的 argLine 必须带
+# IT 合跑（三模块）。🔴 基线只认队列 baseline_it_combined；成本按 ~45~60 分钟记（每 3~4 批或里程碑取一次真数，见 §6 配速③）—— 上面的 argLine 必须带
 #   🔴 **合跑成本不是 60~90 分钟**（那句推算已被本轮现证推翻）：185~189 s 只有 admin 那 4 枚类（`EsSyncFailLogIT`/`MinioUploadEchoIT`/`ProductUpdateGuardIT`/`SkuDeleteGuardIT`，各自新建 Spring context），portal 的 17 个类多在 1.5~43 s ⇒ 拿最慢那几枚乘类数会把成本夸大三倍
 #   🔴 **批53-1 已修 T-50，那条「23:50~23:59 不许跑合跑」的窗口限制撤销**：`SeckillConcurrencyIT.windowGate` 不再拿固定钟点当「未来场次」，
 #      改成相对当前时刻取窗（未来窗 `[now+60s, 23:59:59]`、已收窗 `[00:00:00, now-15s]`）并**先证前置**。残余的表达能力边界只剩两段、且**报的是夹具原因不是产品**：`23:59:00~23:59:59`（`now+60s` 绕回零点）与 `00:00:00~00:00:15`（`now-15s` 绕回前一天）——撞上了前置断言当场红并写明「换个时刻重跑」；场次表那两列是 TIME 无日期（`document/sql/mall.sql:2002-2003`），这是表达能力边界不是缺陷。
@@ -137,21 +139,19 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 2. **变异证明**：新写的断言要把被测那处守卫摘掉/改坏重跑一次——**仍全绿说明断言恒真**。⚠️ 本仓两次现证：一条只断"值没变"的判据在摘掉 `@Transactional` 后照样全绿（因为"库里没动"与"这条链路压根没写进库"读出来一样）；一条"红了两处"的预期本身是错的（JUnit 一个方法在第一条断言就抛）。🔴 **2026-11-23 配速**：本条只对**新写的负向守卫**（零写/禁动作/权限/失败关闭）做一次；普通断言不重复变异（见本节「测试配速」④）。
 3. **证据落盘**：报任何读数之前先 `ls -la` + 看 `target/surefire-reports/` 有没有对应报告文件。⚠️ 曾把一份**磁盘上不存在**的日志的读数当实测结果汇报过。
 4. **三分法写进日志**：✅ 已实测（一手读数）｜🟡 已修未实测（并写"恢复后第一条命令"）｜⚪ 非代码问题。归因强度不得超过证据，收口时**敢降级自己上一轮写下的结论**。
-5. **基线不回退**：门禁 **205**（沿革 99→106 批21、106→117 批25、117→120→136→147→150 批29~批30 P2、150→165→166→178 批31~批33、178→185 批35、185→193 批36、193→198 批37、198→202 批38；09-27 19:1x 复跑 BUILD SUCCESS / 24.610 s；🔴 09-28 02:44:18 批54 复跑仍 **202 / 27.836 s** ⇒ P-20 那七发只进 IT 档、单测档没动，202 不变是预期；🔴 09-28 03:1x 批53-1 复跑 **205 / 30.256 s**，增量唯一来源 = 新建 `SeckillWindowRelativeFixtureTest` 3 条（T-50 那套装窗规则的**不依赖墙钟**判据，三发变异 M1/M2/M3 各有牙：M1 摘未来窗 ⇒ 红 2 条、M2/M3 摘回绕检测 ⇒ 边界那条红），portal 123→126）/ IT 合跑 **150**（09-28 16:2x~17:1x 第四枪现证 = admin 21 + search 3 + portal 126，25 枚 IT 类，**墙钟 17:58**、portal 单模块复跑 03:19，F=E=skip=0，两法交叉 150=150、异常类 0；🔴 **同日 18:5x~19:0x 第五枪再现证 150 / 25 类 = 完全相同**（`BUILD SUCCESS / Total time 17:39 min`，cutoff 先落再取 XML，两法 150==150；这一枪的动机是校批61~64 的欠账，批64 改了主干代码 ⇒ 同批门禁复跑 205 / 21.218 s）；🔴 本批只动测试码与一处可见性 ⇒ 门禁没复跑、仍引 **205**；沿革 88→95→115→118→124→129→132→134→135→142（批54 +7 = `MemberProfileUpdateIT`，`portal 111→118`，24 类）→**150**（批60 +8 = 未迁移形态负向夹具 5 条 + 另一会话批55 的 3 条，`portal 118→126`，25 类）。🔴 上一档那句「期望 135 是推算」到批44 已变成读数 ⇒ **合跑每 3~4 批取一次真数，别让它回到推算状态**；批57~58 那笔欠账已由批60 这枪结清；批61~64 那笔已由批64 第五枪结清 ⇒ **下一枪校批65~68**）/ 前端 `npm run lint` 0 errors。🔴 **第三条基线（M4 那条线）以前在本文件零命中**：`mall-ai` 的 pytest，取法 =｜🔴 **2026-10-01 更正**：本行留的「门禁 **205** / IT 合跑 **150**」是 **09-28 那一刻**的读数，早已过期 —— 三条基线现值**只认队列** `baseline_gate` / `baseline_it_combined` / `baseline_mallai_pytest`（2026-10-01 16:3x 现读：**291 / 176 / 342**）。⛔ 别把这三个数抄回本文件（`plan/README` §3 同一口径：写进纪律文件的基线数值必然以「每批一次」的速度过期）。
-   `mall-ai` 内 `.venv\Scripts\python.exe -m pytest -q`，现值只读队列 `baseline_mallai_pytest`（**本文件刻意不写它的数值** ——
-   09-29 卫生轮内这一条自己漂了两次 116→119→125，凡把基线数值抄进纪律文件就必然以「每批一次」的速度过期；上面那两条历史数值属**沿革**，别再新增副本）。
-   新判据进来后数字只许涨，且涨了要写清为什么。
-   ⚠️ **低内存档位**：本机提交可用只剩 ~2 GiB 时，把上面 argLine 的 `-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m` 换成 **`-Xmx448m -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=32m`**（09-26 现证：这档在单类、两模块、三模块合跑里都跑得动）；`-Xmx768m` 档在提交可用 1.6~2 GiB 时会 fork 不起来。🔴 `-Djdk.attach.allowAttachSelf=true` **一个都不能少**，漏了有 5 条 Mockito 用例假红。
+5. **基线不回退**：三条基线现值**只认队列** `baseline_gate` / `baseline_it_combined` / `baseline_mallai_pytest`（取法见 §4）。⛔ 别把数字抄回本文件——写进纪律文件的基线数值必然以「每批一次」的速度过期；历史沿革见 `plan/queue-archive-状态头.md`。新判据进来后数字只许涨，涨了要写清为什么。
+   - `mall-ai` pytest 取法：`mall-ai/.venv/Scripts/python.exe -m pytest -q`。
+   - ⚠️ **低内存档位**：本机提交可用只剩 ~2 GiB 时，把上面 argLine 的 `-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m` 换成 **`-Xmx448m -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=32m`**（09-26 现证：这档在单类、两模块、三模块合跑里都跑得动）；`-Xmx768m` 档在提交可用 1.6~2 GiB 时会 fork 不起来。🔴 `-Djdk.attach.allowAttachSelf=true` **一个都不能少**，漏了有 5 条 Mockito 用例假红。
 6. 🔴 **反向结论进台账必须带实例身份**（09-27 立；代价现证：`PC-03` 一句 09-25 的「N-1~N-6 五条全部真 404」量在一枚比批30 更旧的实例上 ⇒ 前端五格 `VITE_FEAT_*` 白关两天、`plan/04` 乙档五行把**已交付功能**登记成缺口）。凡写「接口不存在 / 功能没做 / 库里没有这行 / 服务没起」，同一条里必须写量它的三时刻：**源码 mtime、`target/classes/*.class` mtime、进程 StartTime（+ PID）**；缺任一项就只能写成「这一枚实例里没有」，不许写成「后端没有」。同族两条：数元素个数不算渲染证据（要量 `naturalWidth`/`src`）、空匹配不证明任何事（要配阳性对照）。
    🔴 **09-27 批46 复验把这条细化成四档**（逐条读数在前端仓 `E:\java-agent\mall-agent-web\plan\04-后端缺口与待拍板.md` 末「批46 · 反向结论台账核」一节）：**源码级**（只依赖 revision ⇒ 写 commit 短 hash + 语句片段，不需要三时刻）｜**现库级**（写"哪一枚库"加同形状阳性对照；🔴 **种子 dump 的 grep 不算现库读数**）｜**运行时级**（三时刻缺一不可）｜**仓内级**（前端仓 grep，要同搜 `x` 与 `@x` 两种写法）。再补一条：**"没有 X" 先问 X 指哪一层工件**（后端口 / 后台页 / 前端组件）——本仓 `docs/decisions.md` 的 **D43 ①** 就是被这条抓出来的过期结论，更正记在 **D64**。
 
-**收口（🔴 2026-10-16 起为五件套：原六件套的 `logs/` 那件已废弃）**：① 队列状态头回写（`cursor` 前移；🔴 **09-29 卫生轮改协议**：上一轮的 `cursor`/`last_run`/`last_result`/`next_run_hint`/`mode`/`self_stop` **整行原文追加**进 `plan/queue-archive-状态头.md`，⛔ 不在队列里新建 `*_archived_*` 键——那是键名 off-by-one／丢冒号／重名三类台账缺陷的共同来源）；② 🔴 **2026-10-16 起废弃（用户令「`logs/` 不写不读」）**：原「`logs/` 一份五段日志 + `logs/README.md` 索引行」不再执行；过程证据改挂四落点（`Plan1/AUTOPILOT_STATE.md` §3 一手读数 + 队列 `cursor` 注记 + `docs/` + commit message）；③ 逐文件 `git add` 自己的改动 + 一条中文 conventional commit（**不 push**）；④ `docs/` 同步被改到的行为面（`docs/README.md` 是索引）；⑤ 环境停净 + 在 `Plan1/AUTOPILOT_STATE.md`/交接件里写重启方式；⑥ 删 `plan/.automation.lock`（锁格式：`session/batch/taken/renewed/note`；>90 分钟不刷会被当僵尸锁抢走；🔴 上下文见底要交棒时**先删锁**再写交接）。
+**收口（🔴 2026-10-16 起为五件套：原六件套的 `logs/` 那件已废弃）**：① `方案/01-统一任务栏.md` 当前项打勾并写证据 + 队列状态头回写（`cursor` 前移；🔴 **09-29 卫生轮改协议**：上一轮的 `cursor`/`last_run`/`last_result`/`next_run_hint`/`mode`/`self_stop` **整行原文追加**进 `plan/queue-archive-状态头.md`，⛔ 不在队列里新建 `*_archived_*` 键——那是键名 off-by-one／丢冒号／重名三类台账缺陷的共同来源）；② 🔴 **2026-10-16 起废弃（用户令「`logs/` 不写不读」）**：原「`logs/` 一份五段日志 + `logs/README.md` 索引行」不再执行；过程证据改挂四落点（`Plan1/AUTOPILOT_STATE.md` §3 一手读数 + 队列 `cursor` 注记 + `docs/` + commit message）；③ 逐文件 `git add` 自己的改动 + 一条中文 conventional commit（**不 push**）；④ `docs/` 同步被改到的行为面（`docs/README.md` 是索引）；⑤ 环境停净 + 在 `Plan1/AUTOPILOT_STATE.md`/交接件里写重启方式；⑥ 删 `plan/.automation.lock`（锁格式：`session/batch/taken/renewed/note`；>90 分钟不刷会被当僵尸锁抢走；🔴 上下文见底要交棒时**先删锁**再写交接）。
 
 ## 7. 开工第一条指令（粘给新会话的模板）
 
-> 工作目录 `E:\java-agent\mall-dev`，分支 `dev`。**中间件在本机 `CommerceMind`**（按需 `docker compose -f document/docker/docker-compose-commerce-mind.yml up -d <服务>`，见 §3.9；云机与隧道已于 2026-10-10 退役）。🔴 **手动档 + 最小必要起停**：那七件 `restart: "no"`、不随引擎自起 ⇒ 要用时**你自己起，但只起点名需要的那几件**，用完把**自己起的**停净（⛔ 默认别全起、⛔ 别改 `restart`、用户自己在面板起的先问再停）。先读 `AGENTS.md`，再读 `plan/README.md`、`plan/automation-queue.md` 的**状态头**、`plan/08-任务卡.md` 里 `cursor` 指向那一批的卡。**只做那一批**：遵守 §2 禁令、§3 内存档、§5 命令模板、§6 验收口径与六件套；`plan/.automation.lock` 先落锁再动手；**只本地提交，不 push**。做完按 §6 收口并把读数报我。
+> 工作目录 `E:\java-agent\mall-dev`，分支 `dev`。**中间件在本机 `CommerceMind`**（按需 `docker compose -f document/docker/docker-compose-commerce-mind.yml up -d <服务>`，见 §3.9；云机与隧道已于 2026-10-10 退役）。🔴 **手动档 + 最小必要起停**：那七件 `restart: "no"`、不随引擎自起 ⇒ 要用时**你自己起，但只起点名需要的那几件**，用完把**自己起的**停净（⛔ 默认别全起、⛔ 别改 `restart`、用户自己在面板起的先问再停）。先读 `AGENTS.md`，再读 `方案/README.md`、`方案/01-统一任务栏.md`（当前指针与判据）、`plan/automation-queue.md` 的**状态头**（只取七把键与三条基线现值）。**只做当前指针那一项**：遵守 §2 禁令、§3 内存档、§5 命令模板、§6 验收口径与五件套；`plan/.automation.lock` 先落锁再动手；**只本地提交，不 push**。`plan/08-任务卡.md` 是历史施工卡（最后更新 2026-10-12），A/B/C 线不读。做完按 §6 收口并把读数报我。
 
-🔴 **分工照 §0（2026-09-29 起）**：接手那棒会话**既领批写码也自己验证**，不再有「Trae 写码 / Qoder 只验」的分工。粘模板那句「做完按 §6 收口并把读数报我」照旧。
+🔴 **分工照 §0（2026-12-11 更新）**：方案/技术实现/步骤/决策交 Trae 的 minimax-m4；ZCode 领当前项写码并自验，不再有「Trae 写码 / Qoder 只验」的分工。粘模板那句「做完按 §6 收口并把读数报我」照旧。
 
 ## 8. 本机已知陷阱（省你几小时）
 
