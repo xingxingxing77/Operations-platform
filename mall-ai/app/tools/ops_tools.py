@@ -25,7 +25,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Callable, Mapping
 
-from app import ops_state
+from app import data_paths, ops_state
 from app.tools.faq_tools import has_evidence
 
 #: db_readonly 单次返回行数上限（超出截断并在信封里标 truncated）
@@ -538,7 +538,8 @@ def _dependency_of(tool_name: str) -> str:
 
 
 def _stamp_trace_fields(envelope: dict, tool_name: str) -> dict:
-    """给工具信封补两枚轨迹字段（L5c）：`dependency`（依赖键）与 `attempts`（工具执行次数）。
+    """给工具信封补轨迹字段：`dependency`（依赖键）、`attempts`（工具执行次数）、
+    `source_group` / `source_wired`（A-P4：设计来源与生产是否接线，读面能直接看到事实来源）。
 
     `attempts` 默认 1；传输层（HTTP 只读重试）上报的真实尝试次数优先（setdefault 不覆盖）。
     只加字段不改已有键：任何测试对信封既有键的断言不受影响。
@@ -546,6 +547,9 @@ def _stamp_trace_fields(envelope: dict, tool_name: str) -> dict:
     if isinstance(envelope, dict):
         envelope.setdefault("attempts", 1)
         envelope["dependency"] = _dependency_of(tool_name)
+        source = data_paths.source_of_tool(tool_name)
+        envelope.setdefault("source_group", source.group)
+        envelope.setdefault("source_wired", source.wired)
     return envelope
 
 

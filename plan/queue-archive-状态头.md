@@ -4661,3 +4661,34 @@ cursor: ✅ **2026-11-04 15:50~15:59 用户直令·新槽 16 案泛化复核已�
 last_run: 2026-11-04T15:50 ~ 15:59  # 用户直令·新槽 16 案泛化复核；环境 = ollama 本地、无 Docker；temperature=0；无 Java 改动
 last_result: ✅ **新槽 16 案两臂 Top-1 16/16、非 NONE 动作 5/5、调用 95 vs 21**；Wilson 重叠 ⇒ 判不出；8 个新 fault 槽全中；pytest 1396 照引。
 next_run_hint: **新槽复核已收尾 ⇒ 无挂起批**。剩余（均非本仓可单推）：① **P3 模型分层/路由**（当前仅一档本地模型；单图 21 调用 vs 多 95）；② **云端 token/费用复测**（StepFun 402，用户令不补跑）。⚠️ Top-1 已在两批独立 16 案饱和（16/16、16/16）；要判两臂优劣或继续找错，需**更难/更大的新样本**，不是继续加规则。直护模式：用户点哪件做哪件。
+
+
+## 2026-12-08 统一任务栏审查修订前归档 —— 上一轮 = 2026-11-08 剔除对话Agent主链路
+cursor: ✅ **2026-11-08 16:2x~17:5x 用户直令·剔除对话Agent主链路已交（两 commit：a10867c2 批A mall-ai + 批B Java/docs）**：删 mall-ai 对话图 20 模块/jobs 6/probes 6/测试 20/evals 7 + main.py 摘 `/chat/stream`；Java 删偏好链五件 + admin 运营对话票口 + AI 营销确认口三件（`AiMarketingCouponWriter` 留给券域）；票系统/AI 搜索/MallOps/text2sql/评论分析全保留；`ISSUED_SCOPE` 收窄 `(search,)`、`OPERATOR_SCOPE` 不动；偏好表暂留（删表另批 D92）；决策 **D114**。
+last_run: 2026-11-08T16:20 ~ 17:5x  # 用户直令·剔除对话Agent主链路（批A Python + 批B Java/docs）；环境 = 零服务档（pytest / mvn -o test 本地裸跑，未起 Docker 与任何 JVM 服务）
+last_result: ✅ **pytest 1396→1097(+33 skipped 不变, 26.24s)；门禁 823→786（-37 = admin -27 + portal -10，剔除非回归，BUILD SUCCESS/48.587s）；IT 628 照引待下枪校准**；删除完整性 grep 双仓零残留；共享件阳性对照（ops/检索/text2sql/分析线全绿）。
+next_run_hint: **无挂起批**。剔除批遗留三件：① ~~前端三仓对话链残留~~ **已清**（2026-11-08 用户令「三仓全清」：PC `2db6659` / admin `2604596` / H5 `8c31ca8`，各仓四道门全绿；新遗留已清 = 菜单行/授权行已 DELETE（schema-changes 第 29 行，2026-11-08）+ `mall.sql` 种子同步摘除）；② ~~偏好表~~ 已 DROP（schema-changes 第 30 行，D92 四步全过，门禁 786 不回退）；③ IT 合跑基线 628 含已删的 MemberAiPreferenceIT/HttpIT/AiMarketingDiscountWriteIT ⇒ 下次合跑取真数校准。直护模式：用户点哪件做哪件。
+
+
+## 2026-12-08 容器化暂缓确认前归档 —— 上一轮 = 任务栏审查修订
+cursor: 🟡 **2026-12-08 计划修订轮：新方案唯一入口 = `方案/01-统一任务栏.md`；当前 = C-FIX（检测线闭环补正），待用户审查，尚未执行。旧链 2026-11-08 批次事实见本键旧文与归档。**
+last_run: 2026-12-08 计划审查与修订（只读核对；零代码改动、零测试、零服务）
+last_result: ✅ **审查发现已写入任务栏与子方案**：任务栏改为 23 项；C-P1/C-P2 退回 🟡；新增 C-FIX；A 线排到商家线之前；商家补履约、退款明细、券积分、隔离和迁移切换。待用户审查后再执行。
+next_run_hint: 🔴 **先等用户审查 2026-12-08 修订版；审查通过后的第一项 = C-FIX（检测线闭环补正）**。C-FIX 完成并有实测读数后才进 C-P3。⛔ 本行不代表已开工。
+
+
+## 2026-12-08 C-FIX 落码前归档 —— 上一轮 = 计划确认、容器化暂缓
+cursor: 🟡 **2026-12-08 计划已确认：新方案唯一入口 = `方案/01-统一任务栏.md`；当前执行范围 22 项，A-P5 容器化按用户令暂缓；第一项 = C-FIX（检测线闭环补正）。用户尚未下令开工，⛔ 不提前执行。**
+last_run: 2026-12-08 计划审查、用户确认与容器化暂缓修订（只读核对；零代码改动、零测试、零服务）
+last_result: ✅ **用户接受审查四点，并决定容器化先不实现**：任务栏改为 22 项当前任务 + 1 项暂缓；A-P5 不进入顺序和工期；A-P6/A-P7 改在当前本机 venv + uvicorn + 原生中间件上验收；工期 40~55 改为 38~52 天。
+next_run_hint: 🔴 **计划已确认，等用户明确下令开工；开工第一项 = C-FIX（检测线闭环补正）**。C-FIX 完成并有实测读数后才进 C-P3；A-P5 容器化保持暂缓。⛔ 本行不代表已开工。
+
+
+## 2026-12-11 A-P4 数据通路收敛完成前归档 — 上一轮 = A-P3 契约双向守
+cursor: ✅ **2026-12-11 A-P3 契约双向守完成**：提交 `93305eca` 只改四个目标文件；`ops-api.yaml` 合并为单一 `paths:`，总计 59 路径 / 61 操作，mall-admin 41/42、mall-ai 18/19。L1 Python 4 passed、Java 2/2；L2 60 passed + 3 skipped；十类变异均红并逐字恢复。测试工程师独立复验通过，技术负责人最终集中复核“通过，无阻塞”。任务栏更新为 7/22，当前指针移到尚未开工的 A-P4。
+last_run: 2026-12-11 A-P3 契约双向守
+last_result: ✅ A-P3 完成：Python 原始路由白名单、拒绝重复 YAML key、mall-ai 双向相等；Java 在双侧剔除 4 路径/5 操作 workflow 重叠后逐字比较 mall-admin 41/42，并增加路径计数守卫。L1 Python 4 passed、Java 2/2 BUILD SUCCESS；L2 60 passed + 3 skipped；新增/删除路由、白名单外路由、错 owner、改 path、单侧参数改名、重复顶层 paths、重复 key、YAML 白名单外 mall-ai path、缩进结构十类变异均红，恢复哈希 `BF94BC8A...E2599`，恢复后 L1 复绿。完整 Java 848 未在新提交重跑，发布前仍需现跑；L4/L5 按分层范围未运行。
+next_run_hint: **当前指针 = A-P4 数据通路收敛，先读 `方案/01-统一任务栏.md` 的 A-P4 项再开工**。A-P3 已完成，不重跑其 L1-L3；发布前需要补一次完整 Java 848。C-P3 的非阻塞后续只保留证据补偿队列 `failed=1` 存量不会自动重放、反复停库后的健康检查可观测性风险，以及清理历史测试快照或让 metric 规则按对象分别报告状态/原因。A-P5 容器化保持暂缓。
+mode: staged-execution # 🔴 **2026-12-11 A-P3 完成、A-P4 未开工**（当前以 cursor/next_run_hint 为准，⛔ 不代表全项目完成）｜旧沿革：2026-10-11 批304 链尽（`plan/09` §5 十二批 = 批293~批304 **全部到终态** ⇒ 按链尽条款置 `complete`；⛔ 本键不是"每小时槽"的开关，那把开关是作业的 `enabled`）｜🔴 **2026-09-29 20:2x 计划体系卫生轮翻面**（旧值 `halted` 的正文已逐字追加到 `plan/queue-archive-状态头.md` §3，本文件不再用 `*_archived_*` 键存档）。**为什么现在敢翻（一手读数，不是推断）**：`halted` 那段自述的唯一卡点是「作业 `0c184a29` 仍 `enabled=1`、执行会话内没有排程工具、停用只能由用户做」—— 而**用户已经做了**：`main.sqlite::scheduled_tasks` 只读现证 `enabled=0` / `pause_reason=manual` / `next_run=null` / `updated_at=2026-09-24 14:12:34`（工装 `.qoder-tmp/s3-jobs.py`，20:0x 复跑）。⇒ 卡点于 09-24 14:12 消解，只是没人勾账（同一批 `self_stop` 也一起结案）。🔴 **本键不是每小时槽的开关**：那把开关是作业的 `enabled`（现值 0）；本键只决定「领批开发」还是「只做观测」。现行分工 = `AGENTS.md` §0（09-29 17:0x D70 单一开发方）⇒ 接手那棒会话自己领批、自己验证。
+self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
+  🔴 **2026-10-10 17:2x 批271：第二条自动化线也已取消（用户令，一手复证）** —— Qoder automation `d30a53cd-7936-47c3-9975-f2f3f2d3dcbd`（「AI/RAG 优化战役 · 每天 07:00 起按小时领批」，cron `0 7-23 * * *`）经 `qoder_cron disable` 后现值 `enabled=false` / `pauseReason=manual` / `nextRunAt=null` / `lastRunStatus=interrupted`（17:23:12 起、17:27 被用户中断、dur 249 s；它 17:24 落的锁已由本会话接管并重落）。取法：`qoder_cron list`。**现行两条自动线（`main.sqlite` 三作业 + Qoder automation）全部停用，零待办**。

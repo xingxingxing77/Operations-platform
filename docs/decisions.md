@@ -2012,3 +2012,15 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **边界外（本方案不做）**：不引入 Resilience4j / Prometheus / Nacos SDK（零新依赖，降级用 admin 侧轻量熔断 + 网关 fallback）；不做多实例注册发现、自动扩缩；不改数据库与业务表结构；`/ready` 不检查 Nacos / ES / Redis（避免中间件抖动把整个服务判死）。
 - **为什么现在动**：mall-ai 已是 agent 价值最高的一块（MallOps 诊断/工作流/检索），但只有 `/health`（进程活着），挂了网关要等 150 秒才报错，长诊断会被 150 秒路由超时掐断 ⇒ 服务化边界先钉死，再按统一任务栏 A-P1~A-P7 施工。
 - **执行入口**：`方案/01-统一任务栏.md` 的 A 线；本决策只定边界，具体批次状态只看任务栏。回退方式 = 删 `/ready` 路由、网关恢复单条路由、`mall.ai.circuit-breaker.enabled=false`，均不影响 `/health` 与现有接口。
+
+## D116(A-P4 数据通路收敛 = 登记 + 审计，不改执行路径；`/ops/actions` 不动) 2026-12-11 用户转达 minimax-m4 八条结论 ⇒ 本会话落码
+
+- **规则**：业务事实优先走 Java 内部只读接口；直连数据库只补"Java 没有接口的跨表对账"，每张表、每条 SQL 必须登记理由。
+- **本轮做**：新增 `mall-ai/app/data_paths.py` 作为唯一登记处（业务表理由 / 工具来源分组 / 写审计豁免）；`Rule` 加 `data_path_reason`，16 条 SQL 规则逐条写；17 个工具按 `db_readonly` / `java_http` / `middleware` 三档分组并标"生产是否接线"；工具信封新增 `source_group` / `source_wired`（只增不改）；新增 `tests/test_ops_data_paths.py` 审计。
+- **已核实规模**：规则 23 条（16 SQL / 3 HTTP / 3 指标 / 1 别名）；工具 17 个（12 条只读查询 + 5 个具名）；运行期 SQL 实际打到业务表 **10 张**（规则 8 张 + 工具查询目录补充 2 张）。`ops_*` 控制面账表按前缀整体处理，不逐张登记。
+- **本轮明确不迁移**：`pms_es_sync_fail_log`、`pms_comment_ai_fail_log` 的 Java 列表口已存在，但按本轮裁决只登记、不改 SQL 执行路径，迁移留待后续批次；`order_timeline`（生产装配传 None）、`search_runbook`（生产只装 A~E 五域）、`redis_stock_mismatch`（生产未注入 redis_query）登记 `wired=false`，本轮不补接线。
+- **`/ops/actions` 不动**：它是"能修什么动作"的目录，不是"事实从哪来"；给它加来源字段会牵动 `actions.yaml` 十二格契约、`docs/api/ops-api.yaml` 与 Java 启动校验，记到 A-P7 再定。
+- **判据**：业务表集合与登记表双向相等（少登记红、多登记也红）；SQL 规则理由非空、≥10 字、不是占位词；17 个工具全部有分组；写语句目标表必须是 `ops_*`，否则文件必须在 3 条豁免内（`jobs/ops_live16.py`、`jobs/corpus_gen.py`、`tests/`）。
+- **回退**：删 `tests/test_ops_data_paths.py` 与 `app/data_paths.py`、去掉 `data_path_reason` 字段即回到改前；本轮不改任何 SQL 文本、写模板、Java 文件、`actions.yaml` 或前端。
+- **读数（一手）**：`mall-ai` pytest **1358 passed + 33 skipped / 85.55 s**（2026-12-11，`.qoder-tmp/ap4/pytest-full.log`；队列基线 1347）；三发变异（未登记表 / 删理由 / 写业务表）均红，逐字恢复后复绿（`.qoder-tmp/ap4/L3-*.log`）。Java 零改动，门禁 848 照引。
+- **登记说明**：[backend/ops-data-paths.md](backend/ops-data-paths.md)。

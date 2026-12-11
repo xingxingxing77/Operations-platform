@@ -39,6 +39,9 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
     'app.ops_state': ('批MO-M5', '诊断图状态与输出契约层：M5 后续子批装配、M7 routes_ops 接线后删'),
 # 登记（2026-10-15，MallOps 线）：诊断只读工具层（按域分权），同样欠接线；接线随图装配与作业完成。
     'app.tools.ops_tools': ('批MO-M5', '诊断只读工具层（按域分权）：M5c 图装配接线后删'),
+# 登记（2026-12-11，A-P4）：数据通路登记表由 `app.tools.ops_tools` 在模块顶部引用；
+#    工具层本身仍是欠接线（上一行），所以本模块随它一起等待接线，不单独接进 app.main。
+    'app.data_paths': ('批A-P4', '数据通路登记表：随 app.tools.ops_tools 欠接线，工具层接线后一并删'),
 # 登记（2026-10-15，MallOps 线）：五域调查员运行时——图装配会引用它，但图模块自身目前也只被
 #    jobs/ 引用，因此在 routes_ops 接线之前，整条链都不在 app.main 的 import 图里。删除条件 = 接线完成。
     'app.agents.ops_investigators': ('批MO-M5', '五域调查 Agent 运行时：M5c2 装配、M7 routes_ops 接线后删'),
