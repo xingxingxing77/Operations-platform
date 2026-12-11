@@ -8,13 +8,13 @@
 #   （历史键 MALL_AI_LANGFUSE_SECRET_KEY 已随 C 端对话链剔除摘除，2026-11-08。）
 #   ⚠️ 这几行**必须保持注释状态**：`app/config.py` 有反向守卫 —— dataId 里再出现这些键即拒绝启动
 #      （防把明文发回去），所以照本文件旧形状发布会让 mall-ai 起不来，不是配置坏了。
-# 🔴 09-29 用户裁定（key 三选一选 B）：这把 key 是 Step Plan 订阅档 ⇒ 基址用 /step_plan/v1
-# （StepFun 官方接入指南给 Step Plan 的基址；原 https://api.stepfun.com/v1 是旧冻结值）。
+# 🔴 2026-12-11 用户令：模型通道切到 OpenCode Go (Chat)，旧 StepFun / ARK 作废。
+# 基址与模型以 Nacos 现值为准；key 只走环境变量 MALL_AI_LLM_API_KEY（仓外 E:\_mall-secrets）。
 mall:
   ai:
     llm:
-      base-url: https://api.stepfun.com/step_plan/v1
-      model: step-3.5-flash
+      base-url: https://opencode.ai/zen/go/v1
+      model: deepseek-v4.1-flash
       # api-key: 批236 起改环境变量 MALL_AI_LLM_API_KEY（⛔ 不在这份文件、不在 Nacos）
     # internal:                        ——  同上：值走 MALL_AI_INTERNAL_TOKEN
     #   token:

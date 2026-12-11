@@ -11,11 +11,18 @@
   finish_reason（`max_tokens` → `length`，text2sql 的"加预算重发"分流靠这个值）。
 
 客户端在启动期创建一次、挂在 `app.state` 上，请求内不再现建现关。
+
+🔴 2026-12-11 用户令：当前通道 = **OpenCode Go (Chat)** `https://opencode.ai/zen/go/v1` /
+`deepseek-v4.1-flash`（旧 StepFun/ARK 作废）。该网关要求每个请求带 `x-opencode-session`，
+缺了回 400 `MissingSessionID`；`LlmStream.__init__` 在目标含 `opencode.ai` 时自动生成，
+也可用 `MALL_AI_LLM_SESSION_ID` 固定会话号。
 """
 
 from __future__ import annotations
 
 import json
+import os
+import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextvars import ContextVar
 
@@ -77,6 +84,13 @@ class LlmStream:
         extra: dict = {"http_client": http_client} if http_client is not None else {}
         if max_retries is not None:
             extra["max_retries"] = max_retries
+        # OpenCode Go 网关要求每个请求带 x-opencode-session（缺了回 400 MissingSessionID）。
+        # 只在目标是 opencode.ai、或显式设置了 MALL_AI_LLM_SESSION_ID 时附加，其它通道零变化。
+        session_id = os.environ.get("MALL_AI_LLM_SESSION_ID", "").strip()
+        if not session_id and "opencode.ai" in settings.llm_base_url:
+            session_id = f"mall-ai-{uuid.uuid4().hex}"
+        if session_id:
+            extra["default_headers"] = {"x-opencode-session": session_id}
         self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key,
                                    timeout=timeout, **extra)
         self._protocol = (protocol or settings.llm_protocol or "openai").strip().lower()

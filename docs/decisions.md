@@ -2024,3 +2024,12 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **回退**：删 `tests/test_ops_data_paths.py` 与 `app/data_paths.py`、去掉 `data_path_reason` 字段即回到改前；本轮不改任何 SQL 文本、写模板、Java 文件、`actions.yaml` 或前端。
 - **读数（一手）**：`mall-ai` pytest **1358 passed + 33 skipped / 85.55 s**（2026-12-11，`.qoder-tmp/ap4/pytest-full.log`；队列基线 1347）；三发变异（未登记表 / 删理由 / 写业务表）均红，逐字恢复后复绿（`.qoder-tmp/ap4/L3-*.log`）。Java 零改动，门禁 848 照引。
 - **登记说明**：[backend/ops-data-paths.md](backend/ops-data-paths.md)。
+
+## D117(mall-ai 模型通道切 OpenCode Go (Chat)：`https://opencode.ai/zen/go/v1` / `deepseek-v4.1-flash`；旧 StepFun/ARK 作废) 2026-12-11 用户令「现在新通道是 opencode go订阅的…废弃以往的」⇒ 本会话落配置与代码
+
+- **通道**：base `https://opencode.ai/zen/go/v1`（Chat Completions 形）、model `deepseek-v4.1-flash`；key 只存仓外 `E:\_mall-secrets\mall-ai-env.sh` 的 `MALL_AI_LLM_API_KEY`，⛔ 不进仓库、对话或提交信息。
+- **Nacos**：`mall-ai-dev.yaml` 的 `mall.ai.llm.base-url` / `model` 两键已改并回读；其余键不变（`es/portal/search/admin` 基址、检索与成本参数零改动）。
+- **代码**：`app/llm.py` 在目标含 `opencode.ai` 时自动附 `x-opencode-session`（缺该头网关回 400 `MissingSessionID`）；可用 `MALL_AI_LLM_SESSION_ID` 固定会话号；其它通道不加这个头。
+- **读数（一手）**：裸 HTTP 200（`deepseek-v4.1-flash`，usage 36 tokens）；mall-ai `LlmStream` 200（正文 2 字符、usage 43、`finish=stop`）；`/ready` 200；启动日志 `llmBaseHost=opencode.ai`、`llmModel=deepseek-v4.1-flash`。
+- **回退**：Nacos 两键改回旧值 + 换回旧 key 并重启；代码的会话头只对 `opencode.ai` 生效，回退不影响其它通道。
+- **登记**：`config/ai/mall-ai-dev.yaml`、`docs/api/ai.md` 同步；旧 StepFun/ARK 的读数保留为历史，不再作为现值。

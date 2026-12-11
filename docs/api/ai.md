@@ -86,7 +86,7 @@
 
 ## 5. 配置与运行
 
-- Nacos dataId `mall-ai-dev.yaml`（DEFAULT_GROUP）五键：`mall.ai.llm.{base-url,model,api-key}`、`mall.ai.internal.token`（与 portal/admin 同值，D41）、`mall.ai.portal.base-url`（**LLM 基址按 09-29 用户裁定 = `https://api.stepfun.com/step_plan/v1`**，见文首）。缺任一键 ⇒ fail-loud 起不来（`app/config.py` 的 `REQUIRED_KEYS`，刻意不给默认值）；仓库脱敏副本在 `config/ai/mall-ai-dev.yaml`。
+- Nacos dataId `mall-ai-dev.yaml`（DEFAULT_GROUP）五键：`mall.ai.llm.{base-url,model,api-key}`、`mall.ai.internal.token`（与 portal/admin 同值，D41）、`mall.ai.portal.base-url`（**LLM 基址按 2026-12-11 用户令 = `https://opencode.ai/zen/go/v1` / `deepseek-v4.1-flash`（OpenCode Go Chat）；旧 StepFun/ARK 作废**，见文首）。缺任一键 ⇒ fail-loud 起不来（`app/config.py` 的 `REQUIRED_KEYS`，刻意不给默认值）；仓库脱敏副本在 `config/ai/mall-ai-dev.yaml`。
 - 🔴 **批236 · T-46（2026-10-08）把上面那条的来源切成两半**：`mall.ai.llm.api-key`、`mall.ai.internal.token`、`mall.ai.langfuse.secret-key` 三键的值**不再进 dataId**，改环境变量注入 —— `MALL_AI_LLM_API_KEY` / `MALL_AI_INTERNAL_TOKEN` / `MALL_AI_LANGFUSE_SECRET_KEY`（`app/config.py` 的 `ENV_KEY_SOURCE`；Python 侧不吃 Jasypt ⇒ 甲案的 Python 半支就是这一条：⛔ 不引 `python-jasypt` 之类非标库、⛔ 不给默认值）。前两把仍必填（缺 ⇒ 起不来）；`MALL_AI_LANGFUSE_SECRET_KEY` 缺 ⇒ **只关观测面**（批132 乙案「三键不齐服务照常」那一格不许回归）。反向守卫：这三键在 dataId 里**再出现即拒绝启动**（防有人把明文发回去）。现值读数逐项不变：`apiKeyLength=65`、`internalTokenLength=64`、`langfuseKeysSet=Y`、`ticketSecretSet=Y`（2026-10-08 01:3x 实跑 `GET :8000/health`；该 dataId md5 `fafb7a97`→`4f010d04`，发布后延迟 30 s 回读逐字节相等）。🔴 **续推轮（同一天 02:0x）把第四把也收了进来**：`mall.ai.ticket.secret` ⇒ 环境变量 `MALL_AI_TICKET_SECRET`（dataId 784→693 字节，现读 `ticket`/`secret` 零命中）。它**仍是可选**（缺 ⇒ `ticketSecretSet=N`、票回源问 Java、服务照常起 —— 批70 那条降级路不许被改成启动失败），换的只是通道；两向判据 = `test_ticket_secret_channel_changed_but_not_its_nature`，反向守卫的第四发 = 参数化那组。⇒ 现在 dataId 里剩的敏感形态只有 `langfuse.host/public-key`（host 与关联 id，非机密）。
 - 🆕 **2026-11-02 代码侧收尾新增两个可选键**（同样只进 `OPTIONAL_KEYS`，缺省不影响启动）：`mall.ai.llm.temperature`（缺省 `None` = 不下发采样温度；评测复现时配 `0`）与 `mall.ops.diagnosis.deterministic-dispatch`（缺省 `true`；场景已解析时按“必派域 + strict 假设必需证据所在域”确定性派单，省掉协调器的一次模型调用；补查轮仍走模型请求）。另：诊断 `load_incident` 会从 detector 证据快照映射 `seckill_goods_id`/`apply_id`/`sku_id`（`ops_incident` 表没有这三列），`apply_id`/`sku_id` 已进调查员提示词的 incident 白名单；`points_history` 改读 `ums_integration_change_history`（不再复制快照查询）。
 - 🆕 **2026-11-08 新增可选键 `mall.ai.llm.protocol`（`openai`｜`anthropic`，缺省 `openai` 存量零改动）**：选 `anthropic` 时 `app/llm.py` 走 Anthropic 兼容端点的 `POST {base}/v1/messages` 流式形（Volcano Ark `…/api/coding` 等；该端点对 `chat/completions` 形回 404，只说 Anthropic 协议）。三处协议形状差异在 `_stream_anthropic` 内抹平、调用方无感：系统提示词挪顶层 `system` 字段；usage 映射回 `prompt/completion/total_tokens` 三键（🔴 真端点探针现证：Ark 的 `message_start` 里 `input_tokens` 是占位 0、真值随 `message_delta.usage` 到，非零时覆盖，否则成本记账漏算整个输入侧）；截断原因映射回 `finish_reason`（`max_tokens`→`length`）。该通路无 SDK 自动重试（429/5xx 直接走调用方降级路径，同 `max_retries=0` 档理由）。真端点冒烟：正文 `'通了'`、`finish_reason=stop`（2026-11-08，探针 `.qoder-tmp/ark_smoke.py`）；⚠️ 思考型输出吃 `max_tokens` 预算与 step-3.5-flash 同款（32 上限时正文为空、512 时完整）。契约测试 `tests/test_llm_anthropic.py` 9 条 + 存量回归全绿，全量 pytest **1105 passed / 33 skipped**。
@@ -469,8 +469,10 @@ X5 排序反成 DESC→⑦红｜X6 `LIMIT` 写死→⑦红｜**X4 摘 `AND creat
 **两层的分工**（卡面原文的落点）：**L1** = 本地 cross-encoder（`rerank_server/` sidecar）在**检索热路径**里改序；
 **L2** = 云端 `step-3.5-flash` listwise 只服务 **A4 最终推荐**（卡面还写了 A5 摘要 —— 那片**尚未建**，故今天无处可接）。
 
-**模型与端点**：`step-3.5-flash` @ `https://api.stepfun.com/v1`，**复用 `app.state.llm` 那一枚客户端**
-（与对话流 / 洞察 / 评价分析同一枚；⛔ 没有第二枚客户端）。⚠️ 该实例目前**仍吃 SDK 默认重试**
+**模型与端点**：`deepseek-v4.1-flash` @ `https://opencode.ai/zen/go/v1`（OpenCode Go Chat，2026-12-11 用户令切换），**复用 `app.state.llm` 那一枚客户端**
+（与对话流 / 洞察 / 评价分析同一枚；⛔ 没有第二枚客户端）。🔴 该网关要求每个请求带 `x-opencode-session`（缺了回 400 `MissingSessionID`），
+`app/llm.py` 在目标含 `opencode.ai` 时自动生成 `mall-ai-<uuid>`，也可用 `MALL_AI_LLM_SESSION_ID` 固定会话号；其它通道不加这个头。
+⚠️ 该实例目前**仍吃 SDK 默认重试**
 （D75 裁决的 `max_retries=0` 执行**不在本批**，见 `docs/decisions.md` D75 的勾账行）。
 
 ### 11.1 五道闸（全部可选键，缺省走代码默认值 —— 闸不是密钥，⛔ 不因此起不来）
