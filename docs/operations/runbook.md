@@ -548,6 +548,26 @@ SELECT id, status, queue_deadline_at, started_at, deadline_at, convergence_deadl
 - 退出码：0 = 全部 healthy/disabled；1 = 有 stale/missing、补偿队列 failed/不可读，或运行账不可读。
 - 部署位置必须**不在**被巡检的 worker 进程内；DB 不可用时巡检自身报告 unavailable（不能在同一故障库里实时写告警）。
 
+### 11.1 A-P6 `/ready` 独立探测（`jobs/ops_ready_probe.py`）
+
+```bash
+# 探一次并落心跳（成功 mark_success / 失败 mark_failure）
+.venv/Scripts/python.exe -m jobs.ops_ready_probe --once --write
+
+# 常驻（缺省 10 秒一次；由 ops_supervisor 的 ready_probe 子进程拉起）
+.venv/Scripts/python.exe -m jobs.ops_ready_probe --loop --interval 10 --write
+```
+
+- 探测目标 = `http://127.0.0.1:8000/ready`；只有 **HTTP 200 且响应体 `code=200`** 才算 ready。
+  连不上/超时/5xx/业务码非 200 都写失败，错误码形如 `unreachable` / `timeout` / `http-503`。
+- 心跳写 `ops_job_heartbeat` 的 `ops_ready_probe` 行；**连续失败 3 次**由 `app/ops_health.py` 判 stale
+  （reason=`consecutive_failures_N`），走现有系统类 incident；恢复后补 `system-health:ops_ready_probe:recovered`
+  证据，**不自动关单**（与 §11 同口径）。
+- 该作业在策略表里 `required=False`：没部署探测器时不会因"缺失"制造假告警；
+  阈值字段 `alert_after_consecutive_failures` 缺省 `None`，其它作业行为逐字不变。
+- 实测（2026-12-11）：成功 1 次 → healthy；杀 web 进程（PID 12640）后 3 次 `unreachable` ⇒
+  incident 8288、reason `consecutive_failures_3`；重启后 `/ready` 200，巡检补恢复证据。
+
 ## 12. L6-1 知识库导入与发布（`jobs/ops_runbook_ingest.py`）
 
 ```bash

@@ -128,6 +128,9 @@ DEFAULT_CHILDREN: tuple[ChildSpec, ...] = (
     ChildSpec("health", module="jobs.ops_health", args=("--loop", "--interval", "15", "--write"), job_id="ops_health"),
     ChildSpec("metrics_snapshot", module="jobs.ops_metrics_snapshot",
               args=("--loop", "--interval", "60", "--write"), job_id="ops_metrics_snapshot"),
+    # A-P6：/ready 独立探测（10 秒一次）；心跳由它自己写，supervisor 只负责拉起与重试。
+    ChildSpec("ready_probe", module="jobs.ops_ready_probe",
+              args=("--loop", "--interval", "10", "--write"), job_id="ops_ready_probe"),
 )
 
 

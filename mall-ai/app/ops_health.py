@@ -42,6 +42,9 @@ class JobPolicy:
     stale_after_seconds: int
     expected_interval_seconds: int
     required: bool = True
+    #: 可选的"连续失败"阈值：None（缺省）= 不看失败次数，行为与旧版逐字相同。
+    #: 只有明确需要的作业才设值（A-P6 的 /ready 探测器设 3 次）。
+    alert_after_consecutive_failures: int | None = None
 
 
 #: 作业 → 失联阈值。阈值按"预期间隔的 3 倍"推导，⛔ 固定"失败五次"代替存活判断。
@@ -54,6 +57,10 @@ JOB_POLICIES: dict[str, JobPolicy] = {
     "ops_health": JobPolicy(stale_after_seconds=120, expected_interval_seconds=15, required=False),
     # P3-2 告警分发器：常驻间隔默认 15s；required=False——没部署不告警（它自己就是告警链路的一环）。
     "ops_alert_dispatcher": JobPolicy(stale_after_seconds=120, expected_interval_seconds=15, required=False),
+    # A-P6：/ready 独立探测器每 10 秒一次；连续 3 次失败判异常（心跳仍新鲜也要报）。
+    # required=False：没部署这个探测器时，不能靠"缺失"制造假告警。
+    "ops_ready_probe": JobPolicy(stale_after_seconds=120, expected_interval_seconds=10,
+                                 required=False, alert_after_consecutive_failures=3),
 }
 
 
@@ -188,6 +195,14 @@ def evaluate(rows: Iterable[Mapping], *, now: dt.datetime | None = None,
             out.append(JobHealth(
                 status=STALE,
                 reason=f"heartbeat_older_than_{policy.stale_after_seconds}s",
+                **base))
+            continue
+        threshold = policy.alert_after_consecutive_failures
+        if threshold is not None and int(row.get("consecutive_failures") or 0) >= threshold:
+            # 心跳新鲜但连续失败达阈值：说明"进程活着、事情做不成"，不能算健康。
+            out.append(JobHealth(
+                status=STALE,
+                reason=f"consecutive_failures_{int(row.get('consecutive_failures') or 0)}",
                 **base))
             continue
         if success is None:
