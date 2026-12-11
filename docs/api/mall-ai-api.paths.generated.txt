@@ -1,0 +1,21 @@
+# generated from app.main.app.routes by tests/test_ops_api_projection.py
+# format: METHOD /path (parameter names preserved)
+POST /analysis/comment
+POST /analysis/reply-suggestion
+POST /analysis/summary
+POST /analysis/summary/invalidate
+POST /ops/diagnose
+GET /ops/diagnosis/{run_id}/events
+GET /ops/internal/runbook/chunks/{chunk_id}
+GET /ops/internal/runbook/search
+POST /ops/repair-plans/draft
+GET /ops/scenarios
+GET /ops/stages
+GET /ops/workflows
+POST /ops/workflows
+GET /ops/workflows/{run_id}
+POST /ops/workflows/{run_id}/steps/{step_no}/skip
+POST /ops/workflows/{run_id}/tick
+POST /retrieval/insight
+POST /retrieval/search
+POST /text2sql/query

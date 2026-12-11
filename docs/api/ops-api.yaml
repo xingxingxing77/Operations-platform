@@ -41,122 +41,6 @@ tags:
   - name: audit
     description: 审计（B4）
 
-paths:
-  /ops/incidents/{incidentNo}/evidence:
-    get:
-      tags: [incidents]
-      summary: 事件证据列表（v1.20 EvidenceVo：kind 由 source_type 派生）
-      x-mallops-batch: WO-5
-      x-mallops-status: implemented
-      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
-      responses:
-        '200': { description: "data = EvidenceVo[]（04 §A2.1）；查无事件 ⇒ code=404 INCIDENT_NOT_FOUND" }
-
-  /ops/incidents/{incidentNo}/diagnoses:
-    get:
-      tags: [incidents]
-      summary: 事件下的诊断运行列表
-      x-mallops-batch: MO-M5e
-      x-mallops-status: implemented
-      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
-      responses:
-        '200': { description: "data = [{id,status,create_time,finished_at,model_version}]" }
-
-  /ops/incidents/{incidentNo}/audit:
-    get:
-      tags: [incidents]
-      summary: 事件审计轨迹（ops_audit_event 流）
-      x-mallops-batch: MO-M5e
-      x-mallops-status: implemented
-      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
-      responses:
-        '200': { description: "data = [{id,actor,action,before_state,after_state,detail,create_time}]" }
-
-  /ops/policy:
-    get:
-      tags: [actions]
-      summary: 只读策略回显（L0-L3 / stale/grace / 动作风险级）
-      x-mallops-batch: MO-M5e
-      x-mallops-status: implemented
-      responses:
-        '200': { description: "data = {levels,max_auto_level,stale_minutes,grace_minutes,actions}" }
-
-  /ops/payments/channels:
-    get:
-      tags: [payments]
-      summary: 支付查单通道档位登记（P4-3；admin 只读代理 portal 内部口）
-      description: |
-        读取 portal 的静态三行（local/alipay/replay）+ 当前生效通道；浏览器不直连 `/internal/**`。
-        下游不可用 ⇒ code=500 PAY_CHANNEL_REGISTRY_UNAVAILABLE（⛔ 回空表冒充“没有通道”）。
-        档位是诚实标注，本口不自动判绿。
-      x-mallops-batch: P4-3
-      x-mallops-status: implemented
-      responses:
-        '200': { description: "data = {channels:[{name,tier,note}], active, active_tier}" }
-
-  /ops/repair-plans/{planId}:
-    get:
-      tags: [repair-plans]
-      summary: 修复计划详情（逐条前置 + params + 状态机 + version）
-      x-mallops-batch: MO-M6
-      x-mallops-status: implemented
-      parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
-      responses:
-        '200': { description: "data = PlanSummary + preconditions/params + approval_required（该动作要不要人工审批，取自注册表 approval_required 格，未注册 ⇒ true 失败关闭）；查无 ⇒ 404 OPS_PLAN_NOT_FOUND" }
-
-  /ops/repair-plans/{planId}/dry-run:
-    post:
-      tags: [repair]
-      summary: 修复计划 dry-run（P6-1；只读影响预览，⛔ 不写库不落审计）
-      description: |
-        P6-1。before=现库行照实读；after=actions.yaml lock_rule 注册契约的目标态（执行后以 verifier 重读为准）；
-        affected_rows_estimate=与 CAS 完全相同的 WHERE 现数。
-        支持集 = close_paid_order / reconcile_receive_status（登记事实，测试闸双向钉死）；
-        未登记动作 200 + supported=false + reason（诚实降级）。
-      x-mallops-batch: P6-1
-      x-mallops-status: implemented
-      parameters:
-        - { name: planId, in: path, required: true, schema: { type: integer, format: int64 } }
-      responses:
-        '200': { description: "data = {plan_id, action, readonly, supported, where_contract, before[], after{}, affected_rows_estimate, reason?}" }
-        '404': { description: "PLAN_NOT_FOUND" }
-        '409': { description: "DRY_RUN_PARAMS_INVALID" }
-        '500': { description: "DRY_RUN_READ_FAILED" }
-
-  /ops/repair-plans/{planId}/precheck:
-    post:
-      tags: [repair-plans]
-      summary: 预检（服务端权威重读；通过 ⇒ precheck_id）
-      x-mallops-batch: MO-M7
-      x-mallops-status: implemented
-      parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
-      responses:
-        '200': { description: "data = {precheck_id, passed, checks[], blocking_reasons[]}；真 HTTP 状态码（WO-4）" }
-
-  /ops/repair-plans/{planId}/reject:
-    post:
-      tags: [repair-plans]
-      summary: 驳回（Idempotency-Key；body {reason}）
-      x-mallops-batch: MO-M7
-      x-mallops-status: implemented
-      parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
-      responses:
-        '200': { description: "AWAITING_APPROVAL→REJECTED；错误走真 HTTP 状态码（WO-4）" }
-
-  /ops/orders/{orderSn}/timeline:
-    get:
-      tags: [trace]
-      summary: 订单维度链路（订单/历史/售后/事件/执行）
-      description: |
-        L1b 起：order_sn 命中多条不再"取最新"，改为 409 ORDER_SN_AMBIGUOUS + data.candidates；
-        调用方改用 order_id（真实唯一键）或先走 /ops/observability/orders/resolve。
-      x-mallops-batch: B2
-      x-mallops-status: implemented
-      parameters: [ { name: orderSn, in: path, required: true, schema: { type: string } } ]
-      responses:
-        '200': { description: "data = {order,history,returns,incidents,executions,matched}；404 ORDER_NOT_FOUND" }
-        '409': { description: "ORDER_SN_AMBIGUOUS（data = {matched, order_sn, candidates[]}）" }
-
 components:
 
   securitySchemes:
@@ -369,8 +253,134 @@ security:
   - saToken: []
 
 paths:
+  /ops/incidents/{incidentNo}/evidence:
+    x-mallops-service: mall-admin
+    get:
+      tags: [incidents]
+      summary: 事件证据列表（v1.20 EvidenceVo：kind 由 source_type 派生）
+      x-mallops-batch: WO-5
+      x-mallops-status: implemented
+      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
+      responses:
+        '200': { description: "data = EvidenceVo[]（04 §A2.1）；查无事件 ⇒ code=404 INCIDENT_NOT_FOUND" }
+
+  /ops/incidents/{incidentNo}/diagnoses:
+    x-mallops-service: mall-admin
+    get:
+      tags: [incidents]
+      summary: 事件下的诊断运行列表
+      x-mallops-batch: MO-M5e
+      x-mallops-status: implemented
+      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
+      responses:
+        '200': { description: "data = [{id,status,create_time,finished_at,model_version}]" }
+
+  /ops/incidents/{incidentNo}/audit:
+    x-mallops-service: mall-admin
+    get:
+      tags: [incidents]
+      summary: 事件审计轨迹（ops_audit_event 流）
+      x-mallops-batch: MO-M5e
+      x-mallops-status: implemented
+      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
+      responses:
+        '200': { description: "data = [{id,actor,action,before_state,after_state,detail,create_time}]" }
+
+  /ops/policy:
+    x-mallops-service: mall-admin
+    get:
+      tags: [actions]
+      summary: 只读策略回显（L0-L3 / stale/grace / 动作风险级）
+      x-mallops-batch: MO-M5e
+      x-mallops-status: implemented
+      responses:
+        '200': { description: "data = {levels,max_auto_level,stale_minutes,grace_minutes,actions}" }
+
+  /ops/payments/channels:
+    x-mallops-service: mall-admin
+    get:
+      tags: [payments]
+      summary: 支付查单通道档位登记（P4-3；admin 只读代理 portal 内部口）
+      description: |
+        读取 portal 的静态三行（local/alipay/replay）+ 当前生效通道；浏览器不直连 `/internal/**`。
+        下游不可用 ⇒ code=500 PAY_CHANNEL_REGISTRY_UNAVAILABLE（⛔ 回空表冒充“没有通道”）。
+        档位是诚实标注，本口不自动判绿。
+      x-mallops-batch: P4-3
+      x-mallops-status: implemented
+      responses:
+        '200': { description: "data = {channels:[{name,tier,note}], active, active_tier}" }
+
+  /ops/repair-plans/{planId}:
+    x-mallops-service: mall-admin
+    get:
+      tags: [repair-plans]
+      summary: 修复计划详情（逐条前置 + params + 状态机 + version）
+      x-mallops-batch: MO-M6
+      x-mallops-status: implemented
+      parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200': { description: "data = PlanSummary + preconditions/params + approval_required（该动作要不要人工审批，取自注册表 approval_required 格，未注册 ⇒ true 失败关闭）；查无 ⇒ 404 OPS_PLAN_NOT_FOUND" }
+
+  /ops/repair-plans/{planId}/dry-run:
+    x-mallops-service: mall-admin
+    post:
+      tags: [repair]
+      summary: 修复计划 dry-run（P6-1；只读影响预览，⛔ 不写库不落审计）
+      description: |
+        P6-1。before=现库行照实读；after=actions.yaml lock_rule 注册契约的目标态（执行后以 verifier 重读为准）；
+        affected_rows_estimate=与 CAS 完全相同的 WHERE 现数。
+        支持集 = close_paid_order / reconcile_receive_status（登记事实，测试闸双向钉死）；
+        未登记动作 200 + supported=false + reason（诚实降级）。
+      x-mallops-batch: P6-1
+      x-mallops-status: implemented
+      parameters:
+        - { name: planId, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200': { description: "data = {plan_id, action, readonly, supported, where_contract, before[], after{}, affected_rows_estimate, reason?}" }
+        '404': { description: "PLAN_NOT_FOUND" }
+        '409': { description: "DRY_RUN_PARAMS_INVALID" }
+        '500': { description: "DRY_RUN_READ_FAILED" }
+
+  /ops/repair-plans/{planId}/precheck:
+    x-mallops-service: mall-admin
+    post:
+      tags: [repair-plans]
+      summary: 预检（服务端权威重读；通过 ⇒ precheck_id）
+      x-mallops-batch: MO-M7
+      x-mallops-status: implemented
+      parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200': { description: "data = {precheck_id, passed, checks[], blocking_reasons[]}；真 HTTP 状态码（WO-4）" }
+
+  /ops/repair-plans/{planId}/reject:
+    x-mallops-service: mall-admin
+    post:
+      tags: [repair-plans]
+      summary: 驳回（Idempotency-Key；body {reason}）
+      x-mallops-batch: MO-M7
+      x-mallops-status: implemented
+      parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200': { description: "AWAITING_APPROVAL→REJECTED；错误走真 HTTP 状态码（WO-4）" }
+
+  /ops/orders/{orderSn}/timeline:
+    x-mallops-service: mall-admin
+    get:
+      tags: [trace]
+      summary: 订单维度链路（订单/历史/售后/事件/执行）
+      description: |
+        L1b 起：order_sn 命中多条不再"取最新"，改为 409 ORDER_SN_AMBIGUOUS + data.candidates；
+        调用方改用 order_id（真实唯一键）或先走 /ops/observability/orders/resolve。
+      x-mallops-batch: B2
+      x-mallops-status: implemented
+      parameters: [ { name: orderSn, in: path, required: true, schema: { type: string } } ]
+      responses:
+        '200': { description: "data = {order,history,returns,incidents,executions,matched}；404 ORDER_NOT_FOUND" }
+        '409': { description: "ORDER_SN_AMBIGUOUS（data = {matched, order_sn, candidates[]}）" }
+
 
   /ops/actions:
+    x-mallops-service: mall-admin
     get:
       tags: [actions]
       summary: 动作目录（注册表全量，含未启用动作与原因）
@@ -394,6 +404,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
 
   /ops/actions/{name}/schema:
+    x-mallops-service: mall-admin
     get:
       tags: [actions]
       summary: 某动作的参数 Schema + 前置条件 + 恢复策略
@@ -418,6 +429,7 @@ paths:
         '404': { description: 未注册动作（400/404 均须返回 JSON 错误体） }
 
   /ops/incidents:
+    x-mallops-service: mall-admin
     get:
       tags: [incidents]
       summary: 异常列表（五域筛选）
@@ -473,6 +485,7 @@ paths:
             两条拒绝路径均零行入库。
 
   /ops/incidents/{incidentNo}/notes:
+    x-mallops-service: mall-admin
     post:
       tags: [incidents]
       summary: 事件处理备注（写 ops_audit_event，action=NOTE）
@@ -500,6 +513,7 @@ paths:
             两条拒绝路径均零行入审计。
 
   /ops/incidents/{incidentNo}/repair-plans:
+    x-mallops-service: mall-admin
     post:
       tags: [repair-plans]
       summary: 人工发起修复计划（admin 代理 mall-ai 起草；admin 无 INSERT）
@@ -539,6 +553,7 @@ paths:
         '503': { description: "mall-ai 起草代理不可用（降级信封 data.reason=plan-draft-proxy-unavailable）" }
 
   /ops/incidents/{incidentNo}/close:
+    x-mallops-service: mall-admin
     post:
       tags: [incidents]
       summary: 事件关单（仅 RESOLVED/FALSE_POSITIVE ⇒ CLOSED，写 ops_audit_event action=CLOSE）
@@ -568,6 +583,7 @@ paths:
             全部拒绝路径均零行入库、零行审计。
 
   /ops/incidents/{incidentNo}:
+    x-mallops-service: mall-admin
     get:
       tags: [incidents]
       summary: 异常详情（含证据与时间线入口）
@@ -592,6 +608,7 @@ paths:
                           latest_diagnosis: { type: object, nullable: true, description: "最新诊断摘要 {id,status,create_time,finished_at}" }
 
   /ops/incidents/{incidentNo}/diagnose:
+    x-mallops-service: mall-admin
     post:
       tags: [diagnosis]
       summary: 触发多 Agent 诊断（202 受理；重复/并发 ⇒ 返回已有 run_id）
@@ -604,6 +621,7 @@ paths:
         '200': { description: "错误体（code=404 OPS_INCIDENT_NOT_FOUND 等，CommonResult 包装）" }
 
   /ops/diagnosis-tickets/{runId}:
+    x-mallops-service: mall-admin
     post:
       tags: [diagnosis]
       summary: 签发诊断 SSE 短期票（60 s；仅有效 run）
@@ -621,6 +639,7 @@ paths:
             两条拒绝路径均不写库、不下发空票。
 
   /ops/diagnoses/{runId}:
+    x-mallops-service: mall-admin
     get:
       tags: [diagnosis]
       summary: 诊断运行视图（状态/五域 agents/结论/缺证据）
@@ -639,6 +658,7 @@ paths:
                     properties: { data: { $ref: '#/components/schemas/DiagnosisRun' } }
 
   /ops/diagnoses/{runId}/agents:
+    x-mallops-service: mall-admin
     get:
       tags: [diagnosis]
       summary: 各 Agent 状态视图（读时组装，源 = ops_diagnosis_event 事件流）
@@ -650,6 +670,7 @@ paths:
           description: "OK（data: agent_id/role/domain/status/objective/tool_calls/evidence_ids/duration_ms/tokens/parent_task_id/started_at/finished_at）；查无 run 走 HTTP 200 + code=404 OPS_RUN_NOT_FOUND（CommonResult 口径）"
 
   /ops/diagnoses/{runId}/messages:
+    x-mallops-service: mall-admin
     get:
       tags: [diagnosis]
       summary: 任务委派与结果回传（读时组装 + 分页；handoff→dispatch、agent.message 原样）
@@ -664,6 +685,7 @@ paths:
           description: "OK（CommonPage<{seq,from,to,task_id,kind,summary,ts}>）"
 
   /ops/diagnoses/{runId}/cancel:
+    x-mallops-service: mall-admin
     post:
       tags: [diagnosis]
       summary: 协作式取消（受控过程 ops_request_cancel；202=受理≠完成）
@@ -683,6 +705,7 @@ paths:
         '200': { description: "错误体：code=404/409（CommonResult 口径；真状态码归 WO-4）" }
 
   /ops/repair-plans:
+    x-mallops-service: mall-admin
     get:
       tags: [repair-plans]
       summary: 修复计划列表
@@ -701,6 +724,7 @@ paths:
                       data: { allOf: [ { $ref: '#/components/schemas/CommonPage' }, { type: object, properties: { list: { type: array, items: { $ref: '#/components/schemas/PlanSummary' } } } } ] }
 
   /ops/repair-plans/{planId}/approval-challenge:
+    x-mallops-service: mall-admin
     get:
       tags: [repair-plans]
       summary: 取审批一次性挑战（⛔ 客户端布尔不算二次确认）
@@ -720,6 +744,7 @@ paths:
                     properties: { data: { $ref: '#/components/schemas/ApprovalChallenge' } }
 
   /ops/repair-plans/{planId}/approve:
+    x-mallops-service: mall-admin
     post:
       tags: [repair-plans]
       summary: 批准计划（必带 Idempotency-Key + confirmation_token）
@@ -744,6 +769,7 @@ paths:
         '409': { description: 令牌无效 或 状态不允许（AWAITING_APPROVAL 之外） }
 
   /ops/repair-plans/{planId}/execute:
+    x-mallops-service: mall-admin
     post:
       tags: [repair-plans]
       summary: 执行已批准计划（→202；终态见 /ops/executions）
@@ -757,6 +783,7 @@ paths:
         '409': { description: "同计划二次 execute 异键 / 摘要不符 / 执行人=审批人 / 动作未注册或 enabled=false（OPS_ACTION_NOT_EXECUTABLE，网关侧独立复核注册表；MO-M10c）/ 执行期前置复验失败（OPS_PRECONDITION_STALE：订单状态已漂移/软删/不存在；计划转 STALE、零执行；P6-2）" }
 
   /ops/executions:
+    x-mallops-service: mall-admin
     get:
       tags: [executions]
       summary: 执行记录列表
@@ -778,6 +805,7 @@ paths:
                       data: { allOf: [ { $ref: '#/components/schemas/CommonPage' }, { type: object, properties: { list: { type: array, items: { $ref: '#/components/schemas/Execution' } } } } ] }
 
   /ops/executions/{executionId}:
+    x-mallops-service: mall-admin
     get:
       tags: [executions]
       summary: 执行详情（precheck 逐条 + before/after + verify_result）
@@ -796,6 +824,7 @@ paths:
                     properties: { data: { $ref: '#/components/schemas/Execution' } }
 
   /ops/audit-logs:
+    x-mallops-service: mall-admin
     get:
       tags: [audit]
       summary: 审计流水（人工轨/服务轨可辨）
@@ -819,6 +848,7 @@ paths:
                       data: { allOf: [ { $ref: '#/components/schemas/CommonPage' }, { type: object, properties: { list: { type: array, items: { $ref: '#/components/schemas/AuditEvent' } } } } ] }
 
   /ops/dashboard:
+    x-mallops-service: mall-admin
     get:
       tags: [incidents]
       summary: 运营总览（04 §A1 六段：KPI/趋势/类型分布/服务健康/修复结果/最近事件）
@@ -855,6 +885,7 @@ paths:
             （⛔ 回全 0 空壳，那会把「读不到」念成「0 起事件」）
 
   /ops/workflows:
+    x-mallops-service: mall-ai
     post:
       tags: [workflows]
       summary: 建跨域工作流 run（202 + Location；代理 mall-ai）
@@ -896,21 +927,23 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { description: "工作流库不可用（透传 50301）" }
 
-  /ops/workflows/{runId}:
+  /ops/workflows/{run_id}:
+    x-mallops-service: mall-ai
     get:
       tags: [workflows]
       summary: 工作流详情（run + steps，只读）
       x-mallops-batch: MO-M12wf-9
       x-mallops-status: implemented
       parameters:
-        - { name: runId, in: path, required: true, schema: { type: integer } }
+        - { name: run_id, in: path, required: true, schema: { type: integer } }
       responses:
         '200': { description: "data = {run: {...}, steps: [...]}" }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: "run 不存在（透传 40400）" }
         '503': { description: "工作流库不可用（透传 50301）" }
 
-  /ops/workflows/{runId}/steps/{stepNo}/skip:
+  /ops/workflows/{run_id}/steps/{step_no}/skip:
+    x-mallops-service: mall-ai
     post:
       tags: [workflows]
       summary: 人工跳过非可执行步骤（T3 L3 禁用的人工签字绕行）
@@ -922,8 +955,8 @@ paths:
       x-mallops-batch: P1-4
       x-mallops-status: implemented
       parameters:
-        - { name: runId, in: path, required: true, schema: { type: integer } }
-        - { name: stepNo, in: path, required: true, schema: { type: integer } }
+        - { name: run_id, in: path, required: true, schema: { type: integer } }
+        - { name: step_no, in: path, required: true, schema: { type: integer } }
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
       requestBody:
         required: true
@@ -943,7 +976,8 @@ paths:
         '409': { description: "run 非 RUNNING / 步骤非 PENDING / 动作可执行不允许跳过 / 并发状态已变（透传 40900）" }
         '503': { description: "工作流代理不可用（降级信封 data.reason=workflow-proxy-unavailable）" }
 
-  /ops/workflows/{runId}/tick:
+  /ops/workflows/{run_id}/tick:
+    x-mallops-service: mall-ai
     post:
       tags: [workflows]
       summary: 推进一步（代理 mall-ai 编排循环；⛔ 不新增执行语义）
@@ -953,7 +987,7 @@ paths:
       x-mallops-batch: MO-M12wf-9
       x-mallops-status: implemented
       parameters:
-        - { name: runId, in: path, required: true, schema: { type: integer } }
+        - { name: run_id, in: path, required: true, schema: { type: integer } }
       requestBody:
         required: false
         content:
@@ -970,6 +1004,7 @@ paths:
         '503': { description: "工作流库不可用（透传 50301）" }
 
   /ops/observability/orders/resolve:
+    x-mallops-service: mall-admin
     get:
       tags: [observability]
       summary: 订单唯一解析（order_sn 不唯一 ⇒ 409 + 候选，不取最新）
@@ -990,6 +1025,7 @@ paths:
         '503': { description: "OBSERVABILITY_READ_FAILED" }
 
   /ops/observability/orders/{orderId}/timeline:
+    x-mallops-service: mall-admin
     get:
       tags: [observability]
       summary: 业务阶段时间线（事实表；缺端/倒挂 duration=null + clock_anomaly）
@@ -1007,6 +1043,7 @@ paths:
         '503': { description: "OBSERVABILITY_READ_FAILED" }
 
   /ops/observability/messages:
+    x-mallops-service: mall-admin
     get:
       tags: [observability]
       summary: 消息逐次尝试证据（publish/consume 各阶段独立一行）
@@ -1025,6 +1062,7 @@ paths:
         '503': { description: "OBSERVABILITY_READ_FAILED" }
 
   /ops/observability/observations:
+    x-mallops-service: mall-admin
     get:
       tags: [observability]
       summary: 中间件只读观察快照（unknown/not_configured 与真实零值分开）
@@ -1042,6 +1080,7 @@ paths:
         '503': { description: "OBSERVABILITY_READ_FAILED" }
 
   /ops/observability/orders/{orderId}/traces:
+    x-mallops-service: mall-admin
     get:
       tags: [observability]
       summary: 订单关联的多条 trace（L1c；存储不可用单独标记）
@@ -1060,6 +1099,7 @@ paths:
         '400': { description: "ORDER_ID_INVALID" }
 
   /ops/observability/traces/{traceId}:
+    x-mallops-service: mall-admin
     get:
       tags: [observability]
       summary: 单条 trace 的 span 与关联（L1c；completeness 分档）
@@ -1075,6 +1115,7 @@ paths:
         '400': { description: "TRACE_ID_INVALID" }
 
   /ops/observability/trace-spans/{kind}/{traceId}/waterfall:
+    x-mallops-service: mall-admin
     get:
       tags: [observability]
       summary: trace span 瀑布（P5-2；按 span_index 纵序，耗时 Java 侧算秒）
@@ -1095,6 +1136,7 @@ paths:
         '500': { description: "SPAN_READ_FAILED" }
 
   /ops/observability/logs:
+    x-mallops-service: mall-admin
     get:
       tags: [observability]
       summary: 集中日志只读查询（L1e；至少一个关联标识）
@@ -1121,6 +1163,7 @@ paths:
         '400': { description: "LOG_QUERY_REQUIRES_IDENTIFIER / OBJECT_REF_INCOMPLETE / TRACE_ID_INVALID / LOG_TIME_INVALID / LOG_TIME_RANGE_INVALID" }
 
   /ops/runbook/search:
+    x-mallops-service: mall-admin
     get:
       tags: [runbook]
       summary: 诊断知识库检索（专用 BM25；admin 代理 mall-ai / internal token → ES）
@@ -1142,6 +1185,7 @@ paths:
         '503': { description: "search-unavailable" }
 
   /ops/runbook/chunks/{chunkId}:
+    x-mallops-service: mall-admin
     get:
       tags: [runbook]
       summary: 知识库块详情（admin 代理；撤稿/过期/版本变化分别返回）
@@ -1158,3 +1202,293 @@ paths:
         '409': { description: "source-changed" }
         '410': { description: "withdrawn / expired" }
         '503': { description: "search-unavailable" }
+
+  /ops/internal/runbook/search:
+    x-mallops-service: mall-ai
+    get:
+      tags: [runbook]
+      summary: mall-ai 内部知识库检索入口
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      parameters:
+        - { name: q, in: query, required: false, schema: { type: string } }
+        - { name: page, in: query, required: false, schema: { type: integer } }
+        - { name: page_size, in: query, required: false, schema: { type: integer } }
+        - { name: index_revision, in: query, required: false, schema: { type: string } }
+      responses:
+        '200': { description: "知识库检索结果" }
+        '401': { description: "缺少内部标识或标识错误" }
+        '400': { description: "查询或分页参数非法" }
+        '409': { description: "索引版本已变化" }
+        '503': { description: "检索服务不可用" }
+
+  /ops/internal/runbook/chunks/{chunk_id}:
+    x-mallops-service: mall-ai
+    get:
+      tags: [runbook]
+      summary: mall-ai 内部知识库块详情入口
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      parameters:
+        - { name: chunk_id, in: path, required: true, schema: { type: string } }
+        - { name: version, in: query, required: false, schema: { type: string } }
+        - { name: index_revision, in: query, required: false, schema: { type: string } }
+      responses:
+        '200': { description: "知识库块详情" }
+        '401': { description: "缺少内部标识或标识错误" }
+        '404': { description: "块不存在" }
+        '409': { description: "索引版本已变化" }
+        '410': { description: "块已撤稿或过期" }
+        '503': { description: "检索服务不可用" }
+
+  /ops/scenarios:
+    x-mallops-service: mall-ai
+    get:
+      tags: [diagnosis]
+      summary: 诊断场景与假设注册表
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      responses:
+        '200': { description: "场景、假设、证据要求和注册表摘要" }
+        '401': { description: "缺少内部标识或标识错误" }
+
+  /ops/stages:
+    x-mallops-service: mall-ai
+    get:
+      tags: [diagnosis]
+      summary: 业务阶段注册表
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      responses:
+        '200': { description: "阶段定义与版本" }
+        '401': { description: "缺少内部标识或标识错误" }
+
+  /ops/diagnose:
+    x-mallops-service: mall-ai
+    post:
+      tags: [diagnosis]
+      summary: 服务间触发指定诊断 run
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [run_id]
+              properties:
+                run_id: { type: integer }
+      responses:
+        '202': { description: "诊断请求已受理" }
+        '401': { description: "缺少内部标识或标识错误" }
+
+  /ops/diagnosis/{run_id}/events:
+    x-mallops-service: mall-ai
+    get:
+      tags: [diagnosis]
+      summary: 诊断 run 实时事件流
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: integer } }
+        - { name: Last-Event-ID, in: header, required: false, schema: { type: string } }
+      responses:
+        '200':
+          description: "Server-Sent Events 事件流"
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401': { description: "票无效或已过期" }
+        '503': { description: "诊断事件源不可用" }
+
+  /ops/repair-plans/draft:
+    x-mallops-service: mall-ai
+    post:
+      tags: [repair-plans]
+      summary: 创建人工修复计划草稿
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+        - { name: X-Mall-Actor, in: header, required: false, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [incident_no, action, reason]
+              properties:
+                incident_no: { type: string }
+                action: { type: string }
+                params: { type: object }
+                reason: { type: string }
+      responses:
+        '200': { description: "计划草稿创建或幂等回放结果" }
+        '400': { description: "请求或幂等键非法" }
+        '401': { description: "缺少内部标识或标识错误" }
+        '404': { description: "事件或动作不存在" }
+        '409': { description: "计划状态冲突" }
+        '500': { description: "内部处理失败" }
+        '503': { description: "计划库不可用" }
+
+  /retrieval/search:
+    x-mallops-service: mall-ai
+    post:
+      tags: [retrieval]
+      summary: 混合检索能力接口
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string }
+                corpus: { type: string }
+      responses:
+        '200': { description: "检索结果或可见降级结果" }
+        '400': { description: "未知语料面或参数非法" }
+        '401': { description: "票需要重新签发" }
+        '403': { description: "票作用域不足" }
+
+  /retrieval/insight:
+    x-mallops-service: mall-ai
+    post:
+      tags: [retrieval]
+      summary: 为已渲染检索结果生成洞察
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string }
+                corpus: { type: string }
+                hits:
+                  type: array
+                  items: { type: object }
+      responses:
+        '200': { description: "洞察文本或可见降级结果" }
+        '401': { description: "票需要重新签发" }
+        '403': { description: "票作用域不足" }
+        '429': { description: "会员调用频率受限" }
+
+  /analysis/comment:
+    x-mallops-service: mall-ai
+    post:
+      tags: [analysis]
+      summary: 评价文本结构化分析
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [commentId, content]
+              properties:
+                commentId: { type: integer }
+                productId: { type: integer, nullable: true }
+                productName: { type: string }
+                content: { type: string }
+                star: { type: integer, nullable: true }
+      responses:
+        '200': { description: "分析结果或可见降级结果" }
+        '401': { description: "缺少内部标识或标识错误" }
+
+  /analysis/reply-suggestion:
+    x-mallops-service: mall-ai
+    post:
+      tags: [analysis]
+      summary: 生成商家回复建议
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [commentId, content]
+              properties:
+                commentId: { type: integer }
+                content: { type: string }
+                productName: { type: string }
+      responses:
+        '200': { description: "回复建议或可见降级结果" }
+        '401': { description: "缺少内部标识或标识错误" }
+
+  /analysis/summary:
+    x-mallops-service: mall-ai
+    post:
+      tags: [analysis]
+      summary: 生成商品评价摘要
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [productId, analyzedCount]
+              properties:
+                productId: { type: integer }
+                productName: { type: string }
+                aspects:
+                  type: array
+                  items: { type: object }
+                analyzedCount: { type: integer }
+      responses:
+        '200': { description: "摘要、无证据结果或可见降级结果" }
+        '401': { description: "缺少内部标识或标识错误" }
+
+  /analysis/summary/invalidate:
+    x-mallops-service: mall-ai
+    post:
+      tags: [analysis]
+      summary: 失效商品评价摘要缓存
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [productId]
+              properties:
+                productId: { type: integer }
+      responses:
+        '200': { description: "缓存失效结果" }
+        '401': { description: "缺少内部标识或标识错误" }
+
+  /text2sql/query:
+    x-mallops-service: mall-ai
+    post:
+      tags: [text2sql]
+      summary: 自然语言问题转受控查询对象
+      x-mallops-batch: A-P3
+      x-mallops-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties:
+                question: { type: string }
+      responses:
+        '200': { description: "结构化查询结果或可见降级结果" }
+        '401': { description: "缺少内部标识或标识错误" }
