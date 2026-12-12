@@ -1,5 +1,7 @@
 package com.dev.mall.portal.it;
 
+import org.springframework.test.context.DynamicPropertyRegistry;
+
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.RabbitMQContainer;
 
@@ -30,6 +32,24 @@ final class PortalItMiddleware {
         REDIS.start();
         RABBIT.start();
         started = true;
+    }
+
+    /**
+     * 把本模块集成测试要用的连接信息一次性登记给 Spring（地址、账号、中间件端口）。
+     * F-P2a：各测试类里重复 6~12 行的这套登记收在这里；额外要加的键由调用方自己补。
+     */
+    static void register(DynamicPropertyRegistry registry) {
+        start();
+        registry.add("spring.datasource.url", MallMysqlContainer::jdbcUrl);
+        registry.add("spring.datasource.username", MallMysqlContainer::username);
+        registry.add("spring.datasource.password", MallMysqlContainer::password);
+        registry.add("spring.data.redis.host", PortalItMiddleware::redisHost);
+        registry.add("spring.data.redis.port", () -> String.valueOf(PortalItMiddleware.redisPort()));
+        registry.add("spring.rabbitmq.host", PortalItMiddleware::rabbitHost);
+        registry.add("spring.rabbitmq.port", () -> String.valueOf(PortalItMiddleware.rabbitPort()));
+        registry.add("spring.rabbitmq.username", PortalItMiddleware::rabbitUsername);
+        registry.add("spring.rabbitmq.password", PortalItMiddleware::rabbitPassword);
+        registry.add("spring.rabbitmq.virtual-host", () -> "/");
     }
 
     static String redisHost() {

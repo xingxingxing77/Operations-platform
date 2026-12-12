@@ -1,5 +1,7 @@
 package com.dev.mall.it;
 
+import org.springframework.test.context.DynamicPropertyRegistry;
+
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
@@ -118,6 +120,19 @@ final class AdminItMiddleware {
         REDIS.start();
         MINIO.start();
         started = true;
+    }
+
+    /**
+     * 把本模块集成测试要用的连接信息一次性登记给 Spring（地址、账号、中间件端口）。
+     * 试点批 F-P2a：各测试类里重复 6~12 行的这套登记收在这里；额外要加的键由调用方自己补。
+     */
+    static void register(DynamicPropertyRegistry registry) {
+        start();
+        registry.add("spring.datasource.url", AdminItMiddleware::jdbcUrl);
+        registry.add("spring.datasource.username", AdminItMiddleware::username);
+        registry.add("spring.datasource.password", AdminItMiddleware::password);
+        registry.add("spring.data.redis.host", AdminItMiddleware::redisHost);
+        registry.add("spring.data.redis.port", () -> String.valueOf(AdminItMiddleware.redisPort()));
     }
 
     static String jdbcUrl() {
