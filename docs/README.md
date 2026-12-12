@@ -5,9 +5,10 @@
 > | 目录 | 进 git | 内容 | 谁写 |
 > |------|--------|------|------|
 > | `docs/` | ✅ | 系统现状、接口契约、数据模型、决策依据、运维手册 | 每次改动代码的人（含自动化任务）**必须同步** |
-> | `plan/` | ✅ | 实施计划、排期、工作稿、交接与队列 | 干活的人维护；已入库，但方案结论仍以 `docs/` 为交付口径 |
+> | `方案/` | ✅ | 现行方案、任务栏、各线子方案 | 状态只在 `方案/01-统一任务栏.md` 维护；写"准备怎么做" |
+> | `plan/` | ✅ | 基线现值台账 + 少量参考资料 | 不在必读链上；交付结论仍以 `docs/` 为准 |
 >
-> 判据一句话：**「别人 clone 仓库能不能看到」——能看到的结论写 `docs/`；`plan/` 也已入库，但保留施工过程属性。**
+> 判据一句话：**「别人 clone 仓库能不能看到」——能看到的结论写 `docs/`；`方案/` 写"准备怎么做"，交付结论仍以 `docs/` 为准。**
 
 ---
 
@@ -15,7 +16,7 @@
 
 | 文档 | 内容 | 状态 |
 |------|------|------|
-| [architecture.md](architecture.md) | 服务拓扑、端口真值、网关路由与白名单、配置生效链、中间件实跑版本与 compose 漂移 | ✅ 已按实测写 |
+| [architecture.md](architecture.md) | 服务拓扑、端口真值、网关路由与白名单、配置生效链、中间件实跑版本与 compose 漂移；🆕 **§7 mall-ai：Python 想、Java 做**（转发图 + 四条边界） | ✅ 已按实测写 |
 | [api/README.md](api/README.md) | 接口约定：响应壳、鉴权形态、分页字段、错误码归属 | ✅ 已按实测写 |
 | [api/seckill.md](api/seckill.md) | 秒杀 C 端 + 管理端预热/余量/校对 | ✅ 冻结项已入库；🆕 §7 漂移表补 **7~9 条（跨零点时间窗、余量按差值校准、通行证值语义）**、§8 补跨零点与 TTL 判据（**BUG-B3**） |
 | [api/comment.md](api/comment.md) | 评价：C 端提交/列表 + 管理端审核 | ✅ **Q7 按 2026-09-22 读码补写**（四个端点带 `文件:行号`、"身份字段全服务端覆盖"、`uk_order_item` 唯一键防重、`selectByExampleWithBLOBs` 才带得出正文）；行为证据属阶段二 `8919ae5` 实测，⚠️ `memberIp` 经网关是网关地址（未实测）、本模块未进回归网 |
@@ -42,6 +43,7 @@
 | [backend/ops-data-paths.md](backend/ops-data-paths.md) | **mall-ai 数据通路登记（A-P4）**：业务事实优先走 Java 只读接口；10 张业务表逐张写"为什么直连 DB"、17 个工具三档来源分组（`db_readonly` / `java_http` / `middleware`）与生产接线标记、写审计 3 条豁免；唯一登记处 `mall-ai/app/data_paths.py` | ✅ 2026-12-11 落码（D116）：pytest 1358 passed + 33 skipped；三发变异（未登记表 / 删理由 / 写业务表）均红并逐字恢复 |
 | [frontend/admin.md](frontend/admin.md) | 后台 `mall-admin-web`：命令、鉴权头、**菜单驱动路由的真实机制**、两仓相反的风格 | ✅ **Q8 按 2026-09-22 10:0x~10:1x 真跑 + 读码写**（`npm run type-check` exit 0、`npm run build` `✓ built in 16.76s`；🔴 新增页面必须「前端路由 `name` + `ums_menu.name` 两处同名」，机制带 `permission.ts:8-12,41-42,73-81` / `guard.ts:20-27` / `UmsAdminController.java:81`；C 端相反点：本仓 `vue-tsc` **可用**、admin 靠 unplugin 自动导入而 C 端必须显式 import）。⚠️ 未验：dev server 页面级 DOM、`npm run lint`（带 `--fix`）、菜单负向用例 |
 | [testing.md](testing.md) | 测试门禁（unit vs `@Tag("integration")`）、回归网覆盖矩阵 | ✅ **Q5 四步骤全部进网并按实测写**：IT 网内 39 条 / 八类合跑 43/43 / 默认门禁 50（§12~§19 是 Q5-a~i 的逐轮读数）；🔴 §5 末新增**「回归网外六块」表**（MQ 真投递、`@Scheduled` 真触发、网关侧、ES/MinIO、无守卫的 `updateSkuStock`、Redis 额度 CAS）⇒ **别把「勾完成」读成「全测了」**；§6 = BUG-B1 九条的固化进度（七条仍在网外）；🔴 **本行出现的条数一律是「当时那一轮的快照」，现行读数只认现跑**：默认门禁 **106**（09-24 11:0x 本会话 `mvn -o test` = `BUILD SUCCESS` / 15.113 s，逐模块 common 32 / admin 11 / search 13 / portal 44 / gateway 6，取证 `.qoder-tmp/s4-gate.log`；99 → 106 的上调账面在 `logs/2026-09-24-批21-ES单条同步乙档.md:56`）；IT **合跑 83 条全绿（09-24 12:11 三模块复跑现证：admin 9 / search 2 / portal 72，`BUILD SUCCESS` / 09:21 min）** ⇒ 上一版本行写的「批22 的 +3 是单测」是**错的**，那 +3 正是 `SkuDeleteGuardIT` 进了 IT 网（admin 6→9），另一个 +1 来自 `123d9f6` 的 `RefundChannelLocalIT` 6→7（该提交自述「IT 合跑 79→80」）⇒ 79 是迟了两批的账面、不是被推翻；复跑口径照 `AGENTS.md` §5 带限内存 argLine，⛔ 23:50~23:59 不跑合跑 = `T-50`）、网外六块只剩 **⑤（设计稿见上一行，实施等拍板）与 `TTL→死信` 那一跳（归已移交的 `T-18`）**；🆕 **§44 = AI 偏好四条端点的真 HTTP 端到端**（批143，`MemberAiPreferenceHttpIT` 4 条，四发变异各有牙） |
+| [operations/mall-ai-service.md](operations/mall-ai-service.md) | **mall-ai 服务手册（A-P7）**：当前本机形态（venv + uvicorn）下的启动与停止、必填配置和环境变量（只写名字）、`/health` 与 `/ready` 的区别和原因码、就绪探测与"web 进程崩了不自动拉起"的看护结论、网关和后台两处降级、排障速查表 | ✅ 2026-12-12 按读码 + 任务栏 12-07~12-11 的实测读数写；🟡 真实前端页面重连、真实管理员登录触发没做（见该文第 10 节） |
 | [operations/runbook.md](operations/runbook.md) | 起停顺序、健康门禁、Nacos 发布约定、内存预算、功能开关回滚 | 🟡 **§1~§4 已按 2026-09-21 00:14–00:24 实测写**（Docker Desktop 真实路径在 E 盘、各阶段最小服务集、启动耗时、回收判据）；§0 的端口冲突（冲突面实测是 **3 台** `milk-tea-*`）已由用户执行 `restart=no` 半永久处置，读数与恢复责任写在 §0；🆕 **§4.1 BUG-B1 轮补充**：mongo 只有 legacy shell、`rabbitmqctl` 必须 `-p /mall` + `MSYS_NO_PATHCONV`、`purge_queue` 拿干净对照、`normal_order_overtime` 的双向影响、测试会员留档。Nacos 发布细则仍待补 |
 | [operations/cloud-middleware.md](operations/cloud-middleware.md) | **E 线（环境线）**：6 件中间件搬到 4C8G 云机常驻 + 本机 SSH 隧道 ⇒ 本机 `localhost:<宿主端口>` 口径**一行不改**；开机五件事（`vm.max_map_count`/swap/Docker/目录/`.env`）、`mall-es-ik` 镜像传递、起停顺序、`mem_limit` 生效判据五条 + 变异证明、数据迁移两选一与 79 表/脏值判据、回退点、`T-13`/`T-15` 归属、这台机不能承担的读数、E5 十步清单 | 🟡 **批E4 纸面件（2026-09-24 15:3x 立）**：compose 已过 `docker compose config`（六件 `mem_limit` 解析值 256~1536 M，合计 4.75 GiB）；🔴 **未在真机跑过一步**，读数栏一律空 ⇒ 按 §11 清单逐步填，取证进 `logs/`。底账与批次在 `plan/07`。🔴 **2026-10-11 批302 更新**：云机已于 10-10 退役、中间件回本机 `CommerceMind`（本行开头那句「搬到 4C8G 云机 + SSH 隧道」是历史）；**新增 §18** = 第 8 件 `cm-zipkin` 补进 + 12 处发布口收进 `127.0.0.1`（链上 E6+E3，运行态 11/12 已生效） |
 | [operations/native-primary-docker-backup.md](operations/native-primary-docker-backup.md) | 原生 Windows 中间件作为主库、Docker `bk-*` 作为按通知冷备份；端口表、手动同步脚本、逐服务校验、恢复演练与回滚点 | ✅ N1~N5 已实测；MySQL 103/103 表内容一致，ES 15 索引/23423 篇恢复成功，七个备份容器均已停止 |

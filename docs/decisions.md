@@ -2033,3 +2033,14 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **读数（一手）**：裸 HTTP 200（`deepseek-v4.1-flash`，usage 36 tokens）；mall-ai `LlmStream` 200（正文 2 字符、usage 43、`finish=stop`）；`/ready` 200；启动日志 `llmBaseHost=opencode.ai`、`llmModel=deepseek-v4.1-flash`。
 - **回退**：Nacos 两键改回旧值 + 换回旧 key 并重启；代码的会话头只对 `opencode.ai` 生效，回退不影响其它通道。
 - **登记**：`config/ai/mall-ai-dev.yaml`、`docs/api/ai.md` 同步；旧 StepFun/ARK 的读数保留为历史，不再作为现值。
+
+## D118(mall-ai 部署形态与进程看护定稿：当前形态 = venv + uvicorn、容器化暂缓；web 进程崩了不自动拉起，靠 /ready 探测告警 + 人工重启) 2026-12-08 用户决定容器化先不做、2026-12-11~12 用户裁决 A-P6 各项 ⇒ 2026-12-12 A-P7 落档
+
+- **形态**：`mall-ai` 用 venv + uvicorn 跑在本机 `127.0.0.1:8000`，不注册 Nacos，网关写死地址转发（两条路由，见 D115）。容器化（原 A-P5）2026-12-08 用户决定先不实现，不进入当前顺序。
+- **存活与就绪分开**：`/health` 只证明进程活着；`/ready` 回答"现在能不能干活"（配置已加载、断点存档目录可写、只读库 `SELECT 1`，各 1 秒超时；不查 Nacos / ES / Redis）。
+- **看护结论**：`jobs/ops_supervisor.py` 只看护 detect / worker / workflow / health / ready_probe 五个后台作业，**不看护 web 进程**。web 进程崩了**不自动拉起**：`jobs/ops_ready_probe.py` 每 10 秒探一次 `/ready` 并写心跳，连续 3 次失败建系统类事件；恢复后只补恢复证据、不自动关单；重启由人按手册操作。
+- **日志**：`mall.ai.log-ship.enabled` 打开后，日志经 Vector（TCP 4560）进搜索库的 `ops-logs-*` 索引，和 Java 侧同一条通路。
+- **验收口径（2026-12-12 用户同意改写）**：A-P6 第 1 条"持续 3 分钟"按 **SSE 连接保持 3 分钟不断**算，诊断本身持续多久如实记录——新通道的模型更快，两次真实诊断只有 38 秒和 22 秒，不人为拖慢。那 190 秒的一枪是诊断结束后靠保活帧保持的连接，不是诊断进行中。
+- **代价与翻案条件**：不自动拉起 ⇒ 从崩溃到有人重启之间，运维诊断不可用，网关和后台侧统一回 50301。当前是单机开发形态，接受。翻案条件 = 用户明确要求容器化，或当前形态满足不了部署、隔离、内存要求（恢复 A-P5 时补容器内的看护）。
+- **没有做的**：真实前端页面的断线重连（用脚本带 `Last-Event-ID` 重放代替）；真实管理员登录触发诊断（建行用受控插入复刻）。
+- **手册与读数**：[operations/mall-ai-service.md](operations/mall-ai-service.md)；一手读数在 `方案/01-统一任务栏.md` 的 A-P1 / A-P2 / A-P6 三项。

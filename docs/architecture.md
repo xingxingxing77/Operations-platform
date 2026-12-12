@@ -10,6 +10,7 @@
 | `mall-portal` | C 端业务：会员、订单、秒杀、评价、支付 | 117 | 8085 |
 | `mall-admin` | 后台业务：商品、营销、评价审核、库存预热 | 160 | 8080 |
 | `mall-search` | ES 检索 | 11 | 8081 |
+| `mall-ai` | AI 能力线（Python，FastAPI + uvicorn）；**不注册 Nacos**，网关写死地址转发。见 §7 | —（Python） | **8000** |
 | `mall-auth` / `mall-monitor` | OAuth 授权 / Spring Boot Admin | 6 / 3 | 8401 / 8101 |
 | `mall-common` | 共享常量与工具（含 `SeckillKeyUtil`） | 16 | — |
 | `mall-mbg` | MyBatis Generator 生成物（model + mapper） | 230 | — |
@@ -105,3 +106,24 @@ JVM 进程
 - Maven 仓库**可达**：补 jar 依赖可行（`mvn dependency:get`），真实本地仓库是 `E:\apache-maven-3.9.9\repo`（settings.xml 指定；`~/.m2` 是无关副本，别拿它取证）。
 - Docker Hub **直连不通**，但镜像站前缀可用：`docker.1ms.run/<org>/<image>:<tag>`，拉完 `docker tag` 回短名。
 - 判镜像存在性**不要**用 `docker manifest inspect`（对镜像站不可靠，zipkin 与 sentinel 都是它超时而 pull 实际成功）；直接 `docker pull` 并给足 600s，`exit=124` 往往只是超时打断解压。
+
+## 7. mall-ai：Python 想、Java 做（2026-12-12 补）
+
+mall-ai 是用 Python 写的旁挂服务：**只出结论，不碰业务数据**。审批、执行、验证、写库都在 Java 这边。
+
+```
+浏览器/后台 ──▶ gateway:8201 ──/mall-ai/**（写死地址，两条路由）──▶ mall-ai:8000（Python）
+                 │                                                    │
+                 └─▶ admin:8080 ──MallAiOpsClient（熔断 3 次 / 30 秒）─▶ │  出结论：检索结果、诊断、修复计划草稿
+                                                                      ▼
+        Java 执行：审批 → 受控执行 → 独立验证 → 写业务库   ◀── portal / admin 的注册动作
+```
+
+四条边界：
+
+- **拿数据**：业务事实优先走 Java 的内部只读接口；直连数据库只用于"Java 没有接口的跨表对账"，每张表、每条 SQL 都要登记在 `mall-ai/app/data_paths.py`，有审计测试守着（`docs/decisions.md` D116，`docs/backend/ops-data-paths.md`）。
+- **写数据**：mall-ai 的数据库账号只能写运维自己的 `ops_*` 表；要改业务状态，只能调 Java 那边登记过的业务接口，由 Java 校验、落库、留审计。
+- **接口形状**：两边的接口清单共用一份契约 `docs/api/ops-api.yaml`，Java 和 Python 各自的实际路由都要和它逐条对上，多一条少一条测试就红（`docs/decisions.md` D115）。
+- **坏了不拖累人**：mall-ai 连不上或超时，网关统一回 503 加 `code:50301`，后台侧另有熔断；不把 502 或 HTML 错误页透给前端。
+
+怎么起停、怎么看健康、怎么排障：`docs/operations/mall-ai-service.md`。
