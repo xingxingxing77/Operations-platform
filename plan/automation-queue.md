@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 👉 R-P0 盘点与实测（阶段 3.5 缓存防护，未开始）：重跑只读探针；起服务实测登录会话落在哪个逻辑库；实测 Redis 连不上时带登录态的请求怎么表现
-last_run: 2026-12-12 A-P7 文档与收口（零代码）
-last_result: ✅ A-P7 完成：新增 docs/operations/mall-ai-service.md、docs/architecture.md §7"Python 想、Java 做"、决策 D118（web 进程崩了不自动拉起）；四份文档 48 个相对链接全通、16 处行号抽查全对、D118 不撞号。任务栏 12/30，A 线到此收口
-next_run_hint: R-P0 → R-P1 → … → R-P5（R-P6 做、R-P7 可选）；另有一小项"Redis 内存告警"排在 R-P5 之前。方案/03 的旧文档未结事项要不要拉进任务栏
+cursor: 👉 F-P2 测试重复代码收敛（阶段 3.2 代码精细化，未开始）：AdminItMiddleware / PortalItMiddleware 加登记方法、ItSql 小工具、63 个类试点 5 个再推开
+last_run: 2026-12-12 F-P1 删掉没人用的查询条件类
+last_result: ✅ 23 张表整套删（92 个文件、22,628 行），2 张表因生成接口签名依赖改为保留（1,089 行，已写进子方案"明确不做"）；守卫测试 1 passed + 变异红；`mvn -o install -pl mall-mbg` BUILD SUCCESS；门禁 849（基线 848 + 守卫 1 条）/ 34.586 s。任务栏 13/33，指针 F-P2
+next_run_hint: F-P2（试点 5 类 → 每批约 15 类 → 三模块合跑）→ F-P3（六个运维接口类拆三层，一个类一批）→ R-P0。另：方案/03 的旧文档未结事项要不要拉进任务栏
 baseline_gate: 848  # 2026-12-10 C-P3 `mvn clean test` = common 54 + admin 384 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS / 106.7 s；报告 .qoder-tmp/cp3-independent-rerun-report-2026-12-10.md。⚠️ 之后的 93305eca 只跑过定向测试，完整门禁发布前要重跑一次
 baseline_it_combined: 642  # 2026-12-01 P0-1 三模块合跑 642/0/0/0（portal 384 / search 5 / admin 253），BUILD SUCCESS / 01:02 h；出处 docs/testing.md。之后照引未重跑
 baseline_mallai_pytest: 1366  # 2026-12-11 模型通道切换后全量 1366 passed + 33 skipped / 79.26 s（+3 = tests/test_llm_opencode_session.py）；登记见 docs/decisions.md 的 D117；2026-12-12 文档批复跑 1366 passed + 33 skipped / 90.77 s，同值
