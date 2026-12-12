@@ -87,18 +87,8 @@ class ReadHistoryOwnershipIT {
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
-        PortalItMiddleware.start();
+        PortalItMiddleware.register(registry);
         MONGO.start();
-        registry.add("spring.datasource.url", MallMysqlContainer::jdbcUrl);
-        registry.add("spring.datasource.username", MallMysqlContainer::username);
-        registry.add("spring.datasource.password", MallMysqlContainer::password);
-        registry.add("spring.data.redis.host", PortalItMiddleware::redisHost);
-        registry.add("spring.data.redis.port", () -> String.valueOf(PortalItMiddleware.redisPort()));
-        registry.add("spring.rabbitmq.host", PortalItMiddleware::rabbitHost);
-        registry.add("spring.rabbitmq.port", () -> String.valueOf(PortalItMiddleware.rabbitPort()));
-        registry.add("spring.rabbitmq.username", PortalItMiddleware::rabbitUsername);
-        registry.add("spring.rabbitmq.password", PortalItMiddleware::rabbitPassword);
-        registry.add("spring.rabbitmq.virtual-host", () -> "/");
         registry.add("spring.data.mongodb.host", MONGO::getHost);
         registry.add("spring.data.mongodb.port", () -> String.valueOf(MONGO.getMappedPort(27017)));
         registry.add("SA_TOKEN_JWT_SECRET", () -> TEST_ONLY_JWT_SECRET);

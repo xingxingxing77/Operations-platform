@@ -1,5 +1,7 @@
 package com.dev.mall.search.it;
 
+import org.springframework.test.context.DynamicPropertyRegistry;
+
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
 
@@ -95,6 +97,18 @@ final class SearchItMiddleware {
 
     static String password() {
         return MYSQL.getPassword();
+    }
+
+    /**
+     * 把本模块集成测试要用的连接信息一次性登记给 Spring。F-P2b：各测试类里重复的这套登记收在这里；
+     * 额外要加的键由调用方自己补。
+     */
+    static void register(DynamicPropertyRegistry registry) {
+        start();
+        registry.add("spring.datasource.url", SearchItMiddleware::jdbcUrl);
+        registry.add("spring.datasource.username", SearchItMiddleware::username);
+        registry.add("spring.datasource.password", SearchItMiddleware::password);
+        registry.add("spring.elasticsearch.uris", SearchItMiddleware::esUri);
     }
 
     /** 形如 http://localhost:32768 —— Spring 的 spring.elasticsearch.uris 要带 scheme */

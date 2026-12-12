@@ -75,18 +75,8 @@ class PayQueryChannelEndpointIT {
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
-        PortalItMiddleware.start();
-        registry.add("spring.datasource.url", MallMysqlContainer::jdbcUrl);
-        registry.add("spring.datasource.username", MallMysqlContainer::username);
-        registry.add("spring.datasource.password", MallMysqlContainer::password);
+        PortalItMiddleware.register(registry);
         registry.add("mall.ops.pay-query.replay-file", PayQueryChannelEndpointIT::replayFile);
-        registry.add("spring.data.redis.host", PortalItMiddleware::redisHost);
-        registry.add("spring.data.redis.port", () -> String.valueOf(PortalItMiddleware.redisPort()));
-        registry.add("spring.rabbitmq.host", PortalItMiddleware::rabbitHost);
-        registry.add("spring.rabbitmq.port", () -> String.valueOf(PortalItMiddleware.rabbitPort()));
-        registry.add("spring.rabbitmq.username", PortalItMiddleware::rabbitUsername);
-        registry.add("spring.rabbitmq.password", PortalItMiddleware::rabbitPassword);
-        registry.add("spring.rabbitmq.virtual-host", () -> "/");
         registry.add("sa-token.jwt-secret-key", () -> TEST_ONLY_JWT_SECRET);
     }
 

@@ -61,12 +61,7 @@ class ProductOperateLogWriteIT {
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
-        AdminItMiddleware.start();
-        registry.add("spring.datasource.url", AdminItMiddleware::jdbcUrl);
-        registry.add("spring.datasource.username", AdminItMiddleware::username);
-        registry.add("spring.datasource.password", AdminItMiddleware::password);
-        registry.add("spring.data.redis.host", AdminItMiddleware::redisHost);
-        registry.add("spring.data.redis.port", () -> String.valueOf(AdminItMiddleware.redisPort()));
+        AdminItMiddleware.register(registry);
     }
 
     @AfterEach

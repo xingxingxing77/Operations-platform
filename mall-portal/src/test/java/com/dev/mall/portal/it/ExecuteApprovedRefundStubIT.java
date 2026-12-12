@@ -68,12 +68,7 @@ class ExecuteApprovedRefundStubIT {
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
-        PortalItMiddleware.start();
-        registry.add("spring.datasource.url", MallMysqlContainer::jdbcUrl);
-        registry.add("spring.datasource.username", MallMysqlContainer::username);
-        registry.add("spring.datasource.password", MallMysqlContainer::password);
-        registry.add("spring.data.redis.host", PortalItMiddleware::redisHost);
-        registry.add("spring.data.redis.port", () -> String.valueOf(PortalItMiddleware.redisPort()));
+        PortalItMiddleware.register(registry);
     }
 
     /** 造一条已支付订单：积分/成长值列不填（退款冲销折算为 0），member_id 指向不存在的会员（积分联动为空操作、不抛异常）。 */

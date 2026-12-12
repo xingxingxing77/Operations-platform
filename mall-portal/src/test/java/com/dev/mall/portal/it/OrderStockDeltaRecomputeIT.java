@@ -63,18 +63,8 @@ class OrderStockDeltaRecomputeIT {
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
-        PortalItMiddleware.start();
+        PortalItMiddleware.register(registry);
         registry.add("sa-token.jwt-secret-key", () -> TEST_ONLY_JWT_SECRET);
-        registry.add("spring.datasource.url", MallMysqlContainer::jdbcUrl);
-        registry.add("spring.datasource.username", MallMysqlContainer::username);
-        registry.add("spring.datasource.password", MallMysqlContainer::password);
-        registry.add("spring.data.redis.host", PortalItMiddleware::redisHost);
-        registry.add("spring.data.redis.port", () -> String.valueOf(PortalItMiddleware.redisPort()));
-        registry.add("spring.rabbitmq.host", PortalItMiddleware::rabbitHost);
-        registry.add("spring.rabbitmq.port", () -> String.valueOf(PortalItMiddleware.rabbitPort()));
-        registry.add("spring.rabbitmq.username", PortalItMiddleware::rabbitUsername);
-        registry.add("spring.rabbitmq.password", PortalItMiddleware::rabbitPassword);
-        registry.add("spring.rabbitmq.virtual-host", () -> "/");
     }
 
     /** 造一单：指定订单状态/软删位 + 本单占该 SKU 的量 + 该 SKU 账面 lock_stock 现值。 */

@@ -56,18 +56,8 @@ class CouponQuotaReconcileIT {
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
-        PortalItMiddleware.start();
+        PortalItMiddleware.register(registry);
         registry.add("sa-token.jwt-secret-key", () -> TEST_ONLY_JWT_SECRET);
-        registry.add("spring.datasource.url", MallMysqlContainer::jdbcUrl);
-        registry.add("spring.datasource.username", MallMysqlContainer::username);
-        registry.add("spring.datasource.password", MallMysqlContainer::password);
-        registry.add("spring.data.redis.host", PortalItMiddleware::redisHost);
-        registry.add("spring.data.redis.port", () -> String.valueOf(PortalItMiddleware.redisPort()));
-        registry.add("spring.rabbitmq.host", PortalItMiddleware::rabbitHost);
-        registry.add("spring.rabbitmq.port", () -> String.valueOf(PortalItMiddleware.rabbitPort()));
-        registry.add("spring.rabbitmq.username", PortalItMiddleware::rabbitUsername);
-        registry.add("spring.rabbitmq.password", PortalItMiddleware::rabbitPassword);
-        registry.add("spring.rabbitmq.virtual-host", () -> "/");
     }
 
     /** 造一张券模板：账面两列（count、receive_count）由入参指定（故意允许不一致，用于构造偏差场景），history 插入 {@code rows} 条。 */

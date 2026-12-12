@@ -75,15 +75,10 @@ class AiQueryGateAuditIT {
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
-        AdminItMiddleware.start();
+        AdminItMiddleware.register(registry);
         // 建只读账号必须排在 start() 之后——容器没起时 getMappedPort() 会抛
         // "Mapped port can only be obtained after the container is started"（第一版写成 @BeforeAll 就是这么失败的）。
         provisionReadOnlyAccount();
-        registry.add("spring.datasource.url", AdminItMiddleware::jdbcUrl);
-        registry.add("spring.datasource.username", AdminItMiddleware::username);
-        registry.add("spring.datasource.password", AdminItMiddleware::password);
-        registry.add("spring.data.redis.host", AdminItMiddleware::redisHost);
-        registry.add("spring.data.redis.port", () -> String.valueOf(AdminItMiddleware.redisPort()));
         registry.add("SA_TOKEN_JWT_SECRET", () -> TEST_ONLY_JWT_SECRET);
         // 闸门②（只读账号）：指向同一个容器，但用本类自建的只读账号——主数据源完全不受影响。
         registry.add("mall.ai.query.readonly-url", AdminItMiddleware::jdbcUrl);

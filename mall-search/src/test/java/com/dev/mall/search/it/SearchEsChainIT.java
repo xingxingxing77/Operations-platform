@@ -42,11 +42,7 @@ class SearchEsChainIT {
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
-        SearchItMiddleware.start();
-        registry.add("spring.datasource.url", SearchItMiddleware::jdbcUrl);
-        registry.add("spring.datasource.username", SearchItMiddleware::username);
-        registry.add("spring.datasource.password", SearchItMiddleware::password);
-        registry.add("spring.elasticsearch.uris", SearchItMiddleware::esUri);
+        SearchItMiddleware.register(registry);
         // 该配置在 application.yml 里引用 ${MALL_INTERNAL_TOKEN} 且无默认值（缺失即启动失败），测试自备一枚占位值
         registry.add("mall.internal.token", () -> "it-only-internal-token");
         // 默认一批 200 条时全量导入只会产生一批，压到 5 才能真实走到多批分批的路径
