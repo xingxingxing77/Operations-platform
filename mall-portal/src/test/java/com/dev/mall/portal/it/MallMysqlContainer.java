@@ -77,8 +77,10 @@ final class MallMysqlContainer {
      *  🔴 2026-11-23 P4-2b 恢复轮：加 ops_alert_outbox = 100（P3-2 发件箱表，upgrade-ops-tables.sql §3.20，
      *  登记 schema-changes #31；P3-2 是纯 Python 批没跑 Java IT，夹具计数当时没跟，PointsLedgerIT 首跑现证）。
      *  🔴 2026-11-23 P5-1：加 ops_trace_span = 101（观测 trace span 表，upgrade-ops-tables.sql §3.21，
-     *  登记 schema-changes #33；同批派生器/活体读数见 mall-ai 侧）。 */
-    private static final int EXPECTED_TABLES = 101;  // 改脚本清单必须同步这个数（沿革见上面逐批台账）
+     *  登记 schema-changes #33；同批派生器/活体读数见 mall-ai 侧）。
+     *  2026-12-12 F-P2 首跑现证：`ops_ai_rate_bucket` 加进来后应为 102（upgrade-ops-tables.sql §3.22，schema-changes #36；P5-1 之后新增，夹具计数当时没跟）。
+     */
+    private static final int EXPECTED_TABLES = 102;  // 改脚本清单必须同步这个数（沿革见上面逐批台账）
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall_it")

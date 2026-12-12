@@ -84,8 +84,9 @@ final class AdminItMiddleware {
      * 登记 schema-changes #31；P3-2 是纯 Python 批没跑 Java IT，夹具计数当时没跟，portal 侧 PointsLedgerIT 首跑现证）。
      * 🔴 2026-11-23 P5-1：加 ops_trace_span = 104（观测 trace span 表，upgrade-ops-tables.sql §3.21，登记 #33）。
      * <strong>别“顺手统一”成一个数</strong>：三个模块各自灌什么不一样，把三处改成同一个数就是拿断言去迁就假设。
+     * 2026-12-12 F-P2 首跑现证：`ops_ai_rate_bucket` 加进来后应为 105（upgrade-ops-tables.sql §3.22，schema-changes #36；P5-1 之后新增，夹具计数当时没跟）。
      */
-    private static final int EXPECTED_TABLES = 104;  // 改脚本清单必须同步这个数（沿革见上面逐批台账与 mall-portal 同名清单）
+    private static final int EXPECTED_TABLES = 105;  // 改脚本清单必须同步这个数（沿革见上面逐批台账与 mall-portal 同名清单）
 
     private static volatile boolean started;
 
