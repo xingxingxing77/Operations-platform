@@ -44,7 +44,9 @@ public class AdminItAuthSeam {
             UserDto user = new UserDto();
             user.setId(IT_ADMIN_ID);
             user.setUsername("it-ops-operator");
-            user.setPermissionList(List.of("13:优惠券管理"));
+            // R2 把运维写口拆成「运维审批 / 运维执行」两个资源位（OpsPermissionChecker）；
+            // 只给「优惠券管理」会让全部 ops 写口 403。这里给运营账号补齐，鉴权本身仍由 AdminAuthGuardIT 覆盖。
+            user.setPermissionList(List.of("13:优惠券管理", "26:运维审批", "27:运维执行"));
             StpUtil.getSessionByLoginId(IT_ADMIN_ID).set(AuthConstant.STP_ADMIN_INFO, user);
             builder.defaultRequest(
                     MockMvcRequestBuilders.get("/").header("Authorization", "Bearer " + token));

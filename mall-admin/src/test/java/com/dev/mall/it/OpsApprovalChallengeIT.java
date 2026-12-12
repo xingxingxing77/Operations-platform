@@ -116,7 +116,9 @@ class OpsApprovalChallengeIT {
                 dto.setId(IT_OPS_ADMIN_ID);
                 dto.setUsername(IT_OPS_ADMIN_NAME);
                 // 权限串形如 "13:优惠券管理"（与 UmsAdminServiceImpl 的拼法一致）；权限校验按冒号后的名字判断。
-                dto.setPermissionList(List.of("13:优惠券管理"));
+                // R2 起 ops 写口按「运维审批 / 运维执行」判权（OpsPermissionChecker）；补齐这两枚，
+                // 否则本类与复用它的 OpsApprovalChainIT / OpsPrecheckActionGuardIT 全在 403 上红。
+                dto.setPermissionList(List.of("13:优惠券管理", "26:运维审批", "27:运维执行"));
                 StpUtil.getSessionByLoginId(IT_OPS_ADMIN_ID).set(AuthConstant.STP_ADMIN_INFO, dto);
                 builder.defaultRequest(
                         MockMvcRequestBuilders.get("/").header("Authorization", "Bearer " + token));

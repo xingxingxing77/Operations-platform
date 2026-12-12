@@ -78,8 +78,8 @@ class OpsSchemaGuardIT {
     void opsTablesExistWithCommonColumns() {
         String names = one("SELECT GROUP_CONCAT(table_name ORDER BY table_name) FROM information_schema.tables"
                 + " WHERE table_schema = DATABASE() AND table_name LIKE 'ops\\_%'");
-        assertThat(names).as("03 §3.1-3.21 的二十一表清单（含证据补偿队列 + P3-2 alert_outbox + P5-1 trace_span）").isEqualTo(String.join(",",
-                List.of("ops_alert_outbox", "ops_audit_event", "ops_detect_cursor", "ops_diagnosis_event", "ops_diagnosis_run",
+        assertThat(names).as("03 §3.1-3.22 的二十二表清单（含证据补偿队列 + P3-2 alert_outbox + P5-1 trace_span + §3.22 ops_ai_rate_bucket）").isEqualTo(String.join(",",
+                List.of("ops_ai_rate_bucket", "ops_alert_outbox", "ops_audit_event", "ops_detect_cursor", "ops_diagnosis_event", "ops_diagnosis_run",
                         "ops_evidence_backlog", "ops_fault_injection", "ops_incident", "ops_incident_evidence", "ops_job_heartbeat",
                         "ops_message_attempt", "ops_observation_snapshot", "ops_reconcile_receipt",
                         "ops_repair_execution", "ops_repair_plan", "ops_trace_link", "ops_trace_span",

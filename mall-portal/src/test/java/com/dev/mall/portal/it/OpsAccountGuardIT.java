@@ -357,7 +357,7 @@ class OpsAccountGuardIT {
     void objectsAndAccountsMatchTheLedgerAfterScript() {
         provision();
         assertThat(count("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='mall' AND TABLE_NAME LIKE 'ops\\_%'"))
-                .as("二十一表（原十九表 + P3-2 ops_alert_outbox + P5-1 ops_trace_span）").isEqualTo(21);
+                .as("二十二表（原十九表 + P3-2 ops_alert_outbox + P5-1 ops_trace_span + §3.22 ops_ai_rate_bucket）").isEqualTo(22);
         assertThat(one("SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME)"
                 + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME LIKE 'ops\\_%'"))
                 .as("10 过程 + 1 函数，全量集合不漏补证据、起草与检测归并过程")
