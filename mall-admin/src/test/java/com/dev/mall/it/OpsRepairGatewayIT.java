@@ -1574,6 +1574,7 @@ class OpsRepairGatewayIT {
     void closePaidOrderRunsTheWholeLoop() {
         portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
         long orderId = seedOrder();
+        seedVerifiedRefundExecution(orderId);
         // 已支付待发货（本动作可关闭的来源态之一；status=0 待付款不在此列）
         update("UPDATE oms_order SET status = 1, payment_time = NOW() WHERE id = " + orderId);
         long incidentId = seedIncident();
@@ -1583,7 +1584,8 @@ class OpsRepairGatewayIT {
         int stubBefore = portal.calls.get();
         OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
                 "actor-m12a", "idem-m12a-20", "req-m12a-20");
-        assertThat(out.code).as("已受理 = 202（≠ 修复成功）").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(out.code).as("已受理 = 202（≠ 修复成功）；实际 %s / %s", out.resultCode, out.message)
+                .isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
         assertThat(out.executionId).as("必须落一条执行记录").isNotNull();
         long execId = out.executionId;
         assertThat(out.executionStatus).as("C1 落地 ⇒ VERIFIED(4)；verify_result=%s", readExec(execId, "verify_result"))
@@ -2362,6 +2364,25 @@ class OpsRepairGatewayIT {
      * 已支付订单关闭动作的计划：`params` 只带 `order_id` + `expect_status`（注册表 `params_schema` 就这两枚）。
      * 目标态由计划给定 ⇒ CAS 用精确 `expect_status`（与 `OpsOrderCloseDao.xml` 同一条件）。
      */
+    /**
+     * 种一条「同订单已 VERIFIED 的退款执行」：R1 起 close_paid_order 的执行前置要求它在（
+     * OpsPreconditionEvaluator.countVerifiedRefundExecutions：退款动作的计划 + 执行 status=4 +
+     * 执行 order_id 挂在同订单的退货申请上）。没有它，关闭已支付订单会 409 OPS_PRECONDITION_STALE。
+     */
+    private static void seedVerifiedRefundExecution(long orderId) {
+        long applyId = insertReturningId("INSERT INTO oms_order_return_apply(order_id,status) VALUES("
+                + orderId + ",2)");
+        long refundIncidentId = seedIncident();
+        long refundPlanId = insertReturningId(
+                "INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,risk_level,reason,created_by)"
+                        + " VALUES(" + refundIncidentId + ",1,'execute_approved_refund','{}','{}',2,'IT-P2-refund','agent')");
+        update("INSERT INTO ops_repair_execution(plan_id,plan_version,order_id,action,params_digest,"
+                + "params_snapshot,idempotency_key,status,precheck_result,outcome_code,finished_at) VALUES("
+                + refundPlanId + ",1," + applyId
+                + ",'execute_approved_refund',REPEAT('a',64),'{}','IT-P2-refund:" + applyId
+                + "',4,'{}','RECONCILED',NOW())");
+    }
+
     private static long seedClosePlan(long incidentId, int riskLevel, long orderId, int expectStatus) {
         String params = "{\"order_id\":" + orderId + ",\"expect_status\":" + expectStatus + "}";
         return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
