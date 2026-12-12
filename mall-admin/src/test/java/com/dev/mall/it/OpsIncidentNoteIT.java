@@ -281,23 +281,11 @@ class OpsIncidentNoteIT {
     // ---------------- 测试工具方法 ----------------
 
     private static void update(String... sqls) {
-        try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
-            for (String sql : sqls) {
-                s.executeUpdate(sql);
-            }
-        } catch (Exception e) {
-            throw new IllegalStateException("夹具写失败: " + e.getMessage(), e);
-        }
+        ItSql.update(sqls);
     }
 
     private static long scalar(String sql) {
-        try (Connection c = AdminItMiddleware.connect();
-             Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery(sql)) {
-            return rs.next() ? rs.getLong(1) : -1L;
-        } catch (Exception e) {
-            throw new IllegalStateException("探针查询失败: " + sql, e);
-        }
+        return ItSql.scalarLongOrMinusOne(sql);
     }
 
     private static String text(String sql) {

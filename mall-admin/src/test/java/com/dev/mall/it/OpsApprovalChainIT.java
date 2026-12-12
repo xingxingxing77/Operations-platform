@@ -480,12 +480,7 @@ class OpsApprovalChainIT {
     }
 
     private static int countMatches(Pattern p, String text) {
-        int n = 0;
-        java.util.regex.Matcher m = p.matcher(text);
-        while (m.find()) {
-            n++;
-        }
-        return n;
+        return ItSql.countMatches(p, text);
     }
 
     private static String trim(String s, int max) {

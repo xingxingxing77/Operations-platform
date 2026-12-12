@@ -262,14 +262,7 @@ class SkuStockLockGuardIT {
     }
 
     private static long count(String sql) {
-        try (java.sql.Connection c = AdminItMiddleware.connect();
-             java.sql.Statement s = c.createStatement();
-             java.sql.ResultSet rs = s.executeQuery(sql)) {
-            rs.next();
-            return rs.getLong(1);
-        } catch (java.sql.SQLException e) {
-            throw new IllegalStateException("回读失败: " + e.getMessage(), e);
-        }
+        return ItSql.count(sql);
     }
 
     private static String one(String sql) {
