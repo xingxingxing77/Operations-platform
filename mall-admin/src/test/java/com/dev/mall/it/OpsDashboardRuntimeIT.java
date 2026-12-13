@@ -1,6 +1,7 @@
 package com.dev.mall.it;
 
-import com.dev.mall.controller.OpsDashboardController;
+import com.dev.mall.ops.OpsDashboardRepository;
+import com.dev.mall.ops.OpsDashboardService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.sql.Connection;
 import java.sql.Timestamp;
@@ -36,7 +36,7 @@ class OpsDashboardRuntimeIT {
 
     private static final String INCIDENT_PREFIX = "IT-L4B-";
     private static JdbcTemplate jdbc;
-    private static OpsDashboardController controller;
+    private static OpsDashboardService service;
 
     @BeforeAll
     static void setUpClass() {
@@ -44,8 +44,7 @@ class OpsDashboardRuntimeIT {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
                 AdminItMiddleware.jdbcUrl(), AdminItMiddleware.username(), AdminItMiddleware.password());
         jdbc = new JdbcTemplate(dataSource);
-        controller = new OpsDashboardController();
-        ReflectionTestUtils.setField(controller, "dataSource", dataSource);
+        service = new OpsDashboardService(new OpsDashboardRepository(dataSource), null, "");
     }
 
     @BeforeEach
@@ -123,21 +122,17 @@ class OpsDashboardRuntimeIT {
         jdbc.update("DELETE FROM ops_observation_snapshot WHERE observation_id LIKE 'it-l4b:%'");
     }
 
-    @SuppressWarnings("unchecked")
     private Map<String, Object> runtime() throws Exception {
         try (Connection conn = jdbc.getDataSource().getConnection()) {
             LocalDateTime now = jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class);
-            return (Map<String, Object>) ReflectionTestUtils.invokeMethod(
-                    controller, "diagnosisRuntime", conn, now.minusHours(1), now.plusMinutes(1));
+            return service.diagnosisRuntime(conn, now.minusHours(1), now.plusMinutes(1));
         }
     }
 
-    @SuppressWarnings("unchecked")
     private Map<String, Object> pipeline() throws Exception {
         try (Connection conn = jdbc.getDataSource().getConnection()) {
             LocalDateTime now = jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class);
-            return (Map<String, Object>) ReflectionTestUtils.invokeMethod(
-                    controller, "pipelineHealth", conn, now);
+            return service.pipelineHealth(conn, now);
         }
     }
 

@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟡 F-P3 运维接口类拆三层（进行中）：第 1 批可观测已完成（27 条全绿、两个变异命中）；下一批 F-P3-2 OpsDashboardController（825 行 / 2 端点 / 只读）
-last_run: 2026-12-13 F-P3-1 可观测接口类拆三层
-last_result: ✅ 拆成 Service(515) + Repository(194)，接口类 788→200（转交 138）；5 个测试 27 条全绿；门禁 849；8 条 SQL 逐字一致；两个删改验证命中；防泄漏扫描已扩。偏差：未做 JSON 逐字节快照
-next_run_hint: F-P3-2 OpsDashboardController（只读，825 行/2 端点，私有 SQL 183 行）：按本批同一套打法；后续 3~6 批按风险从低到高
-baseline_gate: 848  # 2026-12-10 C-P3 `mvn clean test` = common 54 + admin 384 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS / 106.7 s；报告 .qoder-tmp/cp3-independent-rerun-report-2026-12-10.md。⚠️ 之后的 93305eca 只跑过定向测试，完整门禁发布前要重跑一次
+cursor: 🟡 F-P3 运维接口类拆三层（进行中）：第 2 批总览已完成（14 条全绿、4 发变异命中）；下一批 F-P3-3 OpsDiagnosisController（733 行 / 7 端点 / 有写：插诊断记录），动手前先出方案送尖端模型审查
+last_run: 2026-12-13 F-P3-2 运维总览接口类拆三层
+last_result: ✅ 拆成 Service(266) + Repository(592)，接口类 824→48（唯一端点转交）；两个 IT 拆前拆后各 14 条全绿；门禁 849；SQL 52 种/54 处逐字一致；4 发变异命中。材料原写 2 端点实为 1；未做 JSON 逐字节快照
+next_run_hint: F-P3-3 OpsDiagnosisController（733 行/7 端点/有写）：按用户 2026-12-13 指示，动手前先出方案交尖端模型审查，过审再动刀
+baseline_gate: 849  # 2026-12-13 F-P3-2 现跑 849（common 54 + admin 385 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS / 50.388 s，日志 .qoder-tmp/f3-2/gate.log）；849 自 F-P1 守卫测试 +1 起，12-10 的 848 是旧值
 baseline_it_combined: 650  # 2026-12-13 实测三模块合跑 650/0/0/0（portal 384 / search 5 / admin 261），BUILD SUCCESS；admin 253→261 因 R2 后测试增补，且此前 12 个运维类因权限替身缺位一直红、本次修好才真正计入绿数。旧值 642 是 2026-12-01 的读数、之后从未重跑
 baseline_mallai_pytest: 1366  # 2026-12-11 模型通道切换后全量 1366 passed + 33 skipped / 79.26 s（+3 = tests/test_llm_opencode_session.py）；登记见 docs/decisions.md 的 D117；2026-12-12 文档批复跑 1366 passed + 33 skipped / 90.77 s，同值

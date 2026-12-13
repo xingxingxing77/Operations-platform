@@ -5,7 +5,7 @@
 >
 > **码在哪一层**（按接口而定，前端按此取，⛔ 猜）：
 > 1. **`CommonResult.message` 的前缀** = `CODE: 人读中文`（多数 ops 拒绝；HTTP 状态码 = body `code`，见 WO-4）；
->    🔴 **2026-10-19 对账补充（MO-F4bv）**：现值有**两种冒号** —— 半角 `": "`（`AiMarketingController:59`、`AiTicketController:54`、`OpsDashboardController:159`）与**全角 `"："`**（`OpsDiagnosisController:175/288/303/348/414/416/451`）⇒ **两种都算**，前端按 `[:：]` 切（⛔ 只按 `": "` 切，那 7 处会切不到）；
+>    🔴 **2026-10-19 对账补充（MO-F4bv）**：现值有**两种冒号** —— 半角 `": "`（`AiMarketingController:59`、`AiTicketController:54`、`OpsDashboardService:138`）与**全角 `"："`**（`OpsDiagnosisController:175/288/303/348/414/416/451`）⇒ **两种都算**，前端按 `[:：]` 切（⛔ 只按 `": "` 切，那 7 处会切不到）；
 >    ✅ **`WRITE_FAILED：` 族名顶在专名之前 —— 已修（2026-10-19 MO-M2c）**：原 `OpsDiagnosisController:414` = `"WRITE_FAILED：" + resultCode + " " + reason`（族名抢先、语义码要取第二个位置）⇒ 改为**专名子码顶头**（`resultCode + "：" + reason`；结果码缺失时回退族码 `WRITE_FAILED`，第一 token 规则仍成立）。修法 = 包内纯函数 `OpsDiagnosisController.cancelUnmappedResultMessage`（该支在真库几乎不可达 ⇒ IT 打不到，用无容器单测 `OpsDiagnosisCancelMessageTest` 5 格钉住 + 一刀变异 5 红）。🔴 **范围说明（对账用）**：本债的形状（族名 + 专名子码）在全仓只此一处；同文件其余 FAILED 族消息（`:175/:288/:303/:348/:416/:451` 及 `:384/:389`）是 §A 表已注册的通用族码（500 含异常摘要/过程散文），按 §D-1「码一旦下发不改字」**保持原样**，前端第一 token 规则对它们本就成立；
 >    🔴 **`OpsRepairPlanController` 那族 `message` = 纯机器码、没有中文**（`:634` = `new CodeResult<>(outcome.code, outcome.resultCode, data)`，`CodeResult` 定义于同文件 `:925`），同一枚码**又**在 `data.result_code`（`:626`）出现一次 ⇒ 前端按 §A 的建议措辞表念，⛔ 从 message 里找中文；
 > 2. **`data.result_code`** = 执行/预检的结果码（`OPS_EXECUTION_ACCEPTED` / `RECONCILED` / `ALREADY_PAID_OTHER` / `NOT_EFFECTIVE` / `INCONCLUSIVE` / `OPS_PRECONDITION_STALE`（执行期前置复验失败；P6-2））；
@@ -81,7 +81,7 @@
 
 | 形状 | 语义 | 前端处理 | 后端背书（本仓现读） |
 |---|---|---|---|
-| 取体失败 / `data` 为 `null` | **没读到**（不是"没有数据"） | 挂常驻横幅，⛔ 当空列表 | 聚合失败走 `CommonResult.failed("DASHBOARD_AGGREGATION_FAILED: …")`（`OpsDashboardController:158-160`）；服务健康拿不到读数走**单格 UNKNOWN** 而非空清单（同文件 `:292-294`、`:342-344`） |
+| 取体失败 / `data` 为 `null` | **没读到**（不是"没有数据"） | 挂常驻横幅，⛔ 当空列表 | 聚合失败走 `CommonResult.failed("DASHBOARD_AGGREGATION_FAILED: …")`（`OpsDashboardService:136-138`）；服务健康拿不到读数走**单格 UNKNOWN** 而非空清单（同文件 `:198-203`、`:217-219`） |
 | 列表 / 候选下拉 `[]` | 服务端答"**确实没有**" | ⛔ 挂横幅，走表格自身空态 | 全仓现读**未发现**「异常被咽成空数组」的口（`success(Collections.emptyList())` / catch 内返回空集合 两搜皆 0 命中） |
 
 > 🔴 若后续新增口出现「聚合失败被咽成 `[]`」⇒ 必须在此登记并翻转该口的判据（前端现在把 `[]` 当诚实读数）。
