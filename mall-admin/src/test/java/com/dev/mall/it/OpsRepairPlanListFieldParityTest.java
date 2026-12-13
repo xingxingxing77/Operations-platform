@@ -18,9 +18,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
 /**
- * 运营修复计划列表接口的"投影 ↔ 实现"字段对齐测试：校验 {@code OpsRepairPlanController} 列表查询
- * 取出的列与 API 投影（{@code docs/api/ops-api.yaml} 的 {@code PlanSummary}）声明的字段一一对应。
- * 不启动容器，直接扫描控制器源码与 YAML。
+ * 运营修复计划列表接口的"投影 ↔ 实现"字段对齐测试：校验数据库类
+ * {@code OpsRepairPlanRepository} 的列表查询取出的列与 API 投影
+ * （{@code docs/api/ops-api.yaml} 的 {@code PlanSummary}）声明的字段一一对应。
+ * 不启动容器，直接扫描数据库类源码与 YAML。
  *
  * <p>背景：数据库表 {@code ops_repair_plan} 有 {@code created_by} 列（见 {@code document/sql/upgrade-ops-tables.sql}），
  * 投影也声明了 {@code created_by} / {@code created_at}，但列表 SELECT 实际取的是
@@ -34,7 +35,7 @@ import static org.assertj.core.api.Assertions.fail;
  */
 class OpsRepairPlanListFieldParityTest {
 
-    /** 列表查询的定位锚点：控制器里有多条查询，只有列表这条带这个 FROM 子句，因此用它而不是整段 SELECT 定位。 */
+    /** 列表查询的定位锚点：数据库类里有多条查询，只有列表这条带这个 FROM 子句，因此用它而不是整段 SELECT 定位。 */
     private static final String LIST_FROM = "FROM ops_repair_plan p";
 
     /**
@@ -85,7 +86,7 @@ class OpsRepairPlanListFieldParityTest {
     void detailShipsApprovalRequired() throws Exception {
         Path root = OpsApiProjectionGenerator.findRoot();
         String src = Files.readString(root.resolve(
-                "mall-admin/src/main/java/com/dev/mall/controller/OpsRepairPlanController.java"),
+                "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairPlanService.java"),
                 StandardCharsets.UTF_8);
         int head = src.indexOf("public CommonResult<Map<String, Object>> repairPlanDetail(");
         assertThat(head).as("找不到详情口 repairPlanDetail（锚点过期，先量清楚新形状）").isGreaterThanOrEqualTo(0);
@@ -159,11 +160,11 @@ class OpsRepairPlanListFieldParityTest {
     // 取数
     // ------------------------------------------------------------------
 
-    /** 从控制器源码中提取列表 SELECT 的列清单：展开 Java 字符串拼接，去掉表别名前缀。 */
+    /** 从数据库类源码中提取列表 SELECT 的列清单：展开 Java 字符串拼接，去掉表别名前缀。 */
     private static List<String> listColumns() throws Exception {
         Path root = OpsApiProjectionGenerator.findRoot();
         String src = Files.readString(root.resolve(
-                "mall-admin/src/main/java/com/dev/mall/controller/OpsRepairPlanController.java"),
+                "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairPlanRepository.java"),
                 StandardCharsets.UTF_8);
 
         // 只靠 FROM 子句定位会先撞上同一接口里位置更靠前的分页 COUNT 查询；
@@ -185,7 +186,7 @@ class OpsRepairPlanListFieldParityTest {
             cursor = f + 1;
         }
         if (from < 0 || select < 0) {
-            fail("在 OpsRepairPlanController 里找不到**列表那条**查询（锚点 \"" + LIST_FROM
+            fail("在 OpsRepairPlanRepository 里找不到**列表那条**查询（锚点 \"" + LIST_FROM
                     + "\" + 调用者 jdbcQuery(）⇒ 要么列表改了表/别名/取数方式，要么本闸的锚点过期（⛔ 直接删闸，"
                     + "先量清楚新形状）");
         }

@@ -3,6 +3,7 @@ package com.dev.mall.controller;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.dto.UserDto;
 import com.dev.mall.component.OpsRepairGateway;
+import com.dev.mall.ops.OpsRepairPlanService;
 import com.dev.mall.service.UmsAdminService;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +40,7 @@ class OpsRepairPlanAuthStatusTest {
     private UmsAdminService umsAdminService;
     private OpsRepairGateway gateway;
     private DataSource dataSource;
+    private OpsRepairPlanService service;
     private OpsRepairPlanController controller;
 
     @BeforeEach
@@ -46,10 +48,8 @@ class OpsRepairPlanAuthStatusTest {
         umsAdminService = mock(UmsAdminService.class);
         gateway = mock(OpsRepairGateway.class);
         dataSource = mock(DataSource.class);
-        controller = new OpsRepairPlanController();
-        ReflectionTestUtils.setField(controller, "umsAdminService", umsAdminService);
-        ReflectionTestUtils.setField(controller, "gateway", gateway);
-        ReflectionTestUtils.setField(controller, "dataSource", dataSource);
+        service = OpsRepairPlanTestFixture.service(dataSource, gateway);
+        controller = OpsRepairPlanTestFixture.controller(umsAdminService, service);
     }
 
     private static UserDto user(String... permissions) {
@@ -98,7 +98,7 @@ class OpsRepairPlanAuthStatusTest {
         Map<String, Object> plan = new HashMap<>();
         plan.put("incident_id", 7);
 
-        ReflectionTestUtils.invokeMethod(controller, "persistApprovalComment", 11L, 3, plan, "op", "摘要与订单事实已核对一致");
+        ReflectionTestUtils.invokeMethod(service, "persistApprovalComment", 11L, 3, plan, "op", "摘要与订单事实已核对一致");
 
         verify(ps).setString(3, "NOTE");
         verify(ps).setString(7, "plan:11:APPROVE_COMMENT:op:v3");
@@ -110,7 +110,7 @@ class OpsRepairPlanAuthStatusTest {
         Map<String, Object> plan = new HashMap<>();
         plan.put("incident_id", 7);
 
-        ReflectionTestUtils.invokeMethod(controller, "persistApprovalComment", 11L, 3, plan, "op", "   ");
+        ReflectionTestUtils.invokeMethod(service, "persistApprovalComment", 11L, 3, plan, "op", "   ");
 
         verify(dataSource, never()).getConnection();
     }

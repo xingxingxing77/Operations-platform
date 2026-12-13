@@ -8,7 +8,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import javax.sql.DataSource;
 import java.sql.SQLException;
@@ -40,15 +39,13 @@ class OpsRepairPermissionGateTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        controller = new OpsRepairPlanController();
         umsAdminService = mock(UmsAdminService.class);
         gateway = mock(OpsRepairGateway.class);
         DataSource dataSource = mock(DataSource.class);
         // 正向格会进 readPlanRow：让连接失败即可，只为证明"没被权限拦"，不触达真实库
         when(dataSource.getConnection()).thenThrow(new SQLException("probe-no-db"));
-        ReflectionTestUtils.setField(controller, "umsAdminService", umsAdminService);
-        ReflectionTestUtils.setField(controller, "gateway", gateway);
-        ReflectionTestUtils.setField(controller, "dataSource", dataSource);
+        controller = OpsRepairPlanTestFixture.controller(umsAdminService,
+                OpsRepairPlanTestFixture.service(dataSource, gateway));
     }
 
     private void login(String... permissions) {

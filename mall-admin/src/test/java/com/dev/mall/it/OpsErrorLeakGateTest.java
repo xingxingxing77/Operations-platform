@@ -46,7 +46,9 @@ class OpsErrorLeakGateTest {
             "mall-admin/src/main/java/com/dev/mall/ops/OpsIncidentService.java",
             "mall-admin/src/main/java/com/dev/mall/ops/OpsIncidentRepository.java",
             "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairDryRunService.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairDryRunRepository.java");
+            "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairDryRunRepository.java",
+            "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairPlanService.java",
+            "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairPlanRepository.java");
 
     /** 正向对照：这段「坏写法」必须被同一个判定函数抓到，否则后面的零命中断言等于没测。 */
     private static final String BAD_SAMPLE =
