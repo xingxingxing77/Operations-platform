@@ -2,6 +2,8 @@ package com.dev.mall.it;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.controller.OpsObservabilityController;
+import com.dev.mall.ops.OpsObservabilityRepository;
+import com.dev.mall.ops.OpsObservabilityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -46,9 +48,8 @@ class OpsObservabilityRwIT {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
                 AdminItMiddleware.jdbcUrl(), AdminItMiddleware.username(), AdminItMiddleware.password());
         jdbc = new JdbcTemplate(dataSource);
-        controller = new OpsObservabilityController();
-        ReflectionTestUtils.setField(controller, "dataSource", dataSource);
-        ReflectionTestUtils.setField(controller, "objectMapper", new ObjectMapper());
+        controller = new OpsObservabilityController(new OpsObservabilityService(
+                new OpsObservabilityRepository(dataSource, new ObjectMapper()), null, null));
     }
 
     /** 每个用例一套干净夹具：@AfterEach 会清场，放在 @BeforeAll 里只有第一条用例能看到数据。 */
@@ -146,6 +147,34 @@ class OpsObservabilityRwIT {
                 .filter(row -> "coupon_hold".equals(row.get("stage_code"))).findFirst().orElseThrow();
         assertThat(coupon.get("state")).isEqualTo("not_applicable");
         assertThat(coupon.get("duration_seconds")).isNull();   // 最后一个阶段：缺端
+    }
+
+    @Test
+    void timelineFiltersByFlowKind() {
+        // 另种一条 flow_kind=aftersale 的事实：带筛选时只能看到对应流的行（拆库后这条用来咬 flow_kind 条件）
+        jdbc.update("INSERT INTO ops_trade_fact (fact_key, stage_code, flow_kind, object_type, object_id, order_id,"
+                + " order_sn, state, occurred_at, observed_at, source, source_event_id, payload_redacted)"
+                + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "it:refund:" + ORDER_UNIQUE, "refund_apply", "aftersale", "order", String.valueOf(ORDER_UNIQUE),
+                ORDER_UNIQUE, SN_UNIQUE, "succeeded", "2026-10-24 10:02:00.000", "2026-10-24 10:02:01.000",
+                "it", "order:" + ORDER_UNIQUE, "{}");
+
+        CommonResult<Map<String, Object>> normal = controller.timeline(ORDER_UNIQUE, "normal", 100);
+        assertThat(normal.getCode()).isEqualTo(200);
+        assertThat(normal.getData().get("flow_kind")).isEqualTo("normal");
+        assertThat(stagesOf(normal)).hasSize(3);
+        assertThat(stagesOf(normal)).extracting(row -> row.get("flow_kind")).containsOnly("normal");
+
+        CommonResult<Map<String, Object>> aftersale = controller.timeline(ORDER_UNIQUE, "aftersale", 100);
+        assertThat(aftersale.getCode()).isEqualTo(200);
+        assertThat(aftersale.getData().get("flow_kind")).isEqualTo("aftersale");
+        assertThat(stagesOf(aftersale)).hasSize(1);
+        assertThat(stagesOf(aftersale).get(0).get("stage_code")).isEqualTo("refund_apply");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> stagesOf(CommonResult<Map<String, Object>> result) {
+        return (List<Map<String, Object>>) result.getData().get("stages");
     }
 
     @Test

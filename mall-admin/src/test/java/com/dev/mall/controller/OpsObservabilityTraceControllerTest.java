@@ -2,6 +2,8 @@ package com.dev.mall.controller;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.component.TraceStore;
+import com.dev.mall.ops.OpsObservabilityRepository;
+import com.dev.mall.ops.OpsObservabilityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -51,10 +53,8 @@ class OpsObservabilityTraceControllerTest {
     void setUp() {
         dataSource = mock(DataSource.class);
         traceStore = mock(TraceStore.class);
-        controller = new OpsObservabilityController();
-        ReflectionTestUtils.setField(controller, "dataSource", dataSource);
-        ReflectionTestUtils.setField(controller, "objectMapper", new ObjectMapper());
-        ReflectionTestUtils.setField(controller, "traceStore", traceStore);
+        controller = new OpsObservabilityController(new OpsObservabilityService(
+                new OpsObservabilityRepository(dataSource, new ObjectMapper()), traceStore, null));
     }
 
     private void mockRows(String[] labels, Object[]... rows) throws SQLException {

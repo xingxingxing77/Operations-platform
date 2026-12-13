@@ -34,7 +34,10 @@ class OpsErrorLeakGateTest {
             "mall-admin/src/main/java/com/dev/mall/controller/OpsRepairPlanController.java",
             "mall-admin/src/main/java/com/dev/mall/controller/OpsIncidentController.java",
             "mall-admin/src/main/java/com/dev/mall/controller/OpsDiagnosisController.java",
-            "mall-admin/src/main/java/com/dev/mall/controller/OpsDashboardController.java");
+            "mall-admin/src/main/java/com/dev/mall/controller/OpsDashboardController.java",
+            // F-P3-1 起：方法体搬进业务层，异常原文最可能出现在这里
+            "mall-admin/src/main/java/com/dev/mall/ops/OpsObservabilityService.java",
+            "mall-admin/src/main/java/com/dev/mall/ops/OpsObservabilityRepository.java");
 
     /** 正向对照：这段「坏写法」必须被同一个判定函数抓到，否则后面的零命中断言等于没测。 */
     private static final String BAD_SAMPLE =

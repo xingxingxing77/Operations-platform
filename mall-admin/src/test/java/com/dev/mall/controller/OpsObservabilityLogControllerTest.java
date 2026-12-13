@@ -2,6 +2,8 @@ package com.dev.mall.controller;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.component.LogStore;
+import com.dev.mall.ops.OpsObservabilityRepository;
+import com.dev.mall.ops.OpsObservabilityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -21,19 +23,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OpsObservabilityLogControllerTest {
 
     private OpsObservabilityController controller;
+    private OpsObservabilityService service;
     private final AtomicReference<LogStore.LogQuery> seen = new AtomicReference<>();
     private LogStore store;
 
     @BeforeEach
     void setUp() {
-        controller = new OpsObservabilityController();
-        ReflectionTestUtils.setField(controller, "objectMapper", new ObjectMapper());
         store = query -> {
             seen.set(query);
             return LogStore.LogFetch.ok(List.of(Map.of("timestamp", "2026-10-25T10:00:00Z",
                     "level", "ERROR", "body_redacted", "token=***")), 1);
         };
-        ReflectionTestUtils.setField(controller, "logStore", store);
+        service = new OpsObservabilityService(
+                new OpsObservabilityRepository(null, new ObjectMapper()), null, store);
+        controller = new OpsObservabilityController(service);
     }
 
     @Test
@@ -95,7 +98,7 @@ class OpsObservabilityLogControllerTest {
 
     @Test
     void storeNotConfiguredIsPartialNotAnEmptySuccess() {
-        ReflectionTestUtils.setField(controller, "logStore",
+        ReflectionTestUtils.setField(service, "logStore",
                 (LogStore) query -> LogStore.LogFetch.failure(
                         LogStore.Status.NOT_CONFIGURED, "LOG_STORE_NOT_CONFIGURED"));
 
@@ -114,7 +117,7 @@ class OpsObservabilityLogControllerTest {
 
     @Test
     void nullStoreIsNotConfigured() {
-        ReflectionTestUtils.setField(controller, "logStore", null);
+        ReflectionTestUtils.setField(service, "logStore", null);
         CommonResult<Map<String, Object>> result = controller.logs(
                 "42", null, null, null, null, null, null, null, null, null, 50);
         assertThat(result.getData().get("availability")).isEqualTo("not_configured");
