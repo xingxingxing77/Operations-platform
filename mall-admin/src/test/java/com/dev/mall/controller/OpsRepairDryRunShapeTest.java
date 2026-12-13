@@ -1,5 +1,6 @@
 package com.dev.mall.controller;
 
+import com.dev.mall.ops.OpsRepairDryRunService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -16,7 +17,7 @@ class OpsRepairDryRunShapeTest {
     @Test
     @DisplayName("支持集双向钉死：恰为 R1 登记的 7 个动作")
     void supportedSetIsExactlyTheSevenRegisteredActions() {
-        assertThat(OpsRepairDryRunController.SUPPORTED)
+        assertThat(OpsRepairDryRunService.SUPPORTED)
                 .containsExactlyInAnyOrder(
                         "close_paid_order",
                         "reconcile_receive_status",
