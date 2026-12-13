@@ -7,6 +7,8 @@ import com.dev.mall.component.AiOperationsPermission;
 import com.dev.mall.feign.PortalAiTicketClient;
 import com.dev.mall.ops.OpsDiagnosisRepository;
 import com.dev.mall.ops.OpsDiagnosisService;
+import com.dev.mall.ops.OpsIncidentRepository;
+import com.dev.mall.ops.OpsIncidentService;
 import com.dev.mall.service.UmsAdminService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -81,10 +83,8 @@ class OpsWriteEndpointGuardTest {
     }
 
     private OpsIncidentController incidentController() {
-        OpsIncidentController c = new OpsIncidentController();
-        ReflectionTestUtils.setField(c, "dataSource", dataSource);
-        ReflectionTestUtils.setField(c, "umsAdminService", umsAdminService);
-        return c;
+        OpsIncidentService service = new OpsIncidentService(dataSource, new OpsIncidentRepository());
+        return new OpsIncidentController(umsAdminService, service);
     }
 
     private OpsWorkflowController workflowController() {
@@ -203,6 +203,10 @@ class OpsWriteEndpointGuardTest {
         assertEquals(UNAUTHORIZED, diagnosisController().diagnosisTicket("7").getCode());
         assertEquals(HttpStatus.UNAUTHORIZED, diagnosisController().diagnose("INC-NO-ID").getStatusCode());
         assertEquals(HttpStatus.UNAUTHORIZED, diagnosisController().cancel(1L).getStatusCode());
+        OpsIncidentController incident = incidentController();
+        assertEquals(UNAUTHORIZED, incident.report(new LinkedHashMap<>()).getCode());
+        assertEquals(UNAUTHORIZED, incident.note("INC-NO-ID", body("note", "x")).getCode());
+        assertEquals(UNAUTHORIZED, incident.close("INC-NO-ID", body("reason", "x")).getCode());
         assertNeverConnected();
     }
 

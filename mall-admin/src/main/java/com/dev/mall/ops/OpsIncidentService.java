@@ -1,0 +1,564 @@
+package com.dev.mall.ops;
+
+import com.dev.mall.common.api.CommonPage;
+import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.common.api.IErrorCode;
+import com.dev.mall.controller.OpsIncidentController;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 异常事件接口的业务层（F-P3-4 从 {@code OpsIncidentController} 原样搬出）。
+ *
+ * <p>负责参数校验、报障归并/重试、备注与关单的幂等和并发判断、三个写口的事务编排、
+ * 五个读口的查询编排与结果整形。SQL 在 {@link OpsIncidentRepository}；接口类只留取登录人、
+ * 查权限与转交。操作人由接口类拼好传入，本类不调用 {@code StpUtil}/{@code getCurrentUserDto()}。
+ *
+ * <p>⚠️ 本类不做权限检查，也**只允许 {@code OpsIncidentController} 调用**：它含三个写方法，
+ * 调用方必须先过 {@code OpsPermissionChecker.Kind.EXECUTE} 资源位。
+ *
+ * <p>事务边界与拆分前一致：报障的「事件 + 证据 + 审计」、关单的「条件更新 + 审计」落在同一个
+ * 连接、同一个提交点；提交/回滚的既有写法原样保留（包括 {@code finally} 恢复 autoCommit），
+ * 不在此批顺手改。读口按原来的粒度逐查询各开一条连接。
+ */
+@Service
+public class OpsIncidentService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(OpsIncidentService.class);
+
+    /** 事件不存在时返回的错误码；下面几个 400 错误码同形，用于把入参校验失败与其它异常区分开。 */
+    private static final IErrorCode INCIDENT_NOT_FOUND = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 404;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_NOT_FOUND";
+        }
+    };
+
+    private static final IErrorCode TITLE_REQUIRED = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_TITLE_REQUIRED: title 不能为空";
+        }
+    };
+
+    private static final IErrorCode NOTE_REQUIRED = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_NOTE_REQUIRED: note 不能为空";
+        }
+    };
+
+    private static final IErrorCode REASON_REQUIRED = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_REASON_REQUIRED: reason 不能为空";
+        }
+    };
+
+    /** 关单的不可关状态拒绝码：409；不要复用已经表示其他含义的错误码。 */
+    private static final IErrorCode NOT_CLOSABLE = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 409;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_NOT_CLOSABLE: 仅 RESOLVED/FALSE_POSITIVE 可关";
+        }
+    };
+
+    private static final IErrorCode ORDER_SN_UNRESOLVED = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_ORDER_SN_UNRESOLVED: order_sn 解析不到订单（归并指纹第二段要的是主键）";
+        }
+    };
+
+    /**
+     * 人工报障的归并指纹占位：文法沿用检测器 {@code mall-ai/app/ops_rules.py#fingerprint}
+     * 的 {@code {规则}:{对象主键}:{对象表名}}，只是规则位取固定串 {@code MANUAL}。
+     * 这里不自造算法：检测器那套是唯一的指纹来源，人工报障只是把事件放进同一个归并位置。
+     */
+    private static final String MANUAL_RULE_SLOT = "MANUAL";
+    private static final String MANUAL_OBJECT_TABLE = "oms_order";
+    /** 人工报障的事件类型：type 列非空，检测器那一侧的类型来自规则表，人工报障没有规则，因此固定为这一档。 */
+    private static final String MANUAL_REPORT_TYPE = "MANUAL_REPORT";
+    /** event_key 中文本摘要取多少位十六进制字符：event_key 列上限 128，需给前缀留出余量。 */
+    private static final int AUDIT_DIGEST_CHARS = 16;
+
+    /** 事件号文法 {@code INC-{yyyyMMdd}-{8 位 Crockford Base32}}，与检测器生成事件号的形式一致。 */
+    private static final String CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final DataSource dataSource;
+    private final OpsIncidentRepository repository;
+
+    public OpsIncidentService(DataSource dataSource, OpsIncidentRepository repository) {
+        this.dataSource = dataSource;
+        this.repository = repository;
+    }
+
+    /** 事件列表：按状态、严重度、类型、业务域、关键字筛选并分页；pageSize 上限 100 由全局参数校验统一拦截。 */
+    public CommonResult<CommonPage<Map<String, Object>>> list(
+            Integer status, Integer severity, String type, String domain, String keyword,
+            Integer pageNum, Integer pageSize) {
+        StringBuilder where = new StringBuilder(" WHERE 1 = 1");
+        List<Object> args = new ArrayList<>();
+        if (status != null) {
+            where.append(" AND i.status = ?");
+            args.add(status);
+        }
+        if (severity != null) {
+            where.append(" AND i.severity = ?");
+            args.add(severity);
+        }
+        if (type != null && !type.isEmpty()) {
+            where.append(" AND i.type = ?");
+            args.add(type);
+        }
+        if (domain != null && !domain.isEmpty()) {
+            // 域筛选复用字段的同一条派生表达式；domain 参数区分大小写，调用方需传大写
+            where.append(" AND ").append(repository.domainExpressionForAlias()).append(" = ?");
+            args.add(domain);
+        }
+        if (keyword != null && !keyword.isEmpty()) {
+            where.append(" AND (i.incident_no LIKE ? OR i.order_sn LIKE ? OR i.title LIKE ?)");
+            String like = "%" + keyword + "%";
+            args.add(like);
+            args.add(like);
+            args.add(like);
+        }
+        try {
+            Long total;
+            try (Connection c = dataSource.getConnection()) {
+                total = repository.countIncidents(c, where.toString(), args);
+            }
+            List<Map<String, Object>> rows;
+            try (Connection c = dataSource.getConnection()) {
+                rows = repository.listIncidents(c, where.toString(), args, pageSize, (pageNum - 1) * pageSize);
+            }
+            CommonPage<Map<String, Object>> page = new CommonPage<>();
+            page.setPageNum(pageNum);
+            page.setPageSize(pageSize);
+            page.setTotal(total == null ? 0L : total);
+            page.setTotalPage((int) Math.ceil((total == null ? 0L : total) / (double) pageSize));
+            page.setList(rows);
+            return CommonResult.success(page);
+        } catch (SQLException e) {
+            LOGGER.error("READ_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
+        }
+    }
+
+    /**
+     * 人工报障：请求体三键 {@code {order_sn, title, description}}，写入一条 source=2 的事件。
+     *
+     * <p>是否归并到既有事件由数据库判断：按检测器文法填一枚 {@code MANUAL:{订单主键}:oms_order} 指纹，
+     * 同一指纹仍在活动状态集合里时，插入会撞唯一键 {@code uk_ops_incident_fp_active}（错误码 1062），
+     * 于是回读既有事件并返回 created=false；若回读不到活动事件（事件刚转终态），重新插入。
+     * 事件行、一条证据（collected_by=human，承载 description）和一条 CREATE 审计在同一事务内写入。
+     */
+    public CommonResult<Map<String, Object>> report(Map<String, Object> body, String actor) {
+        String orderSn = trimToNull(body == null ? null : body.get("order_sn"));
+        String title = trimToNull(body == null ? null : body.get("title"));
+        String description = trimToNull(body == null ? null : body.get("description"));
+        // 标题校验必须排在打开连接之前：无权限/空标题的拒绝路径不碰数据库
+        if (title == null) {
+            return CommonResult.failed(TITLE_REQUIRED);
+        }
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> order = repository.orderIdBySn(c, orderSn);
+            if (order == null) {
+                return CommonResult.failed(ORDER_SN_UNRESOLVED);
+            }
+            long orderId = ((Number) order.get("id")).longValue();
+            String fingerprint = MANUAL_RULE_SLOT + ":" + orderId + ":" + MANUAL_OBJECT_TABLE;
+
+            c.setAutoCommit(false);
+            try {
+                SQLIntegrityConstraintViolationException last = null;
+                for (int attempt = 0; attempt < 6; attempt++) {
+                    String incidentNo = newIncidentNo();
+                    try {
+                        long incidentId = repository.insertIncident(c, incidentNo, fingerprint,
+                                MANUAL_REPORT_TYPE, orderId, orderSn, title);
+                        repository.insertEvidence(c, incidentId, MANUAL_OBJECT_TABLE + ":" + orderId,
+                                json(evidencePayload(orderSn, title, description)));
+                        repository.insertCreateAudit(c, incidentId, actor,
+                                json(reportDetail(incidentNo, orderSn)),
+                                "incident:" + incidentId + ":CREATE:" + actor + ":manual-report");
+                        c.commit();
+                        Map<String, Object> data = repository.incidentRow(c, incidentNo);
+                        if (data == null) {
+                            throw new SQLException("报障回读失败：" + incidentNo);
+                        }
+                        data.put("created", true);
+                        return CommonResult.success(data);
+                    } catch (SQLIntegrityConstraintViolationException dup) {
+                        c.rollback();
+                        last = dup;
+                        String message = dup.getMessage() == null ? "" : dup.getMessage();
+                        if (message.contains("uk_ops_incident_fp_active")) {
+                            Map<String, Object> winner = repository.activeIncidentByFingerprint(c, fingerprint);
+                            if (winner != null) {
+                                winner.put("created", false);
+                                return CommonResult.success(winner);
+                            }
+                            continue; // 该指纹此刻已不在活动状态集合里（事件刚转终态），重试插入
+                        }
+                        if (!message.contains("uk_ops_incident_no")) {
+                            throw dup;
+                        }
+                    } // 事件号撞唯一键 uk_ops_incident_no 时重新生成；重试次数用尽后如实报错
+                }
+                LOGGER.error("WRITE_FAILED：事件号重生成超限/归并互斥未收敛", last);
+                return CommonResult.failed("WRITE_FAILED：事件号重生成超限/归并互斥未收敛");
+            } finally {
+                c.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            LOGGER.error("WRITE_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("WRITE_FAILED");
+        }
+    }
+
+    private static Map<String, Object> evidencePayload(String orderSn, String title, String description) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("order_sn", orderSn);
+        payload.put("title", title);
+        payload.put("description", description);
+        return payload;
+    }
+
+    private static Map<String, Object> reportDetail(String incidentNo, String orderSn) {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("incident_no", incidentNo);
+        detail.put("order_sn", orderSn);
+        detail.put("trigger", "POST /ops/incidents");
+        return detail;
+    }
+
+    /**
+     * 处理备注：请求体只有 {@code {note}}，写入一条 action=NOTE 的审计记录，不改动业务表。
+     *
+     * <p>event_key 文法为 {@code {对象}:{id}:{动作}:{操作人}:{判别项}}，判别项是备注文本的摘要；
+     * 同一条备注重放会撞唯一键 uk_ops_audit_event_key，此时回读既有行并返回 duplicate=true。
+     */
+    public CommonResult<Map<String, Object>> note(String incidentNo, Map<String, Object> body, String actor) {
+        String note = trimToNull(body == null ? null : body.get("note"));
+        if (note == null) {
+            return CommonResult.failed(NOTE_REQUIRED);
+        }
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> incident = repository.incidentIdByNo(c, incidentNo);
+            if (incident == null) {
+                return CommonResult.failed(INCIDENT_NOT_FOUND);
+            }
+            long incidentId = ((Number) incident.get("id")).longValue();
+            String eventKey = "incident:" + incidentId + ":NOTE:" + actor + ":" + textDigest(note);
+            boolean duplicate;
+            try {
+                repository.insertNoteAudit(c, incidentId, actor,
+                        json(noteDetail(incidentNo, note)), eventKey);
+                duplicate = false;
+            } catch (SQLIntegrityConstraintViolationException dup) {
+                String message = dup.getMessage() == null ? "" : dup.getMessage();
+                if (!message.contains("uk_ops_audit_event_key")) {
+                    throw dup;
+                }
+                duplicate = true; // 同一条备注重放，审计只保留一行，回读既有那条
+            }
+            Map<String, Object> row = repository.auditByEventKey(c, eventKey);
+            if (row == null) {
+                throw new SQLException("备注回读失败：" + eventKey);
+            }
+            row.put("incident_no", incidentNo);
+            row.put("duplicate", duplicate);
+            return CommonResult.success(row);
+        } catch (SQLException e) {
+            LOGGER.error("WRITE_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("WRITE_FAILED");
+        }
+    }
+
+    private static Map<String, Object> noteDetail(String incidentNo, String note) {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("incident_no", incidentNo);
+        detail.put("note", note);
+        detail.put("trigger", "POST /ops/incidents/" + incidentNo + "/notes");
+        return detail;
+    }
+
+    /**
+     * 关单：请求体只有 {@code {reason}}，目标状态固定为 6 CLOSED，合法来源只有 4 RESOLVED 与 7 FALSE_POSITIVE。
+     *
+     * <p>并发判定依赖一条原子的条件更新：影响行数为 0 就返回 409。之前的查询只用来区分 404、
+     * 给出当前状态、记录审计的 before_state，不用它当写入前的判断。只更新 status 与 resolved_at 两列；
+     * resolved_at 用 {@code COALESCE(resolved_at, NOW())}，已有值保留。
+     */
+    public CommonResult<Map<String, Object>> close(String incidentNo, Map<String, Object> body, String actor) {
+        String reason = trimToNull(body == null ? null : body.get("reason"));
+        if (reason == null) {
+            return CommonResult.failed(REASON_REQUIRED);
+        }
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                Map<String, Object> incident = repository.incidentIdAndStatus(c, incidentNo);
+                if (incident == null) {
+                    c.rollback();
+                    return CommonResult.failed(INCIDENT_NOT_FOUND);
+                }
+                long incidentId = ((Number) incident.get("id")).longValue();
+                int current = ((Number) incident.get("status")).intValue();
+                if (!closableFrom(current)) {
+                    c.rollback();
+                    return CommonResult.failed(NOT_CLOSABLE,
+                            NOT_CLOSABLE.getMessage() + "（当前状态 " + stateName(current) + "）");
+                }
+                int updated = repository.closeIncident(c, incidentNo);
+                if (updated == 0) {
+                    c.rollback();
+                    return CommonResult.failed(NOT_CLOSABLE,
+                            NOT_CLOSABLE.getMessage() + "（并发：读取后事件状态已改变）");
+                }
+                String eventKey = "incident:" + incidentId + ":CLOSE:" + actor + ":" + textDigest(reason);
+                try {
+                    repository.insertCloseAudit(c, incidentId, actor, stateName(current),
+                            json(closeDetail(incidentNo, reason)), eventKey);
+                } catch (SQLIntegrityConstraintViolationException dup) {
+                    String message = dup.getMessage() == null ? "" : dup.getMessage();
+                    if (!message.contains("uk_ops_audit_event_key")) {
+                        throw dup;
+                    }
+                    // 同一操作人、同一理由的关单重放，审计只保留一行（事件已在本事务内收敛到 CLOSED）
+                }
+                c.commit();
+                Map<String, Object> row = repository.incidentRow(c, incidentNo);
+                if (row == null) {
+                    throw new SQLException("报障回读失败：" + incidentNo);
+                }
+                return CommonResult.success(row);
+            } finally {
+                c.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            LOGGER.error("WRITE_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("WRITE_FAILED");
+        }
+    }
+
+    private static Map<String, Object> closeDetail(String incidentNo, String reason) {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("incident_no", incidentNo);
+        detail.put("reason", reason);
+        detail.put("trigger", "POST /ops/incidents/" + incidentNo + "/close");
+        return detail;
+    }
+
+    /** 事件详情：事件本身，加上最新一版修复计划和最新一次诊断的摘要。三段各自开连接，照拆分前的粒度。 */
+    public CommonResult<Map<String, Object>> detail(String incidentNo) {
+        try {
+            Map<String, Object> incident;
+            try (Connection c = dataSource.getConnection()) {
+                incident = repository.incidentWithDomain(c, incidentNo);
+            }
+            if (incident == null) {
+                return CommonResult.failed(INCIDENT_NOT_FOUND);
+            }
+            long incidentId = ((Number) incident.get("id")).longValue();
+            Map<String, Object> latestPlan;
+            try (Connection c = dataSource.getConnection()) {
+                latestPlan = repository.latestPlan(c, incidentId);
+            }
+            Map<String, Object> latestDiagnosis;
+            try (Connection c = dataSource.getConnection()) {
+                latestDiagnosis = repository.latestDiagnosis(c, incidentId);
+            }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("incident", incident);
+            data.put("latest_plan", latestPlan);
+            data.put("latest_diagnosis", latestDiagnosis);
+            return CommonResult.success(data);
+        } catch (SQLException e) {
+            LOGGER.error("READ_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
+        }
+    }
+
+    /** 证据列表，payload 全量返回；kind 由 source_type 派生。 */
+    public CommonResult<List<Map<String, Object>>> evidence(String incidentNo) {
+        try {
+            Long incidentId = incidentId(incidentNo);
+            if (incidentId == null) {
+                return CommonResult.failed(INCIDENT_NOT_FOUND);
+            }
+            List<Map<String, Object>> rows;
+            try (Connection c = dataSource.getConnection()) {
+                rows = repository.evidence(c, incidentId);
+            }
+            for (Map<String, Object> row : rows) {
+                row.put("kind", OpsIncidentController.kindOf(row.get("source_type")));
+            }
+            return CommonResult.success(rows);
+        } catch (SQLException e) {
+            LOGGER.error("READ_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
+        }
+    }
+
+    /** 诊断运行列表。 */
+    public CommonResult<List<Map<String, Object>>> diagnoses(String incidentNo) {
+        try {
+            Long incidentId = incidentId(incidentNo);
+            if (incidentId == null) {
+                return CommonResult.failed(INCIDENT_NOT_FOUND);
+            }
+            try (Connection c = dataSource.getConnection()) {
+                return CommonResult.success(repository.diagnoses(c, incidentId));
+            }
+        } catch (SQLException e) {
+            LOGGER.error("READ_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
+        }
+    }
+
+    /** 审计轨迹（只增不改的 ops_audit_event 记录流）。 */
+    public CommonResult<List<Map<String, Object>>> audit(String incidentNo) {
+        try {
+            Long incidentId = incidentId(incidentNo);
+            if (incidentId == null) {
+                return CommonResult.failed(INCIDENT_NOT_FOUND);
+            }
+            try (Connection c = dataSource.getConnection()) {
+                return CommonResult.success(repository.audit(c, incidentId));
+            }
+        } catch (SQLException e) {
+            LOGGER.error("READ_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
+        }
+    }
+
+    /** 公共的按事件读取的第一步：按事件号解析事件 id；不存在返回 null。 */
+    private Long incidentId(String incidentNo) throws SQLException {
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> incident = repository.incidentIdByNo(c, incidentNo);
+            return incident == null ? null : ((Number) incident.get("id")).longValue();
+        }
+    }
+
+    /** 目标状态 6 CLOSED 的合法来源；将来新增目标状态时按各自的来源单独判断。 */
+    private static boolean closableFrom(int status) {
+        return status == 4 || status == 7;
+    }
+
+    /** 事件状态码转状态名（⛔ 与诊断运行状态名合并：6 在这里是 CLOSED，在诊断里是 CANCELLING）。 */
+    private static String stateName(int status) {
+        switch (status) {
+            case 1:
+                return "OPEN";
+            case 2:
+                return "IN_PROGRESS";
+            case 3:
+                return "WAITING_REPAIR";
+            case 4:
+                return "RESOLVED";
+            case 5:
+                return "ESCALATED";
+            case 6:
+                return "CLOSED";
+            case 7:
+                return "FALSE_POSITIVE";
+            default:
+                return "UNKNOWN(" + status + ")";
+        }
+    }
+
+    /** 判别项取文本 SHA-256 的前 16 位十六进制字符；确定性保证重放得到同一个 event_key。 */
+    private static String textDigest(String text) throws SQLException {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(AUDIT_DIGEST_CHARS);
+            for (byte b : hash) {
+                if (hex.length() == AUDIT_DIGEST_CHARS) {
+                    break;
+                }
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new SQLException("SHA-256 不可用：" + e.getMessage(), e);
+        }
+    }
+
+    /** 生成事件号；唯一性由唯一键 uk_ops_incident_no 兜底，撞号由调用方重试。 */
+    private static String newIncidentNo() {
+        StringBuilder code = new StringBuilder(8);
+        for (int i = 0; i < 8; i++) {
+            code.append(CROCKFORD.charAt(RANDOM.nextInt(CROCKFORD.length())));
+        }
+        return "INC-" + LocalDate.now().format(DAY) + "-" + code;
+    }
+
+    private static String trimToNull(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String s = String.valueOf(value).trim();
+        return s.isEmpty() ? null : s;
+    }
+
+    /** 把 Map 序列化成 JSON 文本；序列化失败转成 SQLException，由外层统一按写入失败处理。 */
+    private static String json(Map<String, Object> value) throws SQLException {
+        try {
+            return MAPPER.writeValueAsString(value);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new SQLException("JSON 序列化失败：" + e.getMessage(), e);
+        }
+    }
+}

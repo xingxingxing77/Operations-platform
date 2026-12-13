@@ -1,0 +1,268 @@
+package com.dev.mall.ops;
+
+import org.springframework.stereotype.Repository;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 异常事件接口的数据库访问层（F-P3-4 从 {@code OpsIncidentController} 原样搬出）。
+ *
+ * <p>本类刻意**不持有 DataSource**：所有方法都接收外部 {@code Connection}。报障与关单的
+ * 「多条写入同一提交点」由 {@link OpsIncidentService} 管；本类只执行 SQL，不记日志、不吞异常，
+ * 唯一键冲突原样抛出（业务层要靠异常消息里的键名判断归并/重试）。
+ *
+ * <p>活动状态集合 {@link #ACTIVE_SET} = (1, 2, 3, 5) 是**事件**的状态集，与诊断运行状态集合
+ * (1, 2, 6) 含义不同，⛔ 不合并；状态名同理（6 在这里是 CLOSED，在诊断里是 CANCELLING）。
+ */
+@Repository
+public class OpsIncidentRepository {
+
+    /** 活动状态集合：1 OPEN、2 IN_PROGRESS、3 WAITING_REPAIR、5 ESCALATED，与表上生成列 fingerprint_active 一致。 */
+    private static final String ACTIVE_SET = "(1, 2, 3, 5)";
+    /**
+     * 业务域（A~E）在读取时从指纹派生，不新增列，也不维护第二份 type→domain 映射：
+     * 指纹文法为 {@code {规则id}:{对象主键}:{对象表名}}，规则 id 的首字母（A1、B3 等）就是业务域；
+     * 人工报障的规则位固定为 MANUAL，归入订单域 A。不要在库里新增 domain 列，否则会出现两份事实来源。
+     */
+    private static final String DOMAIN_EXPR = "CASE WHEN fingerprint LIKE 'MANUAL:%' THEN 'A'"
+            + " WHEN LEFT(fingerprint, 1) IN ('A', 'B', 'C', 'D', 'E') THEN LEFT(fingerprint, 1)"
+            + " ELSE 'UNKNOWN' END";
+
+    /** 写入接口回读用的列，与列表接口返回的九个字段一致；不把表的全部列直接返回给前端。 */
+    private static final String INCIDENT_SELECT = "SELECT incident_no, type, severity, status, title, order_sn,"
+            + " detected_at, last_seen_at, detect_count, " + DOMAIN_EXPR + " AS domain";
+
+    /** 备注接口回读用的列，与审计接口返回的七个字段一致。 */
+    private static final String NOTE_SELECT = "SELECT id, actor, action, before_state, after_state, detail,"
+            + " create_time";
+
+    /** 关单的合法来源状态：4 RESOLVED、7 FALSE_POSITIVE，目标状态固定为 6 CLOSED。 */
+    private static final String CLOSE_SOURCE_STATUSES = "4, 7";
+    private static final int CLOSED_STATUS = 6;
+
+    Long countIncidents(Connection c, String where, List<Object> args) throws SQLException {
+        List<Map<String, Object>> rows = query(c, "SELECT COUNT(*) FROM ops_incident i" + where, args);
+        if (rows.isEmpty()) {
+            return 0L;
+        }
+        Object value = rows.get(0).values().iterator().next();
+        return value == null ? 0L : ((Number) value).longValue();
+    }
+
+    List<Map<String, Object>> listIncidents(Connection c, String where, List<Object> args,
+                                            int pageSize, int offset) throws SQLException {
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(pageSize);
+        pageArgs.add(offset);
+        return query(c, "SELECT i.incident_no, i.type, i.severity, i.status, i.title, i.order_sn,"
+                + " i.detected_at, i.last_seen_at, i.detect_count, "
+                + DOMAIN_EXPR.replace("fingerprint", "i.fingerprint") + " AS domain,"
+                + " (SELECT p.status FROM ops_repair_plan p WHERE p.incident_id = i.id"
+                + "  AND p.plan_active IS NOT NULL ORDER BY p.id DESC LIMIT 1) AS plan_status"
+                + " FROM ops_incident i" + where + " ORDER BY i.id DESC LIMIT ? OFFSET ?", pageArgs);
+    }
+
+    /** 列表/筛选用的派生域表达式（表别名 i）；表达式只在本类维护一份。 */
+    String domainExpressionForAlias() {
+        return DOMAIN_EXPR.replace("fingerprint", "i.fingerprint");
+    }
+
+    Map<String, Object> incidentIdByNo(Connection c, String incidentNo) throws SQLException {
+        return queryOne(c, "SELECT id FROM ops_incident WHERE incident_no = ?", incidentNo);
+    }
+
+    /** 关单前读取事件 id 与当前状态（只用于 404/409 分流和审计 before_state）。 */
+    Map<String, Object> incidentIdAndStatus(Connection c, String incidentNo) throws SQLException {
+        return queryOne(c, "SELECT id, status FROM ops_incident WHERE incident_no = ?", incidentNo);
+    }
+
+    /** 回读刚写入的那条事件，字段与列表接口返回的结构一致；行内不含 id。 */
+    Map<String, Object> incidentRow(Connection c, String incidentNo) throws SQLException {
+        return queryOne(c, INCIDENT_SELECT + " FROM ops_incident WHERE incident_no = ?", incidentNo);
+    }
+
+    /** 事件详情的主卡：全列 + 派生域。 */
+    Map<String, Object> incidentWithDomain(Connection c, String incidentNo) throws SQLException {
+        return queryOne(c, "SELECT *, " + DOMAIN_EXPR + " AS domain"
+                + " FROM ops_incident WHERE incident_no = ?", incidentNo);
+    }
+
+    Map<String, Object> orderIdBySn(Connection c, String orderSn) throws SQLException {
+        return queryOne(c, "SELECT id FROM oms_order WHERE order_sn = ? ORDER BY id LIMIT 1", orderSn);
+    }
+
+    /** 同指纹仍在活动状态集合里的既有事件；用于报障归并。 */
+    Map<String, Object> activeIncidentByFingerprint(Connection c, String fingerprint) throws SQLException {
+        return queryOne(c, INCIDENT_SELECT + " FROM ops_incident"
+                + " WHERE fingerprint = ? AND status IN " + ACTIVE_SET + " LIMIT 1", fingerprint);
+    }
+
+    /** 插入列清单与数据库账号的列级 INSERT 授权一致：不含 severity、status、detect_count，它们取建表默认值。 */
+    long insertIncident(Connection c, String incidentNo, String fingerprint, String type, long orderId,
+                        String orderSn, String title) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_incident (incident_no, fingerprint,"
+                + " type, order_id, order_sn, title, detected_at, source) VALUES (?, ?, ?, ?, ?, ?, NOW(), 2)",
+                Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, incidentNo);
+            ps.setString(2, fingerprint);
+            ps.setString(3, type);
+            ps.setLong(4, orderId);
+            ps.setString(5, orderSn);
+            ps.setString(6, title);
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (!keys.next()) {
+                    throw new SQLException("报障未取得自增 id");
+                }
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    /** 把报障正文写成一条人工采集的证据（source_type=1、collected_by=human）。 */
+    void insertEvidence(Connection c, long incidentId, String referenceId, String payloadJson) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_incident_evidence (incident_id,"
+                + " source_type, reference_id, payload, observed_at, collected_by)"
+                + " VALUES (?, 1, ?, ?, NOW(), 'human')")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, referenceId);
+            ps.setString(3, payloadJson);
+            ps.executeUpdate();
+        }
+    }
+
+    /** 写报障审计（action=CREATE，after_state=OPEN）；detail 由业务层序列化好传入。 */
+    void insertCreateAudit(Connection c, long incidentId, String actor, String detailJson, String eventKey)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_audit_event (incident_id, actor,"
+                + " action, before_state, after_state, detail, event_key)"
+                + " VALUES (?, ?, 'CREATE', NULL, 'OPEN', ?, ?)")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, actor);
+            ps.setString(3, detailJson);
+            ps.setString(4, eventKey);
+            ps.executeUpdate();
+        }
+    }
+
+    /** 写备注审计（action=NOTE，before/after 为 NULL）；只做 INSERT，不更新任何表。 */
+    void insertNoteAudit(Connection c, long incidentId, String actor, String detailJson, String eventKey)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_audit_event (incident_id, actor,"
+                + " action, before_state, after_state, detail, event_key)"
+                + " VALUES (?, ?, 'NOTE', NULL, NULL, ?, ?)")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, actor);
+            ps.setString(3, detailJson);
+            ps.setString(4, eventKey);
+            ps.executeUpdate();
+        }
+    }
+
+    /** 写关单审计（action=CLOSE，before/after 记录来源状态与目标状态）。 */
+    void insertCloseAudit(Connection c, long incidentId, String actor, String beforeState,
+                          String detailJson, String eventKey) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_audit_event (incident_id, actor,"
+                + " action, before_state, after_state, detail, event_key)"
+                + " VALUES (?, ?, 'CLOSE', ?, 'CLOSED', ?, ?)")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, actor);
+            ps.setString(3, beforeState);
+            ps.setString(4, detailJson);
+            ps.setString(5, eventKey);
+            ps.executeUpdate();
+        }
+    }
+
+    /** 原子条件更新：只从 4/7 收敛到 6；返回影响行数。 */
+    int closeIncident(Connection c, String incidentNo) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("UPDATE ops_incident SET status = "
+                + CLOSED_STATUS + ", resolved_at = COALESCE(resolved_at, NOW())"
+                + " WHERE incident_no = ? AND status IN (" + CLOSE_SOURCE_STATUSES + ")")) {
+            ps.setString(1, incidentNo);
+            return ps.executeUpdate();
+        }
+    }
+
+    Map<String, Object> latestPlan(Connection c, long incidentId) throws SQLException {
+        return queryOne(c, "SELECT id, version, action, risk_level, status,"
+                + " approval_eligible, reason, create_time FROM ops_repair_plan WHERE incident_id = ?"
+                + " ORDER BY id DESC LIMIT 1", incidentId);
+    }
+
+    Map<String, Object> latestDiagnosis(Connection c, long incidentId) throws SQLException {
+        return queryOne(c, "SELECT id, status, create_time, finished_at"
+                + " FROM ops_diagnosis_run WHERE incident_id = ? ORDER BY id DESC LIMIT 1", incidentId);
+    }
+
+    List<Map<String, Object>> evidence(Connection c, long incidentId) throws SQLException {
+        return query(c, "SELECT e.id, e.source_type, e.reference_id, e.payload,"
+                + " e.observed_at, e.collected_by FROM ops_incident_evidence e WHERE e.incident_id = ?"
+                + " ORDER BY e.id ASC", incidentId);
+    }
+
+    List<Map<String, Object>> diagnoses(Connection c, long incidentId) throws SQLException {
+        return query(c, "SELECT r.id, r.status, r.create_time, r.finished_at,"
+                + " r.model_version FROM ops_diagnosis_run r WHERE r.incident_id = ? ORDER BY r.id ASC", incidentId);
+    }
+
+    List<Map<String, Object>> audit(Connection c, long incidentId) throws SQLException {
+        return query(c, "SELECT a.id, a.actor, a.action, a.before_state, a.after_state,"
+                + " a.detail, a.create_time FROM ops_audit_event a WHERE a.incident_id = ?"
+                + " ORDER BY a.id ASC", incidentId);
+    }
+
+    Map<String, Object> auditByEventKey(Connection c, String eventKey) throws SQLException {
+        return queryOne(c, NOTE_SELECT + " FROM ops_audit_event WHERE event_key = ?", eventKey);
+    }
+
+    /** 执行查询，返回以列名小写为键的行。 */
+    private static List<Map<String, Object>> query(Connection c, String sql, List<Object> args)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bind(ps, args);
+            try (ResultSet rs = ps.executeQuery()) {
+                ResultSetMetaData meta = rs.getMetaData();
+                List<Map<String, Object>> rows = new ArrayList<>();
+                while (rs.next()) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    for (int i = 1; i <= meta.getColumnCount(); i++) {
+                        row.put(meta.getColumnLabel(i).toLowerCase(), rs.getObject(i));
+                    }
+                    rows.add(row);
+                }
+                return rows;
+            }
+        }
+    }
+
+    private static List<Map<String, Object>> query(Connection c, String sql, Object... args)
+            throws SQLException {
+        List<Object> list = new ArrayList<>();
+        for (Object a : args) {
+            list.add(a);
+        }
+        return query(c, sql, list);
+    }
+
+    private static Map<String, Object> queryOne(Connection c, String sql, Object... args) throws SQLException {
+        List<Map<String, Object>> rows = query(c, sql, args);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** 按参数顺序绑定占位符。 */
+    private static void bind(PreparedStatement ps, List<Object> args) throws SQLException {
+        for (int i = 0; i < args.size(); i++) {
+            ps.setObject(i + 1, args.get(i));
+        }
+    }
+}
