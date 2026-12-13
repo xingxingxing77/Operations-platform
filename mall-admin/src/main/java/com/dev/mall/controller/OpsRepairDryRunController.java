@@ -9,6 +9,8 @@ import com.dev.mall.service.UmsAdminService;
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Controller;
@@ -38,6 +40,8 @@ import java.util.Map;
 @ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
 public class OpsRepairDryRunController {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(OpsRepairDryRunController.class);
+
     private final UmsAdminService umsAdminService;
     private final OpsRepairDryRunService dryRunService;
 
@@ -63,8 +67,8 @@ public class OpsRepairDryRunController {
         try {
             return dryRunService.dryRun(planId);
         } catch (DataAccessException e) {
-            // 既有文案原样保留（F3-R10 登记为待统一修复：异常原文进响应）
-            return CommonResult.failed(error(500, "DRY_RUN_READ_FAILED：" + e.getMessage()));
+            LOGGER.error("DRY_RUN_READ_FAILED（ops 修复试运行面，详见服务端日志）", e);
+            return CommonResult.failed(error(500, "DRY_RUN_READ_FAILED"));
         }
     }
 

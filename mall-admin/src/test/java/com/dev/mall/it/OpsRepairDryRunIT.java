@@ -53,6 +53,15 @@ class OpsRepairDryRunIT {
     private static final long PLAN_CLOSE = 996_771L;
     private static final long PLAN_UNSUPPORTED = 996_772L;
     private static final long PLAN_BAD_PARAMS = 996_773L;
+    private static final long PLAN_RECEIVE = 996_774L;
+    private static final long PLAN_PAYMENT = 996_775L;
+    private static final long PLAN_REFUND = 996_776L;
+    private static final long PLAN_HANDLE = 996_777L;
+    private static final long PLAN_STOCK = 996_778L;
+    private static final long PLAN_DELTA = 996_779L;
+    private static final long APPLY_ID = 996_791L;
+    private static final long SKU_ID = 996_781L;
+    private static final long ITEM_ID = 996_792L;
 
     @Autowired
     private MockMvc mockMvc;
@@ -68,7 +77,12 @@ class OpsRepairDryRunIT {
 
     @AfterEach
     void cleanUp() {
-        jdbc.update("DELETE FROM ops_repair_plan WHERE id IN (?, ?, ?)", PLAN_CLOSE, PLAN_UNSUPPORTED, PLAN_BAD_PARAMS);
+        jdbc.update("DELETE FROM ops_repair_plan WHERE id IN (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                PLAN_CLOSE, PLAN_UNSUPPORTED, PLAN_BAD_PARAMS,
+                PLAN_RECEIVE, PLAN_PAYMENT, PLAN_REFUND, PLAN_HANDLE, PLAN_STOCK, PLAN_DELTA);
+        jdbc.update("DELETE FROM oms_order_return_apply WHERE id = ?", APPLY_ID);
+        jdbc.update("DELETE FROM oms_order_item WHERE id = ?", ITEM_ID);
+        jdbc.update("DELETE FROM pms_sku_stock WHERE id = ?", SKU_ID);
         jdbc.update("DELETE FROM oms_order WHERE id = ?", ORDER_ID);
     }
 
@@ -83,6 +97,18 @@ class OpsRepairDryRunIT {
         jdbc.update("INSERT INTO ops_repair_plan (id, incident_id, action, preconditions, params, risk_level)"
                         + " VALUES (?, ?, ?, JSON_ARRAY('status=2（已发货）'), CAST(? AS JSON), 2)",
                 planId, INCIDENT_ID, action, paramsJson);
+    }
+
+    private void seedReturnApply(int status) {
+        jdbc.update("INSERT INTO oms_order_return_apply (id, order_id, status, refund_status, refund_trade_no)"
+                + " VALUES (?, ?, ?, 0, NULL)", APPLY_ID, ORDER_ID, status);
+    }
+
+    private void seedSkuAndItem() {
+        jdbc.update("INSERT INTO pms_sku_stock (id, sku_code, stock, lock_stock) VALUES (?, ?, 10, 0)",
+                SKU_ID, "IT-P61-SKU");
+        jdbc.update("INSERT INTO oms_order_item (id, order_id, product_sku_id, product_quantity)"
+                + " VALUES (?, ?, ?, 3)", ITEM_ID, ORDER_ID, SKU_ID);
     }
 
     @Test
@@ -144,5 +170,82 @@ class OpsRepairDryRunIT {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(409))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("DRY_RUN_PARAMS_INVALID")));
+    }
+
+    @Test
+    @DisplayName("⑤其余六个支持动作：supported=true、固定夹具 before、契约 after、影响行数=1")
+    void remainingSixActionsPreviewTheirContracts() throws Exception {
+        // 1) 收货状态对账：订单 status=2 ⇒ after 3 + confirm_status=1
+        seedOrder(2);
+        seedPlan(PLAN_RECEIVE, "reconcile_receive_status", "{\"order_id\": " + ORDER_ID + "}");
+        mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_RECEIVE))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.supported").value(true))
+                .andExpect(jsonPath("$.data.before.length()").value(1))
+                .andExpect(jsonPath("$.data.before[0].status").value(2))
+                .andExpect(jsonPath("$.data.after.status").value(3))
+                .andExpect(jsonPath("$.data.after.confirm_status").value(1))
+                .andExpect(jsonPath("$.data.affected_rows_estimate").value(1));
+
+        // 2) 支付状态对账：订单 status=0 ⇒ after 1
+        jdbc.update("UPDATE oms_order SET status = 0 WHERE id = ?", ORDER_ID);
+        seedPlan(PLAN_PAYMENT, "reconcile_order_payment", "{\"order_id\": " + ORDER_ID + "}");
+        mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_PAYMENT))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.supported").value(true))
+                .andExpect(jsonPath("$.data.before.length()").value(1))
+                .andExpect(jsonPath("$.data.before[0].status").value(0))
+                .andExpect(jsonPath("$.data.after.status").value(1))
+                .andExpect(jsonPath("$.data.affected_rows_estimate").value(1));
+
+        // 3) 已批准退款：申请 status=2 且无退款单号 ⇒ after refund_status=1
+        seedReturnApply(2);
+        seedPlan(PLAN_REFUND, "execute_approved_refund", "{\"apply_id\": " + APPLY_ID + "}");
+        mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_REFUND))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.supported").value(true))
+                .andExpect(jsonPath("$.data.before.length()").value(1))
+                .andExpect(jsonPath("$.data.before[0].status").value(2))
+                .andExpect(jsonPath("$.data.after.refund_status").value(1))
+                .andExpect(jsonPath("$.data.affected_rows_estimate").value(1));
+
+        // 4) 退货处理：申请 status=0 ⇒ after status=1
+        jdbc.update("UPDATE oms_order_return_apply SET status = 0 WHERE id = ?", APPLY_ID);
+        seedPlan(PLAN_HANDLE, "handle_return_apply", "{\"apply_id\": " + APPLY_ID + "}");
+        mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_HANDLE))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.supported").value(true))
+                .andExpect(jsonPath("$.data.before.length()").value(1))
+                .andExpect(jsonPath("$.data.before[0].status").value(0))
+                .andExpect(jsonPath("$.data.after.status").value(1))
+                .andExpect(jsonPath("$.data.affected_rows_estimate").value(1));
+
+        // 5) 库存锁定账对账：在途 3 ⇒ after.lock_stock=3
+        seedSkuAndItem();
+        seedPlan(PLAN_STOCK, "reconcile_stock_lock_ledger", "{\"sku_id\": " + SKU_ID + "}");
+        mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_STOCK))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.supported").value(true))
+                .andExpect(jsonPath("$.data.before.length()").value(1))
+                .andExpect(jsonPath("$.data.after.lock_stock").value(3))
+                .andExpect(jsonPath("$.data.affected_rows_estimate").value(1));
+
+        // 6) 订单库存差对账：before 是订单 + 明细 + 库存的联表行
+        seedPlan(PLAN_DELTA, "reconcile_order_stock_delta", "{\"order_id\": " + ORDER_ID + "}");
+        mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_DELTA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.supported").value(true))
+                .andExpect(jsonPath("$.data.before.length()").value(1))
+                .andExpect(jsonPath("$.data.before[0].sku_id").value(SKU_ID))
+                .andExpect(jsonPath("$.data.before[0].quantity").value(3))
+                .andExpect(jsonPath("$.data.after.lock_stock")
+                        .value(org.hamcrest.Matchers.containsString("逐 sku")))
+                .andExpect(jsonPath("$.data.affected_rows_estimate").value(1));
     }
 }

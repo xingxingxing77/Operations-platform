@@ -220,6 +220,7 @@ public class OpsIncidentService {
             String fingerprint = MANUAL_RULE_SLOT + ":" + orderId + ":" + MANUAL_OBJECT_TABLE;
 
             c.setAutoCommit(false);
+            boolean committed = false;
             try {
                 SQLIntegrityConstraintViolationException last = null;
                 for (int attempt = 0; attempt < 6; attempt++) {
@@ -233,6 +234,7 @@ public class OpsIncidentService {
                                 json(reportDetail(incidentNo, orderSn)),
                                 "incident:" + incidentId + ":CREATE:" + actor + ":manual-report");
                         c.commit();
+                        committed = true;
                         Map<String, Object> data = repository.incidentRow(c, incidentNo);
                         if (data == null) {
                             throw new SQLException("报障回读失败：" + incidentNo);
@@ -259,6 +261,14 @@ public class OpsIncidentService {
                 LOGGER.error("WRITE_FAILED：事件号重生成超限/归并互斥未收敛", last);
                 return CommonResult.failed("WRITE_FAILED：事件号重生成超限/归并互斥未收敛");
             } finally {
+                // 没有成功提交过就先撤销：否则 setAutoCommit(true) 会把半截写入当成提交
+                if (!committed) {
+                    try {
+                        c.rollback();
+                    } catch (SQLException rollbackError) {
+                        LOGGER.error("ROLLBACK_FAILED（ops 事件面，详见服务端日志）", rollbackError);
+                    }
+                }
                 c.setAutoCommit(true);
             }
         } catch (SQLException e) {
@@ -348,6 +358,7 @@ public class OpsIncidentService {
         }
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
+            boolean committed = false;
             try {
                 Map<String, Object> incident = repository.incidentIdAndStatus(c, incidentNo);
                 if (incident == null) {
@@ -378,13 +389,23 @@ public class OpsIncidentService {
                     }
                     // 同一操作人、同一理由的关单重放，审计只保留一行（事件已在本事务内收敛到 CLOSED）
                 }
-                c.commit();
+                // 回读放在提交之前：同一连接能看到刚写的状态，回读失败时整笔回滚，不会出现「报失败但已关单」
                 Map<String, Object> row = repository.incidentRow(c, incidentNo);
                 if (row == null) {
-                    throw new SQLException("报障回读失败：" + incidentNo);
+                    throw new SQLException("关单回读失败：" + incidentNo);
                 }
+                c.commit();
+                committed = true;
                 return CommonResult.success(row);
             } finally {
+                // 没有成功提交过就先撤销：否则 setAutoCommit(true) 会把半截写入当成提交
+                if (!committed) {
+                    try {
+                        c.rollback();
+                    } catch (SQLException rollbackError) {
+                        LOGGER.error("ROLLBACK_FAILED（ops 事件面，详见服务端日志）", rollbackError);
+                    }
+                }
                 c.setAutoCommit(true);
             }
         } catch (SQLException e) {

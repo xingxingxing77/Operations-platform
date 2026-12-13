@@ -299,6 +299,28 @@ class OpsIncidentWriteIT {
                 + ORDER_A + "," + ORDER_B + ")")).as("指纹按对象主键分坑").isEqualTo(2L);
     }
 
+    @Test
+    @DisplayName("⑨写证据失败 ⇒ 500/WRITE_FAILED，事件 0 行、证据/审计 0 行（半截提交回归）")
+    void evidenceFailureLeavesNoIncidentRow() throws Exception {
+        update("ALTER TABLE ops_incident_evidence ADD CONSTRAINT chk_it_evidence CHECK (1 = 0)");
+        try {
+            mockMvc.perform(post("/ops/incidents").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"order_sn\":\"" + SN_A + "\",\"title\":\"证据写不进去的事件\","
+                                    + "\"description\":\"这一条证据应当写失败\"}"))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.code").value(500))
+                    .andExpect(jsonPath("$.message").value("WRITE_FAILED"));
+            assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE order_id = " + ORDER_A))
+                    .as("写证据失败 ⇒ 事件行必须回滚").isZero();
+            assertThat(scalar("SELECT COUNT(*) FROM ops_incident_evidence WHERE incident_id IN"
+                    + " (SELECT id FROM ops_incident WHERE order_id = " + ORDER_A + ")")).isZero();
+            assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id IN"
+                    + " (SELECT id FROM ops_incident WHERE order_id = " + ORDER_A + ")")).isZero();
+        } finally {
+            update("ALTER TABLE ops_incident_evidence DROP CHECK chk_it_evidence");
+        }
+    }
+
     // ---------------- 辅助方法 ----------------
 
     private JsonNode report(String orderSn, String title, String description) throws Exception {

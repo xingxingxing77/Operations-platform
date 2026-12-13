@@ -35,6 +35,7 @@ class OpsErrorLeakGateTest {
             "mall-admin/src/main/java/com/dev/mall/controller/OpsIncidentController.java",
             "mall-admin/src/main/java/com/dev/mall/controller/OpsDiagnosisController.java",
             "mall-admin/src/main/java/com/dev/mall/controller/OpsDashboardController.java",
+            "mall-admin/src/main/java/com/dev/mall/controller/OpsRepairDryRunController.java",
             // F-P3-1~F-P3-4 起：方法体搬进业务层与数据库层，异常原文最可能出现在这里
             "mall-admin/src/main/java/com/dev/mall/ops/OpsObservabilityService.java",
             "mall-admin/src/main/java/com/dev/mall/ops/OpsObservabilityRepository.java",

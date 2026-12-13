@@ -155,11 +155,13 @@ public class OpsDiagnosisService {
             }
 
             c.setAutoCommit(false);
+            boolean committed = false;
             try {
                 long runId = repository.insertRun(c, incidentId, currentTraceparent());
                 insertCreateAudit(c, incidentId, incidentNo, runId, actor);
                 repository.advanceIncidentToInProgress(c, incidentId);
                 c.commit();
+                committed = true;
                 return accepted(Map.of("id", runId, "status", 1));
             } catch (SQLIntegrityConstraintViolationException dup) {
                 // 并发重复提交：后到者违反唯一索引 uk_ops_run_active（MySQL 1062，InnoDB 会等先到者提交后才报错），
@@ -171,6 +173,14 @@ public class OpsDiagnosisService {
                 }
                 return accepted(winner);
             } finally {
+                // 没有成功提交过就先撤销：否则 setAutoCommit(true) 会把半截写入当成提交
+                if (!committed) {
+                    try {
+                        c.rollback();
+                    } catch (SQLException rollbackError) {
+                        LOGGER.error("ROLLBACK_FAILED（ops 诊断面，详见服务端日志）", rollbackError);
+                    }
+                }
                 c.setAutoCommit(true);
             }
         } catch (SQLException e) {

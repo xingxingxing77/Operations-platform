@@ -338,6 +338,28 @@ class OpsIncidentCloseIT {
                 .as("CAS 拒绝路径不得留半行审计").isZero();
     }
 
+    @Test
+    @DisplayName("⑧写关单审计失败 ⇒ 500/WRITE_FAILED，状态不变、CLOSE 审计 0 行（半截提交回归）")
+    void auditFailureLeavesStatusUnchanged() throws Exception {
+        String incidentNo = createIncident(SN_A, "审计写不进去的关单");
+        setStatus(incidentNo, 4, "NULL");
+
+        update("ALTER TABLE ops_audit_event ADD CONSTRAINT chk_it_close CHECK (1 = 0)");
+        try {
+            mockMvc.perform(closeRequest(incidentNo, "{\"reason\":\"审计写不进去时关单\"}"))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.code").value(500))
+                    .andExpect(jsonPath("$.message").value("WRITE_FAILED"));
+            assertThat(scalar("SELECT status FROM ops_incident WHERE incident_no = '" + incidentNo + "'"))
+                    .as("审计失败 ⇒ 关单必须回滚，状态仍是 4").isEqualTo(4L);
+            assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE action = 'CLOSE' AND incident_id ="
+                    + " (SELECT id FROM ops_incident WHERE incident_no = '" + incidentNo + "')"))
+                    .as("不得留下 CLOSE 审计").isZero();
+        } finally {
+            update("ALTER TABLE ops_audit_event DROP CHECK chk_it_close");
+        }
+    }
+
     /** 等 close 请求真的卡在行锁上（前置不成立就当场失败，别用固定睡等把时序赌过去） */
     private static void awaitCloseBlockedOnRowLock() throws Exception {
         long deadline = System.currentTimeMillis() + 30_000L;

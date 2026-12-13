@@ -515,6 +515,25 @@ class OpsDiagnosisIT {
                 .as("终态 RESOLVED(4) ⛔ 不被覆盖成 2").isEqualTo(4);
     }
 
+    @Test
+    @DisplayName("建 run 审计失败 ⇒ 500/WRITE_FAILED，run 0 行、incident 仍 OPEN（半截提交回归）")
+    void auditFailureLeavesNoRun() throws Exception {
+        seedIncident();
+        update("ALTER TABLE ops_audit_event ADD CONSTRAINT chk_it_diag CHECK (1 = 0)");
+        try {
+            mockMvc.perform(post("/ops/incidents/" + INCIDENT_NO + "/diagnose"))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.code").value(500))
+                    .andExpect(jsonPath("$.message").value("WRITE_FAILED"));
+            assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_run WHERE incident_id = " + INCIDENT_ID))
+                    .as("写审计失败 ⇒ 运行行必须回滚").isZero();
+            assertThat(scalar("SELECT status FROM ops_incident WHERE id = " + INCIDENT_ID))
+                    .as("审计失败 ⇒ incident 不得推进到 IN_PROGRESS").isEqualTo(1);
+        } finally {
+            update("ALTER TABLE ops_audit_event DROP CHECK chk_it_diag");
+        }
+    }
+
     // ------------------------------------------------------------------ helpers
     private static JsonNode dataOf(MvcResult result) throws Exception {
         JsonNode root = MAPPER.readTree(result.getResponse().getContentAsString());
