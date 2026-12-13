@@ -94,9 +94,18 @@ class OpsRepairDryRunIT {
     }
 
     private void seedPlan(long planId, String action, String paramsJson) {
-        jdbc.update("INSERT INTO ops_repair_plan (id, incident_id, action, preconditions, params, risk_level)"
-                        + " VALUES (?, ?, ?, JSON_ARRAY('status=2（已发货）'), CAST(? AS JSON), 2)",
-                planId, INCIDENT_ID, action, paramsJson);
+        seedPlan(planId, action, paramsJson, 1);
+    }
+
+    /** 同一事件下版本号必须唯一（uk_ops_plan_version）、活动计划也必须唯一（uk_ops_plan_active）；多计划用例显式传不同事件和版本。 */
+    private void seedPlan(long planId, String action, String paramsJson, int version) {
+        seedPlan(planId, INCIDENT_ID, action, paramsJson, version);
+    }
+
+    private void seedPlan(long planId, long incidentId, String action, String paramsJson, int version) {
+        jdbc.update("INSERT INTO ops_repair_plan (id, incident_id, version, action, preconditions, params, risk_level)"
+                        + " VALUES (?, ?, ?, ?, JSON_ARRAY('status=2（已发货）'), CAST(? AS JSON), 2)",
+                planId, incidentId, version, action, paramsJson);
     }
 
     private void seedReturnApply(int status) {
@@ -177,7 +186,7 @@ class OpsRepairDryRunIT {
     void remainingSixActionsPreviewTheirContracts() throws Exception {
         // 1) 收货状态对账：订单 status=2 ⇒ after 3 + confirm_status=1
         seedOrder(2);
-        seedPlan(PLAN_RECEIVE, "reconcile_receive_status", "{\"order_id\": " + ORDER_ID + "}");
+        seedPlan(PLAN_RECEIVE, PLAN_RECEIVE, "reconcile_receive_status", "{\"order_id\": " + ORDER_ID + "}", 2);
         mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_RECEIVE))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
@@ -190,7 +199,7 @@ class OpsRepairDryRunIT {
 
         // 2) 支付状态对账：订单 status=0 ⇒ after 1
         jdbc.update("UPDATE oms_order SET status = 0 WHERE id = ?", ORDER_ID);
-        seedPlan(PLAN_PAYMENT, "reconcile_order_payment", "{\"order_id\": " + ORDER_ID + "}");
+        seedPlan(PLAN_PAYMENT, PLAN_PAYMENT, "reconcile_order_payment", "{\"order_id\": " + ORDER_ID + "}", 3);
         mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_PAYMENT))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
@@ -202,7 +211,7 @@ class OpsRepairDryRunIT {
 
         // 3) 已批准退款：申请 status=2 且无退款单号 ⇒ after refund_status=1
         seedReturnApply(2);
-        seedPlan(PLAN_REFUND, "execute_approved_refund", "{\"apply_id\": " + APPLY_ID + "}");
+        seedPlan(PLAN_REFUND, PLAN_REFUND, "execute_approved_refund", "{\"apply_id\": " + APPLY_ID + "}", 4);
         mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_REFUND))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
@@ -214,7 +223,7 @@ class OpsRepairDryRunIT {
 
         // 4) 退货处理：申请 status=0 ⇒ after status=1
         jdbc.update("UPDATE oms_order_return_apply SET status = 0 WHERE id = ?", APPLY_ID);
-        seedPlan(PLAN_HANDLE, "handle_return_apply", "{\"apply_id\": " + APPLY_ID + "}");
+        seedPlan(PLAN_HANDLE, PLAN_HANDLE, "handle_return_apply", "{\"apply_id\": " + APPLY_ID + "}", 5);
         mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_HANDLE))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
@@ -226,7 +235,7 @@ class OpsRepairDryRunIT {
 
         // 5) 库存锁定账对账：在途 3 ⇒ after.lock_stock=3
         seedSkuAndItem();
-        seedPlan(PLAN_STOCK, "reconcile_stock_lock_ledger", "{\"sku_id\": " + SKU_ID + "}");
+        seedPlan(PLAN_STOCK, PLAN_STOCK, "reconcile_stock_lock_ledger", "{\"sku_id\": " + SKU_ID + "}", 6);
         mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_STOCK))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
@@ -236,7 +245,7 @@ class OpsRepairDryRunIT {
                 .andExpect(jsonPath("$.data.affected_rows_estimate").value(1));
 
         // 6) 订单库存差对账：before 是订单 + 明细 + 库存的联表行
-        seedPlan(PLAN_DELTA, "reconcile_order_stock_delta", "{\"order_id\": " + ORDER_ID + "}");
+        seedPlan(PLAN_DELTA, PLAN_DELTA, "reconcile_order_stock_delta", "{\"order_id\": " + ORDER_ID + "}", 7);
         mockMvc.perform(post(PATH + "/{planId}/dry-run", PLAN_DELTA))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))

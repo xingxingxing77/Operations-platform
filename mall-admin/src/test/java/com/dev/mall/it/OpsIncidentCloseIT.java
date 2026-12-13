@@ -344,7 +344,9 @@ class OpsIncidentCloseIT {
         String incidentNo = createIncident(SN_A, "审计写不进去的关单");
         setStatus(incidentNo, 4, "NULL");
 
-        update("ALTER TABLE ops_audit_event ADD CONSTRAINT chk_it_close CHECK (1 = 0)");
+        ItSql.executeAsRoot("DROP TRIGGER IF EXISTS chk_it_close",
+                "CREATE TRIGGER chk_it_close BEFORE INSERT ON ops_audit_event"
+                        + " FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'chk_it_close'");
         try {
             mockMvc.perform(closeRequest(incidentNo, "{\"reason\":\"审计写不进去时关单\"}"))
                     .andExpect(status().isInternalServerError())
@@ -356,7 +358,7 @@ class OpsIncidentCloseIT {
                     + " (SELECT id FROM ops_incident WHERE incident_no = '" + incidentNo + "')"))
                     .as("不得留下 CLOSE 审计").isZero();
         } finally {
-            update("ALTER TABLE ops_audit_event DROP CHECK chk_it_close");
+            ItSql.executeAsRoot("DROP TRIGGER IF EXISTS chk_it_close");
         }
     }
 

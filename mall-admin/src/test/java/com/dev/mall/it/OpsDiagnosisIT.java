@@ -519,7 +519,9 @@ class OpsDiagnosisIT {
     @DisplayName("建 run 审计失败 ⇒ 500/WRITE_FAILED，run 0 行、incident 仍 OPEN（半截提交回归）")
     void auditFailureLeavesNoRun() throws Exception {
         seedIncident();
-        update("ALTER TABLE ops_audit_event ADD CONSTRAINT chk_it_diag CHECK (1 = 0)");
+        ItSql.executeAsRoot("DROP TRIGGER IF EXISTS chk_it_diag",
+                "CREATE TRIGGER chk_it_diag BEFORE INSERT ON ops_audit_event"
+                        + " FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'chk_it_diag'");
         try {
             mockMvc.perform(post("/ops/incidents/" + INCIDENT_NO + "/diagnose"))
                     .andExpect(status().isInternalServerError())
@@ -530,7 +532,7 @@ class OpsDiagnosisIT {
             assertThat(scalar("SELECT status FROM ops_incident WHERE id = " + INCIDENT_ID))
                     .as("审计失败 ⇒ incident 不得推进到 IN_PROGRESS").isEqualTo(1);
         } finally {
-            update("ALTER TABLE ops_audit_event DROP CHECK chk_it_diag");
+            ItSql.executeAsRoot("DROP TRIGGER IF EXISTS chk_it_diag");
         }
     }
 

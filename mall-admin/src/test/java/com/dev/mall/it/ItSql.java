@@ -29,6 +29,19 @@ final class ItSql {
         }
     }
 
+    /** 用容器 root 执行夹具 DDL（建/删触发器要 SUPER；业务账号 mall_it 没有）。 */
+    static void executeAsRoot(String... sqls) {
+        try (Connection c = java.sql.DriverManager.getConnection(
+                AdminItMiddleware.jdbcUrl(), "root", AdminItMiddleware.password());
+             Statement s = c.createStatement()) {
+            for (String sql : sqls) {
+                s.execute(sql);
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("root 夹具 DDL 失败: " + e.getMessage(), e);
+        }
+    }
+
     /** 查一个整数；没有行时返回 -1（探针用法）。 */
     static long scalarLongOrMinusOne(String sql) {
         try (Connection c = AdminItMiddleware.connect();

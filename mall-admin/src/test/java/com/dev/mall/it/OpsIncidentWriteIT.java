@@ -302,7 +302,9 @@ class OpsIncidentWriteIT {
     @Test
     @DisplayName("⑨写证据失败 ⇒ 500/WRITE_FAILED，事件 0 行、证据/审计 0 行（半截提交回归）")
     void evidenceFailureLeavesNoIncidentRow() throws Exception {
-        update("ALTER TABLE ops_incident_evidence ADD CONSTRAINT chk_it_evidence CHECK (1 = 0)");
+        ItSql.executeAsRoot("DROP TRIGGER IF EXISTS chk_it_evidence",
+                "CREATE TRIGGER chk_it_evidence BEFORE INSERT ON ops_incident_evidence"
+                        + " FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'chk_it_evidence'");
         try {
             mockMvc.perform(post("/ops/incidents").contentType(MediaType.APPLICATION_JSON)
                             .content("{\"order_sn\":\"" + SN_A + "\",\"title\":\"证据写不进去的事件\","
@@ -317,7 +319,7 @@ class OpsIncidentWriteIT {
             assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id IN"
                     + " (SELECT id FROM ops_incident WHERE order_id = " + ORDER_A + ")")).isZero();
         } finally {
-            update("ALTER TABLE ops_incident_evidence DROP CHECK chk_it_evidence");
+            ItSql.executeAsRoot("DROP TRIGGER IF EXISTS chk_it_evidence");
         }
     }
 
