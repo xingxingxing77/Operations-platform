@@ -5,6 +5,8 @@ import com.dev.mall.common.dto.UserDto;
 import com.dev.mall.component.MallAiOpsClient;
 import com.dev.mall.component.AiOperationsPermission;
 import com.dev.mall.feign.PortalAiTicketClient;
+import com.dev.mall.ops.OpsDiagnosisRepository;
+import com.dev.mall.ops.OpsDiagnosisService;
 import com.dev.mall.service.UmsAdminService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -73,11 +75,9 @@ class OpsWriteEndpointGuardTest {
     }
 
     private OpsDiagnosisController diagnosisController() {
-        OpsDiagnosisController c = new OpsDiagnosisController();
-        ReflectionTestUtils.setField(c, "dataSource", dataSource);
-        ReflectionTestUtils.setField(c, "portalAiTicketClient", portalAiTicketClient);
-        ReflectionTestUtils.setField(c, "umsAdminService", umsAdminService);
-        return c;
+        OpsDiagnosisService service = new OpsDiagnosisService(
+                dataSource, new OpsDiagnosisRepository(), portalAiTicketClient, null);
+        return new OpsDiagnosisController(umsAdminService, service);
     }
 
     private OpsIncidentController incidentController() {
@@ -191,6 +191,18 @@ class OpsWriteEndpointGuardTest {
         assertEquals(UNAUTHORIZED, diagnosisController().diagnosisTicket("7").getCode(),
                 "取不到会话要落 401 档，⛔ 空指针冒成 500");
         assertEquals(HttpStatus.UNAUTHORIZED, workflowController().create(new LinkedHashMap<>()).getStatusCode());
+        assertNeverConnected();
+    }
+
+    @Test
+    void missingUserIdIsUnauthorizedNotNullPointer() throws Exception {
+        // 会话里有用户对象但没有 id：继续拼 actor 会写出 admin:null，签票长参数拆箱会 NPE ⇒ 必须 401
+        when(umsAdminService.getCurrentUserDto()).thenReturn(
+                UserDto.builder().username("probe")
+                        .permissionList(new ArrayList<>(Arrays.asList("99:运维执行"))).build());
+        assertEquals(UNAUTHORIZED, diagnosisController().diagnosisTicket("7").getCode());
+        assertEquals(HttpStatus.UNAUTHORIZED, diagnosisController().diagnose("INC-NO-ID").getStatusCode());
+        assertEquals(HttpStatus.UNAUTHORIZED, diagnosisController().cancel(1L).getStatusCode());
         assertNeverConnected();
     }
 

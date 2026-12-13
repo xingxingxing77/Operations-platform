@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 两条不依赖容器的静态检查（在默认单元测试 {@code mvn -o test} 中运行）。
  *
  * <ul>
- *   <li><b>异常原文不许进响应</b>：{@code /ops} 四枚控制器的失败分支原先把 {@code e.getMessage()}
+ *   <li><b>异常原文不许进响应</b>：ops 控制器与拆出的业务/数据库层，失败分支原先可能把 {@code e.getMessage()}
  *       直接拼进响应体，表名、列名、SQL 片段会随 500 一起返回给前端。现在只返回稳定错误码，原文写服务端日志。</li>
  *   <li><b>工作流代理接口必须有开关</b>：{@code OpsWorkflowController} 原先缺
  *       {@code @ConditionalOnProperty(mall.ops.enabled=true)}，运维面关闭时仍留下三个会去调用 mall-ai 的接口。</li>
@@ -35,11 +35,13 @@ class OpsErrorLeakGateTest {
             "mall-admin/src/main/java/com/dev/mall/controller/OpsIncidentController.java",
             "mall-admin/src/main/java/com/dev/mall/controller/OpsDiagnosisController.java",
             "mall-admin/src/main/java/com/dev/mall/controller/OpsDashboardController.java",
-            // F-P3-1/F-P3-2 起：方法体搬进业务层与数据库层，异常原文最可能出现在这里
+            // F-P3-1~F-P3-3 起：方法体搬进业务层与数据库层，异常原文最可能出现在这里
             "mall-admin/src/main/java/com/dev/mall/ops/OpsObservabilityService.java",
             "mall-admin/src/main/java/com/dev/mall/ops/OpsObservabilityRepository.java",
             "mall-admin/src/main/java/com/dev/mall/ops/OpsDashboardService.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsDashboardRepository.java");
+            "mall-admin/src/main/java/com/dev/mall/ops/OpsDashboardRepository.java",
+            "mall-admin/src/main/java/com/dev/mall/ops/OpsDiagnosisService.java",
+            "mall-admin/src/main/java/com/dev/mall/ops/OpsDiagnosisRepository.java");
 
     /** 正向对照：这段「坏写法」必须被同一个判定函数抓到，否则后面的零命中断言等于没测。 */
     private static final String BAD_SAMPLE =
