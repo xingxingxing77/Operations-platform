@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟢 R-P1 已收口（12 条判据全绿、6 发变异各红、门禁 906）；下一项 R-P2（后台用户缓存迁移到组件）
-last_run: 2026-12-14 R-P1 共享严格缓存组件（mall-common 新增 cache 包 + 判据 + 变异）
-last_result: ✅ `StrictCacheClientTest` 13/13（①~⑥、⑧~⑫）+ `StrictCacheClientLockIT` 1/1（⑦，真 Redis 临时实例 6399）；6 发变异各红（M6 抓出判据⑨样本用 record 恒真，已改非 final 类）；门禁 893→906（common 67 + admin 429 + search 48 + portal 339 + gateway 23，F=E=skip=0，36.7 s）；install -pl mall-common,mall-mbg 通过；pytest 1366+33 照引（零 Python 改动）
-next_run_hint: R-P2：`UmsAdminCacheServiceImpl` 改调 `StrictCacheClient`（键前缀 `mall-dev:cache:admin:<id>`），修"释放锁不认人"，`UmsAdminServiceImpl` 四处失效逐处核对事务改 `invalidateAfterCommit`；原 6 条判据保留 + 新增"只删自己的锁"；活体五条（D 档起 admin，用完停净）。动过 mall-common 先 install。R18 待用户裁决、不阻塞
-baseline_gate: 906  # 2026-12-14 R-P1 现跑 906（common 67 + admin 429 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS / 36.700 s，日志 .qoder-tmp/rp0/gate-rp1.log）；+13 = StrictCacheClientTest 13（IT 不在门禁内）
+cursor: 🟢 R-P1 已收口并补强（18 条判据全绿、门禁 911）；下一项 R-P2（后台用户缓存迁移到组件）
+last_run: 2026-12-14 R-P1 补强（条件装配、名额泄漏、抖动/时间类型/写失败降级、信封字段、记录订正）
+last_result: ✅ 必修两处已修并验证：`@ConditionalOnClass`（mall-auth 类路径无 Redis/spring-tx；扫描对照 auth=0 / admin=1、auth 容器刷新 OK）、抢锁 `setIfAbsent` 挪进 try（修复前判据⑬红：FALLBACK）；顺手修 6 处。`StrictCacheClientTest` 18/18（修复前 17 条里 5 红）+ `StrictCacheClientLockIT` 1/1（真 Redis 6399，绿报告 21:42 落盘）；门禁 906→911（common 72 + admin 429 + search 48 + portal 339 + gateway 23，F=E=skip=0，1:23 min）；install -pl mall-common,mall-mbg 通过；pytest 1366+33 照引（零 Python 改动）
+next_run_hint: R-P2：`UmsAdminCacheServiceImpl` 改调 `StrictCacheClient`（键前缀 `mall-dev:cache:admin:<id>`），修"释放锁不认人"，`UmsAdminServiceImpl` 四处失效逐处核对事务改 `invalidateAfterCommit`；原 6 条判据保留 + 新增"只删自己的锁"；活体五条（D 档起 admin，用完停净）。动过 mall-common 先 install。注意组件只数带锁回源名额、兜底直查库不占名额。R18 待用户裁决、不阻塞
+baseline_gate: 911  # 2026-12-14 R-P1 补强后现跑 911（common 72 + admin 429 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS / 1:23 min，日志 .qoder-tmp/rp1fix/gate-rp1-fix3.log）；StrictCacheClientTest 18 条（IT 不在门禁内）
 baseline_it_combined: 650  # R-P0/R-P1 未跑三模块合跑（R-P1 只跑了单类 IT 1 条 + 单类单测）；合跑推到 R-P2/R-P3 有迁移改动或里程碑节点
 baseline_mallai_pytest: 1366  # 2026-12-14 审查补强复跑 1366 passed + 33 skipped / 79.16 s，同值（零 Python 改动）；登记见 docs/decisions.md 的 D117

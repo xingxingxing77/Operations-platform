@@ -1,5 +1,6 @@
 package com.dev.mall.common.cache;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -20,10 +21,13 @@ public record CacheEnvelope(int v, String s, long w, long f, long h, JsonNode d)
     /** 数据库确认没有（空值标记），业务数据为空。 */
     public static final String STATE_EMPTY = "EMPTY";
 
+    /** 计算属性：状态已由 {@code s} 表达，不得再写进 JSON（否则每格缓存多两个无用字段）。 */
+    @JsonIgnore
     public boolean isPresent() {
         return STATE_PRESENT.equals(s);
     }
 
+    @JsonIgnore
     public boolean isEmptyMark() {
         return STATE_EMPTY.equals(s);
     }

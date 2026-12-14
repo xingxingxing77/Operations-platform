@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -17,6 +18,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -34,9 +36,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.DoubleSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 判据：{@link StrictCacheClient} 的严格读取与失效（对应开工清单 R-P1 的 ①~⑥、⑧~⑫）。
+ * 判据：{@link StrictCacheClient} 的严格读取与失效（对应开工清单 R-P1 的 ①~⑥、⑧~⑫；
+ * ⑬~⑰ 是 2026-12-14 补强的回归判据：名额不泄漏、抖动夹 1 秒、时间类型可存取、写失败降级、条件装配）。
  *
  * <p>夹具说明：{@code StringRedisTemplate} 用 Mockito 应答器模拟一块带过期时间的内存 KV
  * （值、TTL、锁令牌全记录，时钟可拨），{@code dbLoader} 是计数 lambda —— 打了几次库是核心断言。
@@ -116,6 +120,36 @@ class StrictCacheClientTest {
         @Override
         public int hashCode() {
             return java.util.Objects.hash(id, name);
+        }
+    }
+
+    /** 带时间类型的业务数据：转换器没注册时间模块时，序列化会直接抛异常。 */
+    static class TimedSample {
+        private long id;
+        private LocalDateTime at;
+
+        TimedSample() {
+        }
+
+        TimedSample(long id, LocalDateTime at) {
+            this.id = id;
+            this.at = at;
+        }
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(long id) {
+            this.id = id;
+        }
+
+        public LocalDateTime getAt() {
+            return at;
+        }
+
+        public void setAt(LocalDateTime at) {
+            this.at = at;
         }
     }
 
@@ -254,7 +288,7 @@ class StrictCacheClientTest {
     }
 
     @Test
-    @DisplayName("⑧ 同一业务 40 个键一起未命中：同时查库的峰值不超过 32")
+    @DisplayName("⑧ 同一业务 40 个键一起未命中：带锁回源的并发峰值不超过 32")
     void concurrentLoadsNeverExceedQuota() throws Exception {
         int keys = 40;
         CacheSpec bulk = new CacheSpec("bulk", BASE_TTL, 60L, 10L, 10L, 10, 32);
@@ -292,8 +326,10 @@ class StrictCacheClientTest {
         } finally {
             pool.shutdownNow();
         }
-        assertThat(peak.get()).as("同时在跑的查库数不得超过名额上限").isLessThanOrEqualTo(32);
+        assertThat(peak.get()).as("带锁回源同时在跑的查库数不得超过名额上限").isLessThanOrEqualTo(32);
         assertThat(peak.get()).as("40 个键里至少应跑满过名额（阳性对照）").isEqualTo(32);
+        // ⚠️ 这条只钉「带锁回源」这一路：没抢到名额的兜底直查库不占名额（拍板：宁可多查一次库也不拒绝），
+        // 库表查询变慢、兜底请求堆积时，实际并发查库数会超过 32 —— 见证据归档 R-P1 补强第 4 条。
     }
 
     @Test
@@ -305,6 +341,72 @@ class StrictCacheClientTest {
         assertThat(raw).startsWith("{\"v\":");
         assertThat(raw).doesNotContain("@class", "[\"java.", "[\"com.dev.mall.");
         assertThat(raw).contains("\"id\"", "\"name\"");
+        // 信封的计算属性（isPresent/isEmptyMark）不得被当成数据写进 JSON，每格缓存多两个无用字段。
+        assertThat(raw).doesNotContain("\"present\"", "\"emptyMark\"");
+        // 业务数据是普通对象，不能被包成带类型信息的数组。
+        assertThat(raw).contains("\"d\":{").doesNotContain("\"d\":[");
+    }
+
+    @Test
+    @DisplayName("⑬ 抢锁时 Redis 抖动抛异常：回源名额必须归还，下一次读能正常重建")
+    void redisFailureWhileAcquiringLockDoesNotLeakQuota() {
+        // 名额上限 1：只要漏还一次，后面所有请求都会走兜底、永远不再写缓存。
+        CacheSpec single = new CacheSpec("leak", BASE_TTL, 60L, 10L, 5L, 2, 1);
+        redis.failSetIfAbsentOnce();
+        assertThatThrownBy(() -> client.getOrLoad(single, "1", 1L, Sample.class, this::loader))
+                .as("Redis 抖动本身仍向上抛，不让请求假装成功").isInstanceOf(RuntimeException.class);
+
+        CacheOutcome<Sample> outcome = client.read(single, "2", 2L, Sample.class, this::loader);
+
+        assertThat(outcome.kind()).as("名额泄漏时这里会退化成 FALLBACK 且不写缓存")
+                .isEqualTo(CacheOutcome.Kind.REBUILT);
+        assertThat(redis.get("mall-dev:cache:leak:2")).as("名额已归还，应能正常重建并写缓存").isNotNull();
+    }
+
+    @Test
+    @DisplayName("⑭ 基准有效期 1 秒时，抖动后仍不小于 1 秒（Redis 会拒绝 0 秒过期）")
+    void ttlNeverDropsBelowOneSecond() {
+        CacheSpec tiny = new CacheSpec(BIZ, 1L, 60L, 10L, 5L, 3, 32);
+        for (int round = 0; round < 200; round++) {
+            redis.delete(DATA_KEY);
+            client.getOrLoad(tiny, "7", 7L, Sample.class, this::loader);
+        }
+        assertThat(redis.dataTtls()).hasSize(200)
+                .allSatisfy(ttl -> assertThat(ttl).isGreaterThanOrEqualTo(1L));
+        assertThat(new HashSet<>(redis.dataTtls())).as("1 秒档抖动只可能算出 0 或 1，夹紧后全为 1")
+                .containsExactly(1L);
+    }
+
+    @Test
+    @DisplayName("⑮ 含 LocalDateTime 的类型能写能读：转换器注册了时间模块，存成可读的 ISO 串")
+    void localDateTimeRoundTrips() {
+        LocalDateTime at = LocalDateTime.of(2026, 12, 14, 20, 30, 15);
+        CacheOutcome<TimedSample> first = client.read(spec(), "t9", 9L, TimedSample.class,
+                id -> new TimedSample(id, at));
+        assertThat(first.kind()).isEqualTo(CacheOutcome.Kind.REBUILT);
+
+        CacheOutcome<TimedSample> second = client.read(spec(), "t9", 9L, TimedSample.class,
+                id -> new TimedSample(id, at.plusYears(1)));
+        assertThat(second.kind()).as("第二次应命中缓存，不查库").isEqualTo(CacheOutcome.Kind.HIT);
+        assertThat(second.value().getAt()).isEqualTo(at);
+        assertThat(redis.get("mall-dev:cache:sample:t9")).as("时间应存成 ISO 字符串，不是数字数组")
+                .contains("2026-12-14T20:30:15");
+    }
+
+    @Test
+    @DisplayName("⑯ 写缓存失败只记日志：读请求照常返回查到的值，下一次读再重建")
+    void writeFailureDoesNotFailRead() {
+        redis.failSetOnce();
+
+        CacheOutcome<Sample> outcome = client.read(spec(), "7", 7L, Sample.class, this::loader);
+        assertThat(outcome.kind()).isEqualTo(CacheOutcome.Kind.REBUILT);
+        assertThat(outcome.value()).isEqualTo(new Sample(7L, "name-7"));
+        assertThat(redis.get(DATA_KEY)).as("写失败，缓存里没有值").isNull();
+
+        dbCalls.set(0);
+        assertThat(client.getOrLoad(spec(), "7", 7L, Sample.class, this::loader))
+                .isEqualTo(new Sample(7L, "name-7"));
+        assertThat(dbCalls.get()).as("没写进缓存，下一次读应重新查库").isEqualTo(1);
     }
 
     @Test
@@ -375,6 +477,16 @@ class StrictCacheClientTest {
         assertThat(redis.get(DATA_KEY)).startsWith("{\"v\":");
     }
 
+    @Test
+    @DisplayName("⑰ 条件装配钉住：必须声明只在 Redis 与事务包都在时才注册")
+    void registrationIsConditional() {
+        ConditionalOnClass condition = StrictCacheClient.class.getAnnotation(ConditionalOnClass.class);
+        assertThat(condition).as("无条件 @Component 会让排除了 Redis 依赖的 mall-auth 起不来").isNotNull();
+        assertThat(condition.value()).contains(StringRedisTemplate.class, TransactionSynchronization.class);
+        // 真正的行为证在 .qoder-tmp/rp1fix/probe：mall-auth 类路径扫描 0 个候选、mall-admin 1 个。
+        // 这条只防「有人把注解删掉」这种回归。
+    }
+
     /** 先正常写一次，取回组件自己序列化出的原始串，供「别人重建」用例复用。 */
     private String warmRaw() {
         client.getOrLoad(spec(), "7", 7L, Sample.class, this::loader);
@@ -399,6 +511,9 @@ class StrictCacheClientTest {
         private final Map<String, Runnable> onMiss = new HashMap<>();
         private final MutableClock clock;
         private final StringRedisTemplate template;
+        /** 接下来第几次 setIfAbsent / set 抛异常（模拟 Redis 抖动）。 */
+        private int failSetIfAbsent;
+        private int failSet;
 
         FakeRedis(MutableClock clock) {
             this.clock = clock;
@@ -415,6 +530,14 @@ class StrictCacheClientTest {
 
         void onMissOnce(String key, Runnable action) {
             onMiss.put(key, action);
+        }
+
+        void failSetIfAbsentOnce() {
+            failSetIfAbsent = 1;
+        }
+
+        void failSetOnce() {
+            failSet = 1;
         }
 
         void putRaw(String key, String value, long ttlMillis) {
@@ -480,11 +603,21 @@ class StrictCacheClientTest {
             Mockito.when(template.opsForValue()).thenReturn(ops);
             Mockito.when(ops.get(Mockito.anyString())).thenAnswer(inv -> get(inv.getArgument(0)));
             Mockito.doAnswer(inv -> {
+                if (failSet > 0) {
+                    failSet--;
+                    throw new RuntimeException("模拟 Redis 写入抖动");
+                }
                 set(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
                 return null;
             }).when(ops).set(Mockito.anyString(), Mockito.anyString(), Mockito.any(Duration.class));
             Mockito.when(ops.setIfAbsent(Mockito.anyString(), Mockito.anyString(), Mockito.any(Duration.class)))
-                    .thenAnswer(inv -> setIfAbsent(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2)));
+                    .thenAnswer(inv -> {
+                        if (failSetIfAbsent > 0) {
+                            failSetIfAbsent--;
+                            throw new RuntimeException("模拟 Redis 抖动");
+                        }
+                        return setIfAbsent(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2));
+                    });
             Mockito.when(template.delete(Mockito.anyString())).thenAnswer(inv -> {
                 delete(inv.getArgument(0));
                 return Boolean.TRUE;
