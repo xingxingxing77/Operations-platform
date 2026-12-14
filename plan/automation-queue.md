@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟡 F-P3-FIX 重构隐患统一修复（进行中）：FIX-1（R06/R02）已完成；下一批 FIX-2（R04/R05/R14），再 FIX-3（R07/R11/R08/R09），之后进 Redis 线
-last_run: 2026-12-14 F-P3-FIX-1（R06 写业务类引用边界 + R02 写事务连接边界）
-last_result: ✅ 新增两个不连库测试 5 条（引用边界 2 + 连接边界 3，均带阳性对照）；两发变异命中（在别的业务类注入 OpsIncidentService 字段 / diagnose 加第二条连接），逐字恢复；门禁 861（856+5）；pytest 1366+33/82.68 s；台账 R06/R02 FIXED。同轮文档清理：任务栏 522→406 行，已完成项压成一行 + 证据指针，A-P4/A-P7 读数补进归档
-next_run_hint: F-P3-FIX-2：R04 事件三支（回读不到重插 / 撞号重试用尽 / 关单审计重放）补可注入接缝与测试 → R05 用 ops_writer_admin 做列级授权探针（按 D92，口令不进仓库/对话）→ R14 驳回与 6 个只读口的请求级用例；每条带自己的变异证明
-baseline_gate: 861  # 2026-12-14 F-P3-FIX-1 现跑 861（common 54 + admin 397 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS，日志 .qoder-tmp/fp3fix/gate.log）；+5 = OpsWriteServiceReferenceGateTest 2 + OpsWriteConnectionBoundaryTest 3
-baseline_it_combined: 650  # 本批零生产代码改动（只加测试），未重跑三模块合跑；下一节点（F-P3-FIX 收口或里程碑）再取合跑真数
-baseline_mallai_pytest: 1366  # 2026-12-14 F-P3-FIX-1 复跑 1366 passed + 33 skipped / 82.68 s，同值（本批零 Python 改动）；登记见 docs/decisions.md 的 D117
+cursor: 🟡 F-P3-FIX 重构隐患统一修复（进行中）：FIX-1（R06/R02）、FIX-2（R04/R05/R14）已完成；下一批 FIX-3（R07/R11/R08/R09），之后进 Redis 线
+last_run: 2026-12-14 F-P3-FIX-2（R04 事件三支 + R05 列级授权探针 + R14 只读口/驳回契约）
+last_result: ✅ 新增 3 个测试类 12 条（事件恢复 4 + 只读口/驳回 7 + ops_writer_admin 列级授权探针 1）；变异 8 发全部命中（R04 四发、R14 三发、R05 一发），逐字恢复；门禁 872（861+11）；pytest 1366+33/78.60 s（首跑一次 test_ops_diagnosis_eval 字典遍历偶发，单条与第二次全量均绿；零 Python 改动）；台账 R04/R05/R14 FIXED
+next_run_hint: F-P3-FIX-3：R07 反向依赖收口（业务类引用的接口类静态函数/常量搬到 com.dev.mall.ops，接口类保留委托）→ R11 文案/常量归位 → R08 日志类名与现网过滤对齐 → R09 JSON 快照工装；每条带自己的测试与变异证明，⛔ 不混成一次大改
+baseline_gate: 872  # 2026-12-14 F-P3-FIX-2 现跑 872（common 54 + admin 408 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS，日志 .qoder-tmp/fp3fix/gate3.log）；+11 = OpsIncidentServiceRecoveryTest 4 + OpsRepairPlanServiceEndpointTest 7
+baseline_it_combined: 650  # 本批新增 1 条专属容器 IT（OpsWriterAdminColumnGrantIT，22.85 s）并跑绿；三模块合跑未重跑，下一节点再取真数
+baseline_mallai_pytest: 1366  # 2026-12-14 F-P3-FIX-2 复跑 1366 passed + 33 skipped / 78.60 s，同值；首跑一次 test_ops_diagnosis_eval 字典遍历偶发，单条与第二次全量均绿（本批零 Python 改动）；登记见 docs/decisions.md 的 D117
