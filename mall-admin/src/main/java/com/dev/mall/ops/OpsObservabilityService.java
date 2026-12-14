@@ -3,7 +3,6 @@ package com.dev.mall.ops;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.component.LogStore;
 import com.dev.mall.component.TraceStore;
-import com.dev.mall.controller.OpsObservabilityController;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -31,7 +30,7 @@ import java.util.regex.Pattern;
 @Service
 public class OpsObservabilityService {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(OpsObservabilityService.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger("com.dev.mall.controller.OpsObservabilityController");
     private static final String SCHEMA_VERSION = "v1";
     private static final Pattern TRACE_ID_PATTERN = Pattern.compile("^[0-9a-f]{16}([0-9a-f]{16})?$");
 
@@ -283,7 +282,7 @@ public class OpsObservabilityService {
      */
     public CommonResult<Map<String, Object>> traceSpanWaterfall(String kind, String traceId) {
         Map<String, Object> data = envelope();
-        String normalized = OpsObservabilityController.normalizeSpanKind(kind);
+        String normalized = OpsViewNormals.normalizeSpanKind(kind);
         if (normalized == null) {
             return CommonResult.failed(400L, "SPAN_KIND_INVALID", data);
         }
@@ -303,8 +302,8 @@ public class OpsObservabilityService {
         }
         data.put("trace_kind", normalized);
         data.put("trace_id", traceId);
-        data.put("spans", OpsObservabilityController.shapeWaterfall(rows));
-        data.put("status_summary", OpsObservabilityController.statusSummary(rows));
+        data.put("spans", OpsViewNormals.shapeWaterfall(rows));
+        data.put("status_summary", OpsViewNormals.statusSummary(rows));
         return CommonResult.success(data);
     }
 

@@ -6,6 +6,7 @@ import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.dto.UserDto;
 import com.dev.mall.component.OpsPermissionChecker;
 import com.dev.mall.ops.OpsDiagnosisService;
+import com.dev.mall.ops.OpsViewNormals;
 import com.dev.mall.service.UmsAdminService;
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
@@ -159,10 +160,7 @@ public class OpsDiagnosisController {
      * <p>F-P3-3 起业务类在取消结果码未登记时调用本方法；方法仍是纯函数，单元测试直接钉它的五种输入。
      */
     public static String cancelUnmappedResultMessage(String resultCode, String reason) {
-        String head = (resultCode == null || resultCode.isEmpty()) ? "WRITE_FAILED" : resultCode;
-        String detail = (reason == null || reason.isEmpty())
-                ? "ops_request_cancel 返回未登记结果" : reason;
-        return head + "：" + detail;
+        return OpsViewNormals.cancelUnmappedResultMessage(resultCode, reason);
     }
 
     // ------------------------------------------------------------------ 签发 SSE 短期票（POST）

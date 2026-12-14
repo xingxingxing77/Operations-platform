@@ -43,7 +43,7 @@ import java.util.TreeSet;
 @Service
 public class OpsDashboardService {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(OpsDashboardService.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger("com.dev.mall.controller.OpsDashboardController");
 
     private static final ObjectMapper JSON = new ObjectMapper();
 

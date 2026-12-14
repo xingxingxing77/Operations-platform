@@ -414,3 +414,12 @@ python -m jobs.ops_metrics_snapshot --loop --interval 60 --write
 **2026-12-07 真栈读数**：匿名 401；带令牌 200 / 3.8 ms；`http.total=31 / histogram_samples=31 / p95=100 ms / p99=100 ms`；
 Druid `active=0 pooling=5 max=20`；GC G1 Young 32 次 / 168 ms；`executors=[applicationTaskExecutor]`；`missing=["mq"]`；
 `completeness=complete`；采集 `--once --write` 700 ms，写 1 行可回读。
+
+## 运维业务层的 logger 名（2026-12-14 F-P3-FIX-3a）
+
+`com.dev.mall.ops` 下的 5 个业务类（可观测 / 总览 / 诊断 / 事件 / 修复计划）的 logger 名**沿用旧接口类全名**：
+`com.dev.mall.controller.OpsObservabilityController`、`OpsDashboardController`、`OpsDiagnosisController`、
+`OpsIncidentController`、`OpsRepairPlanController`。它们没有改用自己的类名。
+
+原因：拆三层后日志类别名若跟着改成业务类，现网按旧类名过滤/告警的配置会漏。`OpsLoggerNameTest` 用反射读回
+logger 名并逐条钉住；以后新增业务类要么沿用旧接口类名，要么同步改过滤配置，⛔ 不许默默改名。

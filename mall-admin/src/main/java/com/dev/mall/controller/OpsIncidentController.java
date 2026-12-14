@@ -6,6 +6,7 @@ import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.dto.UserDto;
 import com.dev.mall.component.OpsPermissionChecker;
 import com.dev.mall.ops.OpsIncidentService;
+import com.dev.mall.ops.OpsViewNormals;
 import com.dev.mall.service.UmsAdminService;
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
@@ -166,21 +167,7 @@ public class OpsIncidentController {
      * 未登记的值返回 null。业务类在证据整形时调用本方法（与 F-P3-1/F-P3-3 的静态纯函数同口径）。
      */
     public static String kindOf(Object sourceType) {
-        if (!(sourceType instanceof Number)) {
-            return null;
-        }
-        switch (((Number) sourceType).intValue()) {
-            case 1:
-                return "db_snapshot";
-            case 2:
-                return "external_api";
-            case 3:
-                return "rag";
-            case 4:
-                return "audit";
-            default:
-                return null;
-        }
+        return OpsViewNormals.kindOf(sourceType);
     }
 
     /** 审计 actor 的统一拼法：只从接口类拿到的登录用户 id 生成，不读请求体。 */

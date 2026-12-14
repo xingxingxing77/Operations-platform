@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟡 F-P3-FIX 重构隐患统一修复（进行中）：FIX-1（R06/R02）、FIX-2（R04/R05/R14）已完成；下一批 FIX-3（R07/R11/R08/R09），之后进 Redis 线
-last_run: 2026-12-14 F-P3-FIX-2（R04 事件三支 + R05 列级授权探针 + R14 只读口/驳回契约）
-last_result: ✅ 新增 3 个测试类 12 条（事件恢复 4 + 只读口/驳回 7 + ops_writer_admin 列级授权探针 1）；变异 8 发全部命中（R04 四发、R14 三发、R05 一发），逐字恢复；门禁 872（861+11）；pytest 1366+33/78.60 s（首跑一次 test_ops_diagnosis_eval 字典遍历偶发，单条与第二次全量均绿；零 Python 改动）；台账 R04/R05/R14 FIXED
-next_run_hint: F-P3-FIX-3：R07 反向依赖收口（业务类引用的接口类静态函数/常量搬到 com.dev.mall.ops，接口类保留委托）→ R11 文案/常量归位 → R08 日志类名与现网过滤对齐 → R09 JSON 快照工装；每条带自己的测试与变异证明，⛔ 不混成一次大改
-baseline_gate: 872  # 2026-12-14 F-P3-FIX-2 现跑 872（common 54 + admin 408 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS，日志 .qoder-tmp/fp3fix/gate3.log）；+11 = OpsIncidentServiceRecoveryTest 4 + OpsRepairPlanServiceEndpointTest 7
-baseline_it_combined: 650  # 本批新增 1 条专属容器 IT（OpsWriterAdminColumnGrantIT，22.85 s）并跑绿；三模块合跑未重跑，下一节点再取真数
-baseline_mallai_pytest: 1366  # 2026-12-14 F-P3-FIX-2 复跑 1366 passed + 33 skipped / 78.60 s，同值；首跑一次 test_ops_diagnosis_eval 字典遍历偶发，单条与第二次全量均绿（本批零 Python 改动）；登记见 docs/decisions.md 的 D117
+cursor: 🟡 F-P3-FIX 重构隐患统一修复（进行中）：FIX-1（R06/R02）、FIX-2（R04/R05/R14）、FIX-3a（R07/R11/R08）已完成；下一批 FIX-3b（R09 JSON 快照工装），之后进 Redis 线
+last_run: 2026-12-14 F-P3-FIX-3a（R07 分层依赖 + R08 日志名 + R11 协议文案）
+last_result: ✅ 新建 OpsViewNormals 收 6 个纯函数、4 个接口类保留同名委托，ops→controller 代码引用归零；5 个业务类 logger 名沿用旧接口类全名；取消协议中文文案改由业务层还原。新增 6 条测试（分层 2 + 日志名 1 + 协议文案 3）；变异 3 发全部命中并逐字恢复；门禁 878（872+6）；pytest 1366+33/78.33 s；台账 R07/R11/R08 FIXED
+next_run_hint: F-P3-FIX-3b（R09）：加 JSON 快照工装，固定夹具下抓 4 个类（可观测/总览/事件/诊断）的返回体，除时间戳外逐字节比对；先做快照生成与空 diff，再做「故意改一个字段必报差异」的变异；不动业务行为
+baseline_gate: 878  # 2026-12-14 F-P3-FIX-3a 现跑 878（common 54 + admin 414 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS，日志 .qoder-tmp/fp3fix/gate4.log）；+6 = OpsLayerDependencyGateTest 2 + OpsLoggerNameTest 1 + OpsDiagnosisCancelProtocolTest 3
+baseline_it_combined: 650  # 本批零 SQL/接口行为改动，未重跑三模块合跑，也未重跑连库 IT；下一节点（F-P3-FIX 收口或里程碑）再取真数
+baseline_mallai_pytest: 1366  # 2026-12-14 F-P3-FIX-3a 复跑 1366 passed + 33 skipped / 78.33 s，同值（本批零 Python 改动）；登记见 docs/decisions.md 的 D117

@@ -4,7 +4,6 @@ import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
 import com.dev.mall.common.trace.W3cTraceContext;
-import com.dev.mall.controller.OpsDiagnosisController;
 import com.dev.mall.dto.AiTicketOperatorRequest;
 import com.dev.mall.feign.PortalAiTicketClient;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -46,7 +45,7 @@ import java.util.Map;
 @Service
 public class OpsDiagnosisService {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(OpsDiagnosisService.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger("com.dev.mall.controller.OpsDiagnosisController");
 
     /** 故障事件不存在，返回 404。 */
     private static final IErrorCode INCIDENT_NOT_FOUND = new IErrorCode() {
@@ -355,7 +354,8 @@ public class OpsDiagnosisService {
         try (Connection c = dataSource.getConnection()) {
             OpsDiagnosisRepository.CancelOutcome outcome = repository.requestCancel(c, runId, actor);
             if (outcome.protocolError() != null) {
-                return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED：" + outcome.protocolError()));
+                return ResponseEntity.ok(CommonResult.failed(
+                        "WRITE_FAILED：" + protocolErrorMessage(outcome.protocolError())));
             }
             String resultCode = outcome.resultCode();
             if ("NO_SUCH_RUN".equals(resultCode)) {
@@ -378,10 +378,22 @@ public class OpsDiagnosisService {
                         .body(CommonResult.success(data));
             }
             return ResponseEntity.ok(CommonResult.failed(
-                    OpsDiagnosisController.cancelUnmappedResultMessage(resultCode, outcome.reason())));
+                    OpsViewNormals.cancelUnmappedResultMessage(resultCode, outcome.reason())));
         } catch (SQLException e) {
             LOGGER.error("WRITE_FAILED（ops 诊断面，详见服务端日志）", e);
             return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED"));
+        }
+    }
+
+    /** 取消过程的协议异常：数据层只回稳定码，中文文案在业务层还原（逐字保留既有响应）。 */
+    static String protocolErrorMessage(String code) {
+        switch (code) {
+            case "NO_RESULT_SET":
+                return "ops_request_cancel 未返回结果";
+            case "EMPTY_RESULT_SET":
+                return "ops_request_cancel 结果为空";
+            default:
+                return code;
         }
     }
 

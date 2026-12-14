@@ -3,7 +3,6 @@ package com.dev.mall.ops;
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
-import com.dev.mall.controller.OpsIncidentController;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,7 +40,7 @@ import java.util.Map;
 @Service
 public class OpsIncidentService {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(OpsIncidentService.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger("com.dev.mall.controller.OpsIncidentController");
 
     /** 事件不存在时返回的错误码；下面几个 400 错误码同形，用于把入参校验失败与其它异常区分开。 */
     private static final IErrorCode INCIDENT_NOT_FOUND = new IErrorCode() {
@@ -464,7 +463,7 @@ public class OpsIncidentService {
                 rows = repository.evidence(c, incidentId);
             }
             for (Map<String, Object> row : rows) {
-                row.put("kind", OpsIncidentController.kindOf(row.get("source_type")));
+                row.put("kind", OpsViewNormals.kindOf(row.get("source_type")));
             }
             return CommonResult.success(rows);
         } catch (SQLException e) {

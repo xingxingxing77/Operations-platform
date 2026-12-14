@@ -10,7 +10,6 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
 import com.dev.mall.component.MallAiOpsClient;
 import com.dev.mall.component.OpsRepairGateway;
-import com.dev.mall.controller.OpsRepairPlanController;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.slf4j.Logger;
@@ -63,7 +62,7 @@ import java.util.concurrent.TimeUnit;
 @ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
 public class OpsRepairPlanService {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(OpsRepairPlanService.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger("com.dev.mall.controller.OpsRepairPlanController");
 
     private static final IErrorCode PLAN_NOT_FOUND = new IErrorCode() {
         @Override
@@ -218,7 +217,7 @@ public class OpsRepairPlanService {
             Map<String, Object> data = new LinkedHashMap<>(row);
             data.put("precheck_result_parsed", parseJson(row.get("precheck_result")));
             data.put("verify_result_parsed",
-                    OpsRepairPlanController.normalizeVerifyResult(parseJson(row.get("verify_result"))));
+                    OpsViewNormals.normalizeVerifyResult(parseJson(row.get("verify_result"))));
             data.put("before_state_parsed", parseJson(row.get("before_state")));
             data.put("after_state_parsed", parseJson(row.get("after_state")));
             return CommonResult.success(data);

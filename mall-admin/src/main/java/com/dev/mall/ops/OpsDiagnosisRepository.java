@@ -115,8 +115,8 @@ public class OpsDiagnosisRepository {
      *
      * <p>驱动可能先返回更新计数、再返回过程末尾那条 SELECT，所以保留原来的
      * {@code while (rs == null && cs.getMoreResults())} 循环。结果集为空或没有结果集时
-     * 用 {@link CancelOutcome#protocolError} 表达，业务层据此还原两条固定文案；
-     * 这两条中文文案（“未返回结果”“结果为空”）为逐字保留，暂留在数据层。
+     * 用 {@link CancelOutcome#protocolError} 表达（稳定码 {@code NO_RESULT_SET} / {@code EMPTY_RESULT_SET}）；
+     * 中文文案“未返回结果”“结果为空”由业务层还原，数据层不持有用户可见文案。
      */
     CancelOutcome requestCancel(Connection c, long runId, String actor) throws SQLException {
         try (CallableStatement cs = c.prepareCall("{CALL ops_request_cancel(?, ?)}")) {
@@ -128,11 +128,11 @@ public class OpsDiagnosisRepository {
                 rs = cs.getResultSet(); // 驱动可能先返回更新计数，继续向后取到过程末尾那条 SELECT 结果
             }
             if (rs == null) {
-                return CancelOutcome.failure("ops_request_cancel 未返回结果");
+                return CancelOutcome.failure("NO_RESULT_SET");
             }
             try (ResultSet result = rs) {
                 if (!result.next()) {
-                    return CancelOutcome.failure("ops_request_cancel 结果为空");
+                    return CancelOutcome.failure("EMPTY_RESULT_SET");
                 }
                 return new CancelOutcome(null,
                         result.getString("result_code"),

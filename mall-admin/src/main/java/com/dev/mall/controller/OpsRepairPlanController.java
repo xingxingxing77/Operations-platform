@@ -1,8 +1,6 @@
 package com.dev.mall.controller;
 
 import cn.dev33.satoken.stp.StpUtil;
-import cn.hutool.json.JSONArray;
-import cn.hutool.json.JSONObject;
 
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
@@ -10,6 +8,7 @@ import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.dto.UserDto;
 import com.dev.mall.component.OpsPermissionChecker;
 import com.dev.mall.ops.OpsRepairPlanService;
+import com.dev.mall.ops.OpsViewNormals;
 import com.dev.mall.service.UmsAdminService;
 
 import io.swagger.v3.oas.annotations.Hidden;
@@ -265,18 +264,7 @@ public class OpsRepairPlanController {
      * 以免影响验证器和已有执行记录。
      */
     public static Object normalizeVerifyResult(Object parsed) {
-        if (parsed instanceof JSONArray) {
-            for (Object item : (JSONArray) parsed) {
-                if (item instanceof JSONObject) {
-                    JSONObject obj = (JSONObject) item;
-                    Object raw = obj.get("pass");
-                    if (raw != null && !(raw instanceof Boolean)) {
-                        obj.set("pass", "pass".equalsIgnoreCase(String.valueOf(raw)));
-                    }
-                }
-            }
-        }
-        return parsed;
+        return OpsViewNormals.normalizeVerifyResult(parsed);
     }
 
     /** 解析 If-Match 头中的版本号；支持 W/ 前缀和引号包裹，解析失败返回 null。 */

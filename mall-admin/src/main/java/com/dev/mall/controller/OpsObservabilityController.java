@@ -2,6 +2,7 @@ package com.dev.mall.controller;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.ops.OpsObservabilityService;
+import com.dev.mall.ops.OpsViewNormals;
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -14,12 +15,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 import java.math.BigDecimal;
-import java.sql.Timestamp;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * 可观测读面（L1b/L1c/L1d/L1e/L1f）：订单唯一解析、业务阶段时间线、消息逐次尝试、中间件观察快照、
@@ -43,7 +40,6 @@ import java.util.Set;
 public class OpsObservabilityController {
 
     /** waterfall 的 trace_kind 白名单：与 ops_trace_span.trace_kind 枚举三值对齐（P5-1），新枚举两处同步。 */
-    private static final Set<String> SPAN_KINDS = Set.of("ORDER", "AGENT_RUN", "REPAIR_PLAN");
 
     private final OpsObservabilityService observabilityService;
 
@@ -137,64 +133,21 @@ public class OpsObservabilityController {
 
     /** kind 白名单归一（大小写不敏感）；不在表内返回 null（调用方 400）。 */
     public static String normalizeSpanKind(String kind) {
-        if (kind == null) {
-            return null;
-        }
-        String normalized = kind.trim().toUpperCase();
-        return SPAN_KINDS.contains(normalized) ? normalized : null;
+        return OpsViewNormals.normalizeSpanKind(kind);
     }
 
     /** 瀑布行整形：追加 duration_seconds（end−start 秒，任一端 NULL ⇒ null），其余逐字段透传。 */
     public static List<Map<String, Object>> shapeWaterfall(List<Map<String, Object>> rows) {
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (Map<String, Object> row : rows) {
-            Map<String, Object> span = new LinkedHashMap<>();
-            span.put("span_name", row.get("span_name"));
-            span.put("span_index", row.get("span_index"));
-            span.put("parent_span_id", row.get("parent_span_id"));
-            span.put("start_time", row.get("start_time"));
-            span.put("end_time", row.get("end_time"));
-            span.put("duration_seconds", durationSeconds(row.get("start_time"), row.get("end_time")));
-            span.put("status", row.get("status"));
-            span.put("source_ref", row.get("source_ref"));
-            span.put("derived_at", row.get("derived_at"));
-            out.add(span);
-        }
-        return out;
+        return OpsViewNormals.shapeWaterfall(rows);
     }
 
     /** 按状态计数（PENDING/OK/SKIPPED/MISSING/FAILED 只出现非零键）。 */
     public static Map<String, Integer> statusSummary(List<Map<String, Object>> rows) {
-        Map<String, Integer> summary = new LinkedHashMap<>();
-        for (Map<String, Object> row : rows) {
-            String status = String.valueOf(row.get("status"));
-            summary.merge(status, 1, Integer::sum);
-        }
-        return summary;
+        return OpsViewNormals.statusSummary(rows);
     }
 
     /** end−start 的秒数（BigDecimal 定标 3 位毫秒，无浮点尾数）；任一端 NULL 返回 null（缺段不编 0）。 */
     public static BigDecimal durationSeconds(Object start, Object end) {
-        Long from = epochMillis(start);
-        Long to = epochMillis(end);
-        return (from == null || to == null) ? null : BigDecimal.valueOf(to - from, 3);
-    }
-
-    /**
-     * 时间值统一取毫秒：MySQL Connector/J 8 对 DATETIME 的 {@code getObject} 回 {@link LocalDateTime}
-     * （TIMESTAMP 回 {@link Timestamp}），两型都接——instanceof 只认 Timestamp 会让 duration 恒 null
-     * （OpsTraceSpanWaterfallIT 首跑现证）。认不出的型回 null（不猜）。
-     */
-    private static Long epochMillis(Object value) {
-        if (value instanceof Timestamp ts) {
-            return ts.getTime();
-        }
-        if (value instanceof java.time.LocalDateTime ldt) {
-            return Timestamp.valueOf(ldt).getTime();
-        }
-        if (value instanceof java.time.OffsetDateTime odt) {
-            return odt.toInstant().toEpochMilli();
-        }
-        return null;
+        return OpsViewNormals.durationSeconds(start, end);
     }
 }
