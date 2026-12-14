@@ -158,6 +158,76 @@ class OpsResponseSnapshotTest {
         assertSnapshot("diagnosis-detail", service.detail(9L));
     }
 
+    @Test
+    @DisplayName("事件列表 · list：分页字段与行字段")
+    void incidentListSnapshot() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection conn = mock(Connection.class);
+        OpsIncidentRepository repository = mock(OpsIncidentRepository.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(repository.countIncidents(eq(conn), any(), any())).thenReturn(1L);
+        when(repository.listIncidents(eq(conn), any(), any(), eq(20), eq(0)))
+                .thenReturn(List.of(map("id", 5L, "incident_no", "INC-1", "status", 2,
+                        "severity", 2, "title", "probe", "create_time", Timestamp.valueOf("2026-12-14 09:00:00"))));
+
+        assertSnapshot("incident-list",
+                new OpsIncidentService(dataSource, repository).list(null, null, null, null, null, 1, 20));
+    }
+
+    @Test
+    @DisplayName("事件证据 · evidence：source_type 派生成 kind")
+    void incidentEvidenceSnapshot() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection conn = mock(Connection.class);
+        OpsIncidentRepository repository = mock(OpsIncidentRepository.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(repository.incidentIdByNo(conn, "INC-1")).thenReturn(Map.of("id", 5L));
+        Timestamp createdAt = Timestamp.valueOf("2026-12-14 09:00:00");
+        when(repository.evidence(conn, 5L)).thenReturn(List.of(
+                map("id", 11L, "source_type", 1, "payload", "{}", "create_time", createdAt),
+                map("id", 12L, "source_type", 2, "payload", "{}", "create_time", createdAt)));
+
+        assertSnapshot("incident-evidence",
+                new OpsIncidentService(dataSource, repository).evidence("INC-1"));
+    }
+
+    @Test
+    @DisplayName("事件审计 · audit：审计行字段")
+    void incidentAuditSnapshot() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection conn = mock(Connection.class);
+        OpsIncidentRepository repository = mock(OpsIncidentRepository.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(repository.incidentIdByNo(conn, "INC-1")).thenReturn(Map.of("id", 5L));
+        when(repository.audit(conn, 5L)).thenReturn(List.of(
+                map("id", 21L, "actor", "op", "action", "CREATE",
+                        "before_state", null, "after_state", "OPEN",
+                        "create_time", Timestamp.valueOf("2026-12-14 09:00:00"))));
+
+        assertSnapshot("incident-audit",
+                new OpsIncidentService(dataSource, repository).audit("INC-1"));
+    }
+
+    @Test
+    @DisplayName("诊断 agents · agents：事件拼装的 Agent 列表")
+    void diagnosisAgentsSnapshot() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection conn = mock(Connection.class);
+        OpsDiagnosisRepository repository = mock(OpsDiagnosisRepository.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(repository.runExists(conn, 9L)).thenReturn(true);
+        Timestamp startedAt = Timestamp.valueOf("2026-12-14 10:00:00");
+        Timestamp finishedAt = Timestamp.valueOf("2026-12-14 10:00:05");
+        when(repository.events(conn, 9L)).thenReturn(List.of(
+                map("event_type", "agent.started", "create_time", startedAt,
+                        "payload", "{\"agentId\":\"a1\",\"role\":\"INVESTIGATOR\",\"taskId\":\"t1\"}"),
+                map("event_type", "agent.completed", "create_time", finishedAt,
+                        "payload", "{\"agentId\":\"a1\",\"status\":\"OK\"}")));
+
+        assertSnapshot("diagnosis-agents",
+                new OpsDiagnosisService(dataSource, repository, mock(PortalAiTicketClient.class), null).agents(9L));
+    }
+
     // ------------------------------------------------------------------
     // 快照读写与时间字段掩码
     // ------------------------------------------------------------------

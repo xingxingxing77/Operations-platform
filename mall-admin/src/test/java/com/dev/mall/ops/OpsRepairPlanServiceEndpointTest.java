@@ -21,6 +21,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -38,6 +40,7 @@ class OpsRepairPlanServiceEndpointTest {
     private Connection connection;
     private OpsRepairPlanRepository repository;
     private ActionRegistry actionRegistry;
+    private OpsRepairGateway gateway;
     private OpsRepairPlanService service;
 
     @BeforeEach
@@ -46,9 +49,10 @@ class OpsRepairPlanServiceEndpointTest {
         connection = mock(Connection.class);
         repository = mock(OpsRepairPlanRepository.class);
         actionRegistry = mock(ActionRegistry.class);
+        gateway = mock(OpsRepairGateway.class);
         when(dataSource.getConnection()).thenReturn(connection);
         service = new OpsRepairPlanService(dataSource, repository,
-                mock(OpsRepairGateway.class), actionRegistry, mock(MallAiOpsClient.class),
+                gateway, actionRegistry, mock(MallAiOpsClient.class),
                 new ObjectMapper(), mock(StringRedisTemplate.class), 1, 30, 30, 300);
     }
 
@@ -166,6 +170,37 @@ class OpsRepairPlanServiceEndpointTest {
                 .containsEntry("stale_minutes", 30)
                 .containsEntry("grace_minutes", 30);
         assertThat((List<?>) r.getData().get("actions")).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("预检成功：检查全过 ⇒ 签发令牌并推进到 AWAITING_APPROVAL")
+    void precheckSuccessIssuesTokenAndAdvancesPlan() throws Exception {
+        Map<String, Object> plan = new LinkedHashMap<>();
+        plan.put("id", 7L);
+        plan.put("action", "reconcile_order_payment");
+        plan.put("status", 1);
+        plan.put("version", 1);
+        plan.put("incident_status", 2);
+        plan.put("preconditions", "[]");
+        when(repository.readPlanRow(connection, 7L)).thenReturn(plan);
+        when(actionRegistry.list()).thenReturn(List.of(
+                Map.of("name", "reconcile_order_payment", "enabled", true, "status", "demo")));
+        when(actionRegistry.approvalRequired("reconcile_order_payment")).thenReturn(true);
+        when(gateway.commandDigest(7L, "reconcile_order_payment")).thenReturn("digest-0123456789");
+        when(repository.transitionPlan(connection, 7L, 1, 2, "op", "预检通过：计划进入 PRECHECKED"))
+                .thenReturn(Map.of("result_code", "TRANSITIONED"));
+        when(repository.transitionPlan(connection, 7L, 2, 3, "op", "预检通过：提交审批（发资格位）"))
+                .thenReturn(Map.of("result_code", "TRANSITIONED"));
+        when(gateway.signPrecheck(eq(7L), eq(1), anyLong())).thenReturn("pc-1");
+
+        CommonResult<Map<String, Object>> r = service.precheck(7L, "req-1", "op");
+
+        assertThat(r.getCode()).isEqualTo(200);
+        assertThat(r.getData())
+                .containsEntry("precheck_id", "pc-1")
+                .containsEntry("passed", true)
+                .containsEntry("status_name", "AWAITING_APPROVAL")
+                .containsEntry("version", 1);
     }
 
     @Test

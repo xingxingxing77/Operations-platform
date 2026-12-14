@@ -40,7 +40,7 @@ import java.util.Map;
  * 调用方必须先过 {@code OpsPermissionChecker.Kind.EXECUTE} 资源位。
  *
  * <p>事务边界与拆分前一致：建 run 的三个写落在同一个连接、同一个提交点；唯一键冲突时先回滚再回读
- * 先到者。提交/回滚的既有写法原样保留（包括 {@code finally} 恢复 autoCommit），不在此批顺手改。
+ * 先到者。失败路径先 {@code rollback} 再恢复自动提交（2026-12-13 批后修复），正常路径的提交点不变。
  */
 @Service
 public class OpsDiagnosisService {
@@ -203,7 +203,7 @@ public class OpsDiagnosisService {
 
     /**
      * 写入创建运行的审计行。操作人只从接口类传入的登录身份取，不读请求体；与运行记录同一提交点。
-     * 既有 autoCommit 写法原样保留，审计失败路径的提交语义不在本批改动。
+     * 审计失败时由外层统一 {@code rollback}（2026-12-13 批后修复），本方法不提交。
      */
     private void insertCreateAudit(Connection c, long incidentId, String incidentNo, long runId, String actor)
             throws SQLException {

@@ -2170,7 +2170,7 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  ('ops_writer_admin','ops_repair_execution','fence','Update','present','G-48 列级 UPDATE'),
  -- 🔴 MO-M5e（D92 第五轮）：admin 建 run 的列级 INSERT（镜像 G-24）——present 是阳性对照，
  --    与同列 status/Insert=absent 并存不矛盾（同列不同 pchannel：建得出行 ≠ 能指定状态/预算初值）。
- ('ops_writer_admin','ops_diagnosis_run','incident_id','Insert','present','G-85 列级 INSERT（Controller 建 run 只带 incident_id）'),
+ ('ops_writer_admin','ops_diagnosis_run','incident_id','Insert','present','G-85 列级 INSERT（Controller 建 run 带 incident_id/trace_id/queue_deadline_at/convergence_deadline_at 四列）'),
  ('ops_writer_admin','ops_diagnosis_run','status','Insert','absent','DDL 默认 1 QUEUED（G-85 不含 status）'),
  -- 🔴 MO-D104-5：admin 想取消也**直写不动** status ⇒ 取消只能走 §3.8 那枚受控过程（本行就是那条前提的现证）
  ('ops_writer_admin','ops_diagnosis_run','status','Update','absent','ops_request_cancel（取消请求）/ ops_run_lifecycle（worker 收口）'),

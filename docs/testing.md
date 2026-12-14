@@ -1295,7 +1295,7 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 
 ## 165. 运维读面返回体快照（2026-12-14，F-P3-FIX-3b）
 
-`OpsResponseSnapshotTest`（mall-admin，不连库）用固定夹具抓四个读面的完整返回体：可观测 trace 瀑布、总览 dashboard、事件详情、诊断详情。快照文件在 `mall-admin/src/test/resources/ops-snapshots/`；对象键按字典序，名字以 `_at` / `_time` 结尾且非 null 的值统一写成 `<time>`（null 与有值的差异仍会被抓到）。
+`OpsResponseSnapshotTest`（mall-admin，不连库）用固定夹具抓八个读面的完整返回体：可观测 trace 瀑布、总览 dashboard、事件详情、诊断详情、事件列表、事件证据、事件审计轨迹、诊断 agents。快照文件在 `mall-admin/src/test/resources/ops-snapshots/`；对象键按字典序，名字以 `_at` / `_time` 结尾且非 null 的值统一写成 `<time>`（null 与有值的差异仍会被抓到）。
 
 更新快照（先确认字段变化是有意的）：
 
@@ -1303,7 +1303,7 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 OPS_SNAPSHOT_UPDATE=1 mvn -o -pl mall-admin test -Dtest=OpsResponseSnapshotTest
 ```
 
-边界：F-P3 拆分已经完成，没有"拆前"基线；快照锁的是当前形状，防未来回归。只覆盖 4 个代表端点，不是全部读口；键排序后不校验插入顺序。读数：门禁 **882**（878 + 4）。
+边界：F-P3 拆分已经完成，没有"拆前"基线；快照锁的是当前形状，防未来回归。覆盖 8 个代表端点，不是全部读口；键排序后不校验插入顺序。读数：门禁 **893**（882 + 6 条事务运行时 + 4 条快照 + 1 条预检 = 893）。
 
 ## 73. mall-ai 第三条基线 522 → **541**：基准索引接缝与灌载器（批253a · 假传输 + 真 ollama 两侧验）
 

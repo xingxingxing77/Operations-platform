@@ -1,0 +1,17 @@
+{
+  "code" : 200,
+  "message" : "操作成功",
+  "data" : [ {
+    "create_time" : "<time>",
+    "id" : 11,
+    "kind" : "db_snapshot",
+    "payload" : "{}",
+    "source_type" : 1
+  }, {
+    "create_time" : "<time>",
+    "id" : 12,
+    "kind" : "external_api",
+    "payload" : "{}",
+    "source_type" : 2
+  } ]
+}

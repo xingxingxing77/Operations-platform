@@ -34,8 +34,8 @@ import java.util.Map;
  * 调用方必须先过 {@code OpsPermissionChecker.Kind.EXECUTE} 资源位。
  *
  * <p>事务边界与拆分前一致：报障的「事件 + 证据 + 审计」、关单的「条件更新 + 审计」落在同一个
- * 连接、同一个提交点；提交/回滚的既有写法原样保留（包括 {@code finally} 恢复 autoCommit），
- * 不在此批顺手改。读口按原来的粒度逐查询各开一条连接。
+ * 连接、同一个提交点；失败路径先 {@code rollback} 再恢复自动提交（2026-12-13 批后修复），
+ * 正常路径的提交点不变。读口按原来的粒度逐查询各开一条连接。
  */
 @Service
 public class OpsIncidentService {

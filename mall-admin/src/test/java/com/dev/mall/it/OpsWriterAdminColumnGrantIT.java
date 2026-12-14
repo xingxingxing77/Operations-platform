@@ -80,6 +80,17 @@ class OpsWriterAdminColumnGrantIT {
                     }
                 }
 
+                // 允许：G-85 的列级 INSERT —— 与产品建 run 的 4 列逐列相同
+                // （incident_id / trace_id / queue_deadline_at / convergence_deadline_at）
+                try (PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO ops_diagnosis_run (incident_id, trace_id, queue_deadline_at, convergence_deadline_at)"
+                                + " VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 120 SECOND),"
+                                + " DATE_ADD(NOW(), INTERVAL 125 SECOND))")) {
+                    ps.setLong(1, incidentId);
+                    ps.setString(2, "grant-probe-trace");
+                    assertThat(ps.executeUpdate()).as("允许的建 run 4 列 INSERT 必须成功").isEqualTo(1);
+                }
+
                 // 允许：G-49 表级 INSERT（审计只增不改）
                 try (PreparedStatement ps = c.prepareStatement(
                         "INSERT INTO ops_audit_event (incident_id, actor, action, before_state, after_state,"
