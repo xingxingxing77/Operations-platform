@@ -195,7 +195,8 @@ mall:
     # 批326 · RL3 第二层「乙」：`/admin/login` 的 **Redis 多维权**（D101 设计/爆炸半径表）。
     # 固定窗内三维计数：账号 / 对端 IP / IP+账号；任一维越线 ⇒ 真 HTTP 429 + code:42901（D18 句柄）。
     # 🔴 fail-open：Redis 不可达 ⇒ 放行 + WARN（退化成第一层 Sentinel 每对端 20/s）——登录口不许被缓存面拖死。
-    # 🔴 计数落独立 logical DB 5（sa-token 在 DB 0）；⛔ 运维纪律禁 FLUSH（见 D101）。
+    # 🔴 计数落独立 logical DB 5（sa-token 会话在 DB 10，2026-12-14 R-P0 实测：`Authorization:login:*` /
+    #    `Authorization:memberLogin:*` 各 2 枚，db0 为 0）；⛔ 运维纪律禁 FLUSH（见 D101）。
     # 缺省 10/40/5 是保守起点、运维可调（可复议）；单维 <=0 = 关该维（只停判定，计数照走）。
     login-rate-limit:
       # 🔴 批326 活体现证：不设命令超时 ⇒ Redis 停服时登录请求挂到 Lettuce 默认 60 s。

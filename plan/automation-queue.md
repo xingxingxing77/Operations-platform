@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟢 F 线全部收口（F-P3-FIX 审查补强 R15/R16/R17 已验；R18 报障回读 OPEN 待裁决、不阻塞）；下一项 R-P0（Redis 线盘点与拍板）
-last_run: 2026-12-14 F-P3-FIX 审查补强连库复验（R15 + 预检 + 事件/诊断）
-last_result: ✅ Docker 管理员重启 WSLService 后恢复 27.5.1；R15 建 run 4 列 1 条 / 19.39 s、预检 7 条 / 44.82 s、事件写 10 + 关单 8 + 诊断 15，合计 41 条连库全绿；R15 删 trace_id 授权变异红（INSERT denied）；门禁 893、pytest 1366+33/79.16 s 照引；台账 R15/R16/R17 FIXED，R18 OPEN
-next_run_hint: R-P0：对 127.0.0.1:6379 原生 Redis 重跑只读探针（内存上限/淘汰策略/追加日志三读 + 会话落哪个逻辑库 + Redis 连不上时带登录态请求的表现），落盘读数；只发只读命令，实例配置只出变更单。R18（报障回读在提交后）待用户裁决，不阻塞 R-P0
-baseline_gate: 893  # 2026-12-14 F-P3-FIX 审查补强现跑 893（common 54 + admin 429 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS，日志 .qoder-tmp/fp3fix/gate7.log）；+11 = 事务运行时 6 + 快照 4 + 预检 1
-baseline_it_combined: 650  # 本批跑 41 条定向连库 IT（R15 1 + 预检 7 + 事件/诊断 33），不是三模块合跑；合跑仍待节点（R-P0 收口或 R 线里程碑）
+cursor: 🟢 R-P0 已收口（会话落 db10 实测、三读一致、Redis 不可用已是明确文案、三条新建议维持不采用）；下一项 R-P1（mall-common 共享严格缓存组件）
+last_run: 2026-12-14 R-P0 盘点与拍板（原生 Redis 只读探针 + 两次登录会话落库 + Redis 指死口实测）
+last_result: ✅ 三读 maxmemory=0 / noeviction / appendonly=no 与 12-12 逐项一致（db10 20 键）；登录 admin=test + member=b1probea 后 db10 20→24 键、新增 4 枚 Authorization:login|memberLogin:*、db0 satoken=0 ⇒ 会话在 db10，application.yml:198 注释已改；portal 指死口后带令牌 = code:500「服务暂时不可用」（0.16 s），无令牌仍 401、公共口正常 ⇒ R-P4 无需改文案；三条新建议维持方案总览 4.9 不采用；零代码（仅注释），门禁 893 / pytest 1366+33 照引
+next_run_hint: R-P1：mall-common 新增 cache 包（信封、严格读取、锁+令牌释放、回源名额 32 满了直查库并告警、事务提交后失效、按业务名指标、不写类名）；12 条判据 + 6 发变异；动过 mall-common 后先停下游 JVM 再 mvn -o install -pl mall-common,mall-mbg。R18 待用户裁决、不阻塞
+baseline_gate: 893  # R-P0 为零代码批（仅 yml 注释）照引；上一枪 2026-12-14 审查补强现跑 893（common 54 + admin 429 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS，日志 .qoder-tmp/fp3fix/gate7.log）；+11 = 事务运行时 6 + 快照 4 + 预检 1
+baseline_it_combined: 650  # R-P0 未跑（零代码）；上一枪 41 条定向连库 IT（R15 1 + 预检 7 + 事件/诊断 33）不是三模块合跑；合跑推到 R-P1/R-P2 有代码改动或里程碑节点
 baseline_mallai_pytest: 1366  # 2026-12-14 审查补强复跑 1366 passed + 33 skipped / 79.16 s，同值（零 Python 改动）；登记见 docs/decisions.md 的 D117

@@ -28,3 +28,11 @@
   - **M2 摘抖动** → 恰红③（TTL 恒等于基准的防恒等断言）。
   - **M3 摘锁** → 首跑**全绿**，判出④的牙在"双检"上而非锁上（变异只摘锁时双检仍兜住"读他人结果"）⇒ 补⑥（咬"锁被占时不得自行重建写缓存"）后重跑恰红⑥。这一发是 §6.2"变异仍全绿=断言恒真"的当批现证：锁与双检各有分工，④+⑥ 合起来才咬住互斥语义。
 - 门禁 **810 → 816**（+6 全属新类；`mvn -o test` BUILD SUCCESS / 33.731s；分模块 common 54 + admin 368 + search 48 + portal 330 + gateway 16，F=E=skip=0，surefire XML 逐模块求和核对）。
+
+## 4. Redis 不可用时的真实行为（2026-12-14 R-P0 实测）
+
+- **场景**：共用 Redis 不停服，只把 portal 的 `spring.data.redis.port` 指到无人监听的 6390（等价于 Redis 连不上）。
+- **带登录态旧令牌**：`GET /sso/info`、`GET /cart/list` → HTTP **200** + `{"code":500,"message":"服务暂时不可用，请稍后重试"}`，耗时 0.02~0.16 s；服务端日志 `外部依赖不可用 type=org.springframework.data.redis.RedisConnectionFailureException`。
+- **对照**：不带令牌 → `code:401 暂未登录或token已经过期`（没有被误判成"服务暂时不可用"）；公共接口照常 `code:200`。
+- **口径来源**：`mall-common/.../GlobalExceptionHandler.java:35、52-57` 把 Redis 连接失败/命令超时等外部依赖异常统一映射成固定文案（不回显连接串、端口）。⇒ 运维和前端看到这个码时，先查 Redis 可达性，不要读成业务失败。
+- **为什么身份缓存不加进程内本地缓存**（2026-12-12 拍板、本次实测佐证）：登录会话本身存在 Redis，Redis 不可用时请求先卡在会话读取；本地身份缓存救不了这种故障，反而会让停用/登出延迟生效。
