@@ -48,3 +48,12 @@
 - **失效时机**：`invalidateAfterCommit` 只缩小竞态窗口，**不能**消除「读线程查完库 → 写侧失效 → 读线程把旧值写回」这一窗口；彻底堵靠版本号（R-P6）。
 - **使用约定**：同一业务名必须始终用同一套参数（名额上限只按第一次创建的生效，后面的静默忽略）。
 - **证据**：判据与修复前红读数在 `方案/02-已完成项证据归档.md` 的 R-P1 补强段；日志 `.qoder-tmp/rp1fix/`。
+
+## 6. 后台用户缓存已迁到共享组件（R-P2，2026-12-14）
+
+- **现状**：`UmsAdminCacheServiceImpl` 只剩键映射（编号转字符串）与基准有效期（`redis.expire.common`），读穿/空值标记/互斥/抖动/回源名额全部走 `StrictCacheClient`。**§2、§3 描述的是迁移前的旧实现**，留作历史；R-P5 会按现状重写本文件。
+- **键**：`mall-dev:cache:admin:<编号>`（旧 `mall-dev:ums:admin:<编号>` 不再写入，靠自身 TTL 自然过期；不做批量删除）。
+- **旧缺陷消失**：迁移前重建结束在 `finally` 里直接 `DEL` 锁，不认锁的持有者；现在释放由组件脚本比对令牌，只删自己那把。
+- **失效时机**：四个调用点（`UmsAdminServiceImpl` 的 `update`/`delete`/`updatePassword`/`logout`）当前都没有 `@Transactional`，实际行为是"立刻失效"；统一走 `invalidateAfterCommit` 是为将来加事务兜底。
+- **实测**：单测 7/7（原 6 条经组件 + "别人的锁不碰"）；`AdminAuthGuardIT` 9 + `AdminSessionGuardIT` 5 全绿；活体四条（键与 TTL、锁出现又消失、改资料删键、登出删键）见 `方案/02` 的 R-P2 段。
+- **已知边界**：活体面无法构造"会话里的编号在库里不存在"（能登录的账号必在库），空值标记只能由单测证明。
