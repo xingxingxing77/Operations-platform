@@ -77,3 +77,30 @@ python document/sh/native-to-docker-backup.py
 - N5 最终备份清单：`H:\mall-cloud-backup\2026-11-24\native-after\docker-backup-1795500004.json`
 - N5 完整备份日志：`H:\mall-cloud-backup\2026-11-24\native-after\docker-backup-final-2026-11-24.log`
 - N5 MySQL 逐表内容对账：`H:\mall-cloud-backup\2026-11-24\native-after\mysql-backup-parity-2026-11-24.json`
+
+## 7. Redis 实例配置变更单（R-P4-1，2026-12-14 出单；待用户执行）
+
+> 对象：本机**原生** Redis（`127.0.0.1:6379`，配置文件 `F:\Redis\redis.conf`）。⚠️ 不是 Docker 那套 `cm-redis`/`bk-redis`，容器侧本轮不动。
+> 为什么要改：现在无上限、`noeviction`、只做 RDB 快照 —— 内存满了写入直接失败，崩溃最多丢 15 分钟；改为有上限、只淘汰带过期时间的旧键、开 AOF，把"满了写不进"和"崩溃丢一段"两个风险降下来。
+
+**要改的四项**（配置文件里逐行改，改完重启原生 redis-server 生效）：
+
+| 项 | 现在 | 改成 | 配置写法 |
+|---|---|---|---|
+| 内存上限 | 未设（`maxmemory=0`） | 256MB | 新增一行 `maxmemory 256mb` |
+| 淘汰策略 | `noeviction` | `volatile-lru` | 新增一行 `maxmemory-policy volatile-lru` |
+| 追加日志 | `appendonly no`（第 29 行） | `appendonly yes` | 改第 29 行 |
+| 密码 | 未设 | 由用户定值 | 新增一行 `requirepass <口令>`；⛔ 口令不写进本仓、不进对话 |
+
+- 改前先记一份原文件：`copy F:\Redis\redis.conf F:\Redis\redis.conf.bak-20261214`。
+- 改完停掉原生 redis-server（**只停这个进程，不动 Docker 引擎**），用同一份配置重启；开 AOF 后首次启动会在 `F:\Redis` 生成 `appendonly.aof`（RDB 快照保留，双写）。
+- 验收（只读）：跑 `python .qoder-tmp/redis-plan/probe_native_redis.py`，三条读数应为 `maxmemory=268435456`、`maxmemory-policy=volatile-lru`、`appendonly=yes`；`aof_enabled=1`，重写结束后 `aof_rewrite_in_progress=0`。
+- 设了密码之后：本项目读环境变量 `MALL_REDIS_PASSWORD`（`application.yml:50` / `:56` 已有 `${MALL_REDIS_PASSWORD:}`，⛔ 不补默认值）；本机 dev 的 Nacos dataId 里该键目前显式为空，需要用户把值填进 Nacos/环境变量。别的项目连的是 0/1/2/3/15 号库，也要同步改连接配置。
+
+**必须让用户知道的三件事**：
+
+1. **别的项目的键一枚都淘汰不了**：0 号库现有 12,351 个键，`INFO keyspace` 显示 `expires=0`（全部不带过期时间）；`volatile-lru` 只在"带过期时间的键"里挑，挑不到就报 OOM。所以 1、2、3、15 号库那些练习键同样删不掉。
+2. **256MB 是整个实例的硬上限**：满了之后本项目和别的项目写入都可能失败（报 `OOM command not allowed`），由用户协调（调高上限，或让别的项目清理测试键）。现状实测只用了约 14MB，短期不会撞上，但上限是硬约束。
+3. **设密码的时间由用户定**：这台 Redis 和别的项目共用，设密码后它们都要改连接配置；改的时机会造成别的项目短暂连不上。
+
+**内存告警怎么接**（不塞进 R-P4 的 3.5 天）：后台指标快照 `MetricsSnapshotCollector` 目前只采请求、连接池、线程池、垃圾回收，没有 Redis 内存。接法 = 快照里加"已用内存 / 内存上限"两项，再按检测线现有规则加一条"占比超过 0.7（约 180MB）"；估半天，排在 R-P5 之前另立一小项。
