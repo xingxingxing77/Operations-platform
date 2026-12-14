@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟡 F-P3-FIX 重构隐患统一修复（进行中）：FIX-1（R06/R02）、FIX-2（R04/R05/R14）、FIX-3a（R07/R11/R08）已完成；下一批 FIX-3b（R09 JSON 快照工装），之后进 Redis 线
-last_run: 2026-12-14 F-P3-FIX-3a（R07 分层依赖 + R08 日志名 + R11 协议文案）
-last_result: ✅ 新建 OpsViewNormals 收 6 个纯函数、4 个接口类保留同名委托，ops→controller 代码引用归零；5 个业务类 logger 名沿用旧接口类全名；取消协议中文文案改由业务层还原。新增 6 条测试（分层 2 + 日志名 1 + 协议文案 3）；变异 3 发全部命中并逐字恢复；门禁 878（872+6）；pytest 1366+33/78.33 s；台账 R07/R11/R08 FIXED
-next_run_hint: F-P3-FIX-3b（R09）：加 JSON 快照工装，固定夹具下抓 4 个类（可观测/总览/事件/诊断）的返回体，除时间戳外逐字节比对；先做快照生成与空 diff，再做「故意改一个字段必报差异」的变异；不动业务行为
-baseline_gate: 878  # 2026-12-14 F-P3-FIX-3a 现跑 878（common 54 + admin 414 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS，日志 .qoder-tmp/fp3fix/gate4.log）；+6 = OpsLayerDependencyGateTest 2 + OpsLoggerNameTest 1 + OpsDiagnosisCancelProtocolTest 3
-baseline_it_combined: 650  # 本批零 SQL/接口行为改动，未重跑三模块合跑，也未重跑连库 IT；下一节点（F-P3-FIX 收口或里程碑）再取真数
-baseline_mallai_pytest: 1366  # 2026-12-14 F-P3-FIX-3a 复跑 1366 passed + 33 skipped / 78.33 s，同值（本批零 Python 改动）；登记见 docs/decisions.md 的 D117
+cursor: 🟢 F 线全部收口（F-P3-FIX 14 条隐患全部 FIXED）；下一项 R-P0（Redis 线盘点与拍板，零代码、先跑只读探针）
+last_run: 2026-12-14 F-P3-FIX-3b（R09 运维读面 JSON 快照）
+last_result: ✅ 新增 OpsResponseSnapshotTest 4 条 + 4 份快照（可观测瀑布/总览/事件详情/诊断详情）；对象键排序、时间字段非 null 掩码为 <time>；变异加一个额外字段 → 快照红并列出新增字段，恢复后绿；门禁 882（878+4）；pytest 1366+33/77.63 s；台账 R09 FIXED，F-P3-FIX 全部收口
+next_run_hint: R-P0：对 127.0.0.1:6379 原生 Redis 重跑只读探针（内存上限/淘汰策略/追加日志三读 + 会话落哪个逻辑库 + Redis 连不上时带登录态请求的表现），落盘读数；只发只读命令，实例配置只出变更单，⛔ 不代改
+baseline_gate: 882  # 2026-12-14 F-P3-FIX-3b 现跑 882（common 54 + admin 418 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS，日志 .qoder-tmp/fp3fix/gate6.log）；+4 = OpsResponseSnapshotTest
+baseline_it_combined: 650  # F 线全部收口仍未重跑三模块合跑（本批零 SQL/接口行为改动）；下一个节点（R-P0 收口或 R 线里程碑）再取真数
+baseline_mallai_pytest: 1366  # 2026-12-14 F-P3-FIX-3b 复跑 1366 passed + 33 skipped / 77.63 s，同值（本批零 Python 改动）；登记见 docs/decisions.md 的 D117

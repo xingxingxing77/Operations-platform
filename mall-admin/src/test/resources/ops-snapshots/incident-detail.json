@@ -1,0 +1,29 @@
+{
+  "code" : 200,
+  "message" : "操作成功",
+  "data" : {
+    "incident" : {
+      "create_time" : "<time>",
+      "detected_at" : "<time>",
+      "id" : 5,
+      "incident_no" : "INC-1",
+      "order_sn" : "SN-1",
+      "severity" : 2,
+      "status" : 2,
+      "title" : "probe",
+      "type" : "PAY_ORDER_MISMATCH"
+    },
+    "latest_diagnosis" : {
+      "create_time" : "<time>",
+      "id" : 9,
+      "model_version" : "m1",
+      "status" : 2
+    },
+    "latest_plan" : {
+      "action" : "reconcile_order_payment",
+      "id" : 7,
+      "status" : 3,
+      "version" : 2
+    }
+  }
+}

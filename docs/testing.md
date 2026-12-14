@@ -1293,6 +1293,18 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - 🔴 **既有那四个函数（`recall_at_k` / `mrr` / `evaluate_case` / `aggregate`）一字未动**：它们的读数已进过 `evals/retrieval_report.json` 与批208 的判据，改形状会让旧读数不可比。
 - **一条口径更正随批入账**：1 万条语料上**不封顶**时平均 relevant = **39.7** 条 ⇒ `recall@10` 的**结构性上限只有 0.25**（分母是相关文档总数，`recall_at_k` 的 docstring 早已写明这是口径不是 bug）⇒ 跨配置 A/B 会读不出差别。生成器因此按销量降序封顶 `MAX_RELEVANT_PER_QUERY = 8`（封顶后平均 **5.54**、最大 12）。⛔ 这不是"调数据凑指标"，是把分母压到与 k 同量级；反过来做（放宽 k 去迁就分母）会把召回深度的问题藏起来。
 
+## 165. 运维读面返回体快照（2026-12-14，F-P3-FIX-3b）
+
+`OpsResponseSnapshotTest`（mall-admin，不连库）用固定夹具抓四个读面的完整返回体：可观测 trace 瀑布、总览 dashboard、事件详情、诊断详情。快照文件在 `mall-admin/src/test/resources/ops-snapshots/`；对象键按字典序，名字以 `_at` / `_time` 结尾且非 null 的值统一写成 `<time>`（null 与有值的差异仍会被抓到）。
+
+更新快照（先确认字段变化是有意的）：
+
+```bash
+OPS_SNAPSHOT_UPDATE=1 mvn -o -pl mall-admin test -Dtest=OpsResponseSnapshotTest
+```
+
+边界：F-P3 拆分已经完成，没有"拆前"基线；快照锁的是当前形状，防未来回归。只覆盖 4 个代表端点，不是全部读口；键排序后不校验插入顺序。读数：门禁 **882**（878 + 4）。
+
 ## 73. mall-ai 第三条基线 522 → **541**：基准索引接缝与灌载器（批253a · 假传输 + 真 ollama 两侧验）
 
 - 命令不变：`cd mall-ai && .venv\Scripts\python.exe -m pytest -q` ⇒ **541 passed / 8.30 s**。

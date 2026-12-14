@@ -1,0 +1,43 @@
+{
+  "code" : 200,
+  "message" : "操作成功",
+  "data" : {
+    "diagnosis_runtime" : {
+      "failed" : 1,
+      "runs" : 5
+    },
+    "evaluation_summary" : null,
+    "kpis" : {
+      "active_incidents" : 2,
+      "created_today" : 4,
+      "success_rate" : 0.75
+    },
+    "pipeline_health" : {
+      "mysql" : "ok",
+      "redis" : "ok"
+    },
+    "recent" : [ {
+      "incident_no" : "INC-1",
+      "status" : 2,
+      "title" : "probe"
+    } ],
+    "repair_outcomes" : {
+      "already_paid_other" : 0,
+      "failed" : 1,
+      "inconclusive" : 0,
+      "not_effective" : 0,
+      "total_terminal" : 4,
+      "verified" : 3
+    },
+    "service_health" : [ ],
+    "trend" : [ {
+      "bucket" : "2026-12-14 09:00",
+      "resolved" : 1,
+      "total" : 2
+    } ],
+    "type_distribution" : [ {
+      "count" : 2,
+      "type" : "PAY_ORDER_MISMATCH"
+    } ]
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "code" : 200,
+  "message" : "操作成功",
+  "data" : {
+    "errors" : [ ],
+    "generated_at" : "<time>",
+    "next_cursor" : null,
+    "partial" : false,
+    "schema_version" : "v1",
+    "spans" : [ {
+      "derived_at" : "<time>",
+      "duration_seconds" : 1,
+      "end_time" : "<time>",
+      "parent_span_id" : null,
+      "source_ref" : "evt:1",
+      "span_index" : 1,
+      "span_name" : "order.create",
+      "start_time" : "<time>",
+      "status" : "OK"
+    }, {
+      "derived_at" : "<time>",
+      "duration_seconds" : 2,
+      "end_time" : "<time>",
+      "parent_span_id" : "sp-1",
+      "source_ref" : "evt:2",
+      "span_index" : 2,
+      "span_name" : "order.pay",
+      "start_time" : "<time>",
+      "status" : "FAILED"
+    } ],
+    "status_summary" : {
+      "FAILED" : 1,
+      "OK" : 1
+    },
+    "trace_id" : "trace-1",
+    "trace_kind" : "ORDER"
+  }
+}

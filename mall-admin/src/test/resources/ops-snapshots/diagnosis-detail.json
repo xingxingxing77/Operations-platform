@@ -1,0 +1,33 @@
+{
+  "code" : 200,
+  "message" : "操作成功",
+  "data" : {
+    "agents_summary" : [ {
+      "agent_id" : "a1",
+      "role" : "INVESTIGATOR",
+      "status" : "OK"
+    } ],
+    "convergence_deadline_at" : "<time>",
+    "create_time" : "<time>",
+    "deadline_at" : "<time>",
+    "diagnosis" : { },
+    "finished_at" : "<time>",
+    "health_reason" : null,
+    "hypotheses" : [ ],
+    "incident_id" : 5,
+    "last_event_seq" : 3,
+    "last_progress_at" : "<time>",
+    "missing_evidence" : [ ],
+    "model_version" : "m1",
+    "plan_generation_reason" : null,
+    "plan_generation_status" : "PENDING",
+    "queue_deadline_at" : "<time>",
+    "queued_at" : "<time>",
+    "run_id" : 9,
+    "snapshot_version" : 1,
+    "started_at" : "<time>",
+    "status" : "RUNNING",
+    "step_trace" : [ ],
+    "terminal_reason" : null
+  }
+}
