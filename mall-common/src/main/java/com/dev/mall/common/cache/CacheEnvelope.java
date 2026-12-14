@@ -1,0 +1,38 @@
+package com.dev.mall.common.cache;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import com.fasterxml.jackson.databind.JsonNode;
+
+/**
+ * 统一缓存值的外层格式（信封）：版本号、状态、写入时刻、新鲜截止、最晚时间、业务数据。
+ *
+ * <p>字段顺序固定为 {@code v} 在最前 —— {@link CacheScripts#versionedWrite()} 的脚本按这个前缀
+ * 直接取版本号比较，顺序一变脚本就取不到。严格模式下 {@code f}/{@code h} 都等于写入时刻；
+ * 逻辑过期（R-P6）才让 {@code f} 早于 {@code h}。
+ */
+@JsonIgnoreProperties(ignoreUnknown = true)
+@JsonPropertyOrder({"v", "s", "w", "f", "h", "d"})
+public record CacheEnvelope(int v, String s, long w, long f, long h, JsonNode d) {
+
+    /** 有数据。 */
+    public static final String STATE_PRESENT = "PRESENT";
+    /** 数据库确认没有（空值标记），业务数据为空。 */
+    public static final String STATE_EMPTY = "EMPTY";
+
+    public boolean isPresent() {
+        return STATE_PRESENT.equals(s);
+    }
+
+    public boolean isEmptyMark() {
+        return STATE_EMPTY.equals(s);
+    }
+
+    public static CacheEnvelope present(int version, long nowMillis, JsonNode data) {
+        return new CacheEnvelope(version, STATE_PRESENT, nowMillis, nowMillis, nowMillis, data);
+    }
+
+    public static CacheEnvelope empty(int version, long nowMillis) {
+        return new CacheEnvelope(version, STATE_EMPTY, nowMillis, nowMillis, nowMillis, null);
+    }
+}
