@@ -309,6 +309,8 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 2. Docker Desktop 起不来 / 引擎轮询超时 → 记录 `docker version` 原始报错；
 3. 健康门禁任一条不过 → 记录命令与输出，不要"绕过验证继续改代码"。
 
+> 🔴 **2026-12-14 现证（Resource Saver 又一轮）**：Docker Desktop 4.38.0（`disableUpdate=true`）开着 Resource Saver（`useResourceSaver=true`、`AutoPauseTimeoutSeconds=1800`）；空闲后 `com.docker.backend.exe.log` 出现 `PauseHDL ... GET /ping context deadline exceeded`，紧接着 `wsl.exe -l -v --all: context deadline exceeded`，引擎报 `bootstrapping in the main distro` 并弹「Unexpected WSL error」。此时 `wsl --shutdown` 也会挂死，非管理员杀不掉 `vmmemWSL`；恢复必须用**管理员** PowerShell 执行 `Stop-Service WSLService -Force; Start-Service WSLService`，再启 Docker Desktop（2026-12-14 实测 25 秒恢复）。根治建议：关掉 Resource Saver（面板里关，或 `settings-store.json` 的 `useResourceSaver=false`），或升级 Docker Desktop/WSL；只把超时从 600 改到 1800 只能延后、不能消除。
+
 ## 6. JWT 签名密钥轮换窗口（✅ **已于 2026-09-21 21:1x~21:2x 执行完毕**，取证 `logs/2026-09-21-统一步验-环境与B4.md` §3；细则与取证见 `docs/decisions.md` **D38**）
 
 > ⚠️ **本节原有两条前提被本轮实测推翻，先改这里再照做**（原文保留在下面以便对照）：
