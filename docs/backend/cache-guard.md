@@ -39,7 +39,7 @@
 
 ## 5. 共享严格缓存组件（R-P1，2026-12-14 交付；同日按独立审核补强）
 
-- **位置**：`mall-common` 的 `com.dev.mall.common.cache` 包。对外三个方法：`getOrLoad`（读，缺了带锁回源并写回）、`invalidate`（立刻清）、`invalidateAfterCommit`（事务提交后再清）。
+- **位置**：`mall-common` 的 `com.dev.mall.common.cache` 包。对外四个方法：`getOrLoad`（读，缺了带锁回源并写回）、`read`（同一条链路，额外返回"这次是怎么拿到的"，供指标和告警分支用）、`invalidate`（立刻清）、`invalidateAfterCommit`（事务提交后再清）。
 - **键格式**：`mall-dev:cache:<业务名>:<键>`，锁键再加 `:lock`；值里不写 Java 类名，时间字段存 ISO 字符串。
 - **注册条件**：`@ConditionalOnClass(StringRedisTemplate, TransactionSynchronization)`。`mall-auth` 在 pom 里排除了 Redis 依赖，无条件注册会让它启动时报 `NoClassDefFoundError`（报错与缓存无关，排查容易走弯路）。2026-12-14 实测：`mall-auth` 类路径扫描 **0 个候选**、容器刷新通过；`mall-admin` 类路径 **1 个候选**。
 - **回源名额的真实口径**：`maxConcurrentLoads` 只限「抢到锁的回源」这一路。名额满了按 2026-12-12 拍板直接查库并告警，兜底不占名额（宁可多查一次库也不拒绝请求）。所以库表变慢、兜底请求堆积时，实际并发查库数会超过上限：查库 30 毫秒时峰值 32，400 毫秒时峰值 40（后者为审核方读数，本会话未复核）。
