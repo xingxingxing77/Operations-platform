@@ -92,12 +92,8 @@ class AuthCodeRateLimitTest {
         }
 
         @Override
-        public com.dev.mall.model.UmsMember getMember(Long memberId) {
-            throw new UnsupportedOperationException("本类不测会员缓存");
-        }
-
-        @Override
-        public void setMember(com.dev.mall.model.UmsMember member) {
+        public com.dev.mall.model.UmsMember getMemberReadThrough(Long memberId,
+                java.util.function.Function<Long, com.dev.mall.model.UmsMember> dbLoader) {
             throw new UnsupportedOperationException("本类不测会员缓存");
         }
 

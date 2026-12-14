@@ -55,12 +55,7 @@ class PasswordResetCredentialTest {
         }
 
         @Override
-        public UmsMember getMember(Long memberId) {
-            throw new UnsupportedOperationException("本类不测会话缓存");
-        }
-
-        @Override
-        public void setMember(UmsMember member) {
+        public UmsMember getMemberReadThrough(Long memberId, java.util.function.Function<Long, UmsMember> dbLoader) {
             throw new UnsupportedOperationException("本类不测会话缓存");
         }
 

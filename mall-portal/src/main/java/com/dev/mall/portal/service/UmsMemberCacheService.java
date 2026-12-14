@@ -2,6 +2,8 @@ package com.dev.mall.portal.service;
 
 import com.dev.mall.model.UmsMember;
 
+import java.util.function.Function;
+
 /**
  * 会员信息缓存业务类
  */
@@ -12,14 +14,10 @@ public interface UmsMemberCacheService {
     void delMember(Long memberId);
 
     /**
-     * 获取会员用户缓存
+     * 读穿获取会员：miss 时用 {@code dbLoader} 重建缓存；库中不存在时写短 TTL 空值标记。
+     * 三防（空值标记/互斥/抖动）由共享组件承担，本方法只负责业务键映射。
      */
-    UmsMember getMember(Long memberId);
-
-    /**
-     * 设置会员用户缓存
-     */
-    void setMember(UmsMember member);
+    UmsMember getMemberReadThrough(Long memberId, Function<Long, UmsMember> dbLoader);
 
     /**
      * 存验证码摘要。存的是 {@code SHA-256(code|telephone|scene)} 的十六进制，

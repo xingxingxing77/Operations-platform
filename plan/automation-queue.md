@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟢 R-P2 已收口（后台缓存迁到组件、7/7 单测、14 条受影响 IT、活体四条）；下一项 R-P3（会员缓存迁移）
-last_run: 2026-12-14 R-P2 后台用户缓存迁移（组件委托 + 失效挂提交后 + 活体读数）
-last_result: ✅ `UmsAdminCacheServiceImpl` 改调 `StrictCacheClient`（键 mall-dev:cache:admin:<id>，旧"finally 删锁"缺陷消失）；四处失效调用点均无 @Transactional，统一 invalidateAfterCommit；`UmsAdminCacheReadThroughTest` 7/7（原 6 条经组件 + 新"别人的锁不碰"），变异"兜底删锁"→⑦红；门禁 911→912（common 72 + admin 430 + search 48 + portal 339 + gateway 23，F=E=skip=0，39.9 s）；受影响 IT AdminAuthGuardIT 9 + AdminSessionGuardIT 5 全绿（2:24）；活体：新键 TTL 93840、无类名、锁出现又消失、改资料/登出删键；第 5 条活体不可达标 ⚪；Docker 按用户指示重启后恢复 27.5.1；pytest 1366+33 照引
-next_run_hint: R-P3：会员缓存 `UmsMemberCacheServiceImpl` 接组件（空值标记/互斥/抖动），`getCurrentMember()` 改走组件，`UmsMemberServiceImpl` 七处 delMember（:327/:384/:552/:586/:754/:784/:914）逐处核对事务；与后台同形判据 + 至少三发变异；受影响 IT 挑两三类（会员登录/资料/订单列表）；活体四条（键出现、改资料删键、注销后旧令牌 401、注销后连打 20 次不查库 20 次）。动过 mall-common 先 install。R18 待用户裁决、不阻塞
-baseline_gate: 912  # 2026-12-14 R-P2 现跑 912（common 72 + admin 430 + search 48 + portal 339 + gateway 23，F=E=skip=0，BUILD SUCCESS / 39.864 s，日志 .qoder-tmp/rp0/gate-rp2.log）；+1 = UmsAdminCacheReadThroughTest 6→7
-baseline_it_combined: 650  # R-P2 跑了单模块 14 条 IT（AdminAuthGuardIT 9 + AdminSessionGuardIT 5，2:24），不是三模块合跑；合跑推到 R-P3 或里程碑节点
+cursor: 🟢 R-P3 已收口（会员缓存迁到组件、7/7 单测 + 3 发变异、15 条 IT、活体四条）；下一项 R-P4（状态键保护与清理，9 小批）
+last_run: 2026-12-14 R-P3 会员缓存迁移（组件委托 + 七处失效核对 + 活体读数）
+last_result: ✅ `UmsMemberCacheServiceImpl` 改调 `StrictCacheClient`（键 mall-dev:cache:member:<id>，删零调用的 get/setMember）；七处失效：三处接口级 @Transactional 走提交后、四处立刻；`addIntegrationAndGrowth` 两表写无事务为既有缺口（记录不改）；`UmsMemberCacheReadThroughTest` 7/7，3 发变异红（空值标记/等待/兜底删锁）；门禁 912→919（portal 339→346，其余不变，46.2 s）；受影响 IT 15/15（CommentReadAndOrderSearchIT 6 + CurrentMemberSessionGuardIT 2 + MemberProfileUpdateIT 7，1:11）；活体：键 TTL 88165 无类名、改资料后缓存变新值、登出删键、旧令牌 20 次全 401 + Com_select delta=1；探针昵称已按备份还原 NULL；pytest 1366+33 照引
+next_run_hint: R-P4 从 9 小批的第 1 批起（开工清单第 6 节）：先出 Redis 实例变更单（256MB/volatile-lru/appendonly/密码 + 别项目 12,351 个无 TTL 键的影响），交用户执行、不代改；之后按 R-P4-2..9 顺序，两条 DB 改动走 D92 四步、先查重。R18 待用户裁决、不阻塞
+baseline_gate: 919  # 2026-12-14 R-P3 现跑 919（common 72 + admin 430 + search 48 + portal 346 + gateway 23，F=E=skip=0，BUILD SUCCESS / 46.242 s，日志 .qoder-tmp/rp0/gate-rp3.log）；+7 = UmsMemberCacheReadThroughTest
+baseline_it_combined: 650  # R-P3 跑了单模块 15 条 IT（CommentReadAndOrderSearchIT 6 + CurrentMemberSessionGuardIT 2 + MemberProfileUpdateIT 7，1:11），不是三模块合跑；合跑推到 R-P4 里程碑节点
 baseline_mallai_pytest: 1366  # 2026-12-14 审查补强复跑 1366 passed + 33 skipped / 79.16 s，同值（零 Python 改动）；登记见 docs/decisions.md 的 D117

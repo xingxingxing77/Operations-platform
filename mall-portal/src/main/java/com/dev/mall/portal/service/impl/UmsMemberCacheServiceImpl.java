@@ -1,5 +1,7 @@
 package com.dev.mall.portal.service.impl;
 
+import com.dev.mall.common.cache.CacheSpec;
+import com.dev.mall.common.cache.StrictCacheClient;
 import com.dev.mall.common.service.RedisService;
 import com.dev.mall.mapper.UmsMemberMapper;
 import com.dev.mall.model.UmsMember;
@@ -14,14 +16,22 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * 会员缓存与验证码存取的 Redis Service 实现。
  *
- * <p>会员对象走 {@link RedisService}，验证码与重置凭据走 {@link StringRedisTemplate}。
+ * <p>会员对象走共享严格缓存组件（{@link StrictCacheClient}，三防与回源名额在组件里），
+ * 验证码与重置凭据仍走 {@link StringRedisTemplate}，配额计数走 {@link RedisService}。
  */
 @Service
 public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
+
+    /** 业务名：进键前缀 {@code mall-dev:cache:member:<id>} 与指标标签。 */
+    static final String CACHE_BIZ = "member";
+
+    @Autowired
+    private StrictCacheClient cacheClient;
     /**
      * 一次性消费验证码的原子动作：比较与删除必须在 Redis 侧一次做完。
      * 若改成「先 GET 再 DEL」，同一个验证码可能在并发下被消费两次（两条请求都读到、都判通过、都改成密码）。
@@ -59,27 +69,21 @@ public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
     private Long REDIS_EXPIRE;
     @Value("${redis.expire.authCode}")
     private Long REDIS_EXPIRE_AUTH_CODE;
-    @Value("${redis.key.member}")
-    private String REDIS_KEY_MEMBER;
     @Value("${redis.key.authCode}")
     private String REDIS_KEY_AUTH_CODE;
 
     @Override
     public void delMember(Long memberId) {
-        String key = REDIS_DATABASE + ":" + REDIS_KEY_MEMBER + ":" + memberId;
-        redisService.del(key);
+        cacheClient.invalidateAfterCommit(spec(), String.valueOf(memberId));
     }
 
     @Override
-    public UmsMember getMember(Long memberId) {
-        String key = REDIS_DATABASE + ":" + REDIS_KEY_MEMBER + ":" + memberId;
-        return (UmsMember) redisService.get(key);
+    public UmsMember getMemberReadThrough(Long memberId, Function<Long, UmsMember> dbLoader) {
+        return cacheClient.getOrLoad(spec(), String.valueOf(memberId), memberId, UmsMember.class, dbLoader);
     }
 
-    @Override
-    public void setMember(UmsMember member) {
-        String key = REDIS_DATABASE + ":" + REDIS_KEY_MEMBER + ":" + member.getId();
-        redisService.set(key, member, REDIS_EXPIRE);
+    private CacheSpec spec() {
+        return CacheSpec.of(CACHE_BIZ, REDIS_EXPIRE);
     }
 
     @Override

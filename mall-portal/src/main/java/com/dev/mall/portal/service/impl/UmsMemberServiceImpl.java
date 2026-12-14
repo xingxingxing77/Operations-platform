@@ -680,18 +680,12 @@ public class UmsMemberServiceImpl implements UmsMemberService {
             // 这里按「未登录」处理，抛 NotLoginException，由 PortalSaTokenExceptionHandler 转成 HTTP 200 + code:401。
             throw new NotLoginException("会话缺少会员信息", StpMemberUtil.getLoginType(), NotLoginException.INVALID_TOKEN);
         }
-        UmsMember member = memberCacheService.getMember(userDto.getId());
-        if(member!=null){
-            return member;
-        }else{
-            member = getById(userDto.getId());
-            if (member == null) {
-                // 缓存回填时写入 null 会触发空指针，先给出可读的失败提示
-                Asserts.fail("登录会员不存在，请重新登录");
-            }
-            memberCacheService.setMember(member);
-            return member;
+        UmsMember member = memberCacheService.getMemberReadThrough(userDto.getId(), this::getById);
+        if (member == null) {
+            // 缓存回填时写入 null 会触发空指针，先给出可读的失败提示
+            Asserts.fail("登录会员不存在，请重新登录");
         }
+        return member;
     }
 
     @Override

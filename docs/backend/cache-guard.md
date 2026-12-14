@@ -57,3 +57,11 @@
 - **失效时机**：四个调用点（`UmsAdminServiceImpl` 的 `update`/`delete`/`updatePassword`/`logout`）当前都没有 `@Transactional`，实际行为是"立刻失效"；统一走 `invalidateAfterCommit` 是为将来加事务兜底。
 - **实测**：单测 7/7（原 6 条经组件 + "别人的锁不碰"）；`AdminAuthGuardIT` 9 + `AdminSessionGuardIT` 5 全绿；活体四条（键与 TTL、锁出现又消失、改资料删键、登出删键）见 `方案/02` 的 R-P2 段。
 - **已知边界**：活体面无法构造"会话里的编号在库里不存在"（能登录的账号必在库），空值标记只能由单测证明。
+
+## 7. 会员缓存已迁到共享组件（R-P3，2026-12-14）
+
+- **现状**：`UmsMemberCacheServiceImpl` 的会员对象缓存只剩键映射与基准有效期，读穿/空值标记/互斥/抖动/回源名额走 `StrictCacheClient`；旧 `getMember`/`setMember` 已删（全仓零其他调用方），接口新方法 `getMemberReadThrough`。验证码、找回凭据、配额计数仍是原来的存取方式，未动。
+- **键**：`mall-dev:cache:member:<编号>`（旧 `mall-dev:ums:member:<编号>` 自然过期）。
+- **失效时机**：七处 `delMember` 逐处核对——`confirmPasswordReset`、`updatePassword`、`cancelMember` 的事务注解在**接口** `UmsMemberService` 上（实现类上没有），这三处等提交后失效；`updateProfile`、`updateIntegration`、`addIntegrationAndGrowth`、`logout` 无事务，立刻失效。
+- **已知缺口**：`addIntegrationAndGrowth` 更新会员表后又插成长值变更历史，两张表却没有事务；加事务会改变支付/成长值链路的失败语义，留给单独一批，不在缓存迁移里顺手加。
+- **活体口径**：改资料接口在控制器里会回读资料，缓存失效后被立刻重建 ⇒ 会员端"改完键就不在"不成立；能观察的是"缓存值变成新值"（值未失效时会还是旧值）。登出后旧令牌 20 次全 401、`Com_select` 增量为 1。
