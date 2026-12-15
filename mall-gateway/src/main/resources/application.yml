@@ -23,6 +23,21 @@ spring:
                 - Path=/mall-auth/**
               filters:
                 - StripPrefix=1
+            # 平台侧商家管理：外部仍走 /mall-admin/merchant/**，改写到服务内 /admin/merchant/**，
+            # 与商家面的服务内 /merchant/** 分开（B-MT0 接口清单 §1.1）；必须排在 /mall-admin/** 之前。
+            - id: mall-admin-merchant
+              uri: lb://mall-admin
+              predicates:
+                - Path=/mall-admin/merchant/**
+              filters:
+                - RewritePath=/mall-admin/merchant/(?<rest>.*), /admin/merchant/$\{rest}
+            # 商家面：外部 /mall-merchant/** StripPrefix=1 后进 mall-admin 的 /merchant/**
+            - id: mall-merchant
+              uri: lb://mall-admin
+              predicates:
+                - Path=/mall-merchant/**
+              filters:
+                - StripPrefix=1
             - id: mall-admin
               uri: lb://mall-admin
               predicates:
@@ -149,6 +164,7 @@ secure:
       - "/mall-portal/alipay/**"
       - "/mall-admin/admin/login"
       - "/mall-admin/admin/register"
+      - "/mall-merchant/merchant/login" # 商家面登录口；其余 /mall-merchant/** 走 StpMerchantUtil 登录校验
       # /mall-admin/minio/upload 原先在白名单里 = 任意匿名者可往公开只读桶里写对象（T-36）。
       # 后台上传本来就在登录态下使用，去掉白名单不影响正常功能。
       # ✅ 2026-09-21 统一步验实测：这条删除**不需要**同步 Nacos —— Nacos 的 mall-gateway-dev.yaml 里从来没有

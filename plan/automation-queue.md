@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟢 B-MT0 完成（设计与规则定稿，纯文档）；下一项 B-MT1 商家主数据与账号
-last_run: 2026-12-15 B-MT0（决策 D120~D125 + 三份规格 + 接口清单与测试矩阵 + 结算输入说明 + 9 项 DDL 草案）
-last_result: ✅ 纯文档零代码零 DDL：D120~D125 落档无撞号；三店混购六项/结算演算与 55 行父单状态投影校验脚本 EXIT_CODE=0；接口清单 N01~N46 全覆盖；门禁 949 / IT 650 / pytest 1376 照引
-next_run_hint: B-MT1 商家主数据与账号：ums_merchant/ums_merchant_user 建表（D92 四步）、StpMerchantUtil 独立登录态、平台审核/禁用、MerchantContext 与拦截器、商家接口逐条负向用例；开工先读 方案/商家维度与多租户/specs/接口清单与测试矩阵.md §1/§2.1
-baseline_gate: 949  # 2026-12-15 F-R18 现跑 949（common 90 + admin 433 + search 48 + portal 355 + gateway 23，F=E=skip=0，BUILD SUCCESS / 45.739 s，EXIT_CODE=0，日志 .qoder-tmp/fr18-gate.log）；+1 = admin OpsWriteTransactionRuntimeTest 6→7
-baseline_it_combined: 650  # 三模块合跑未重跑；单类 OpsIncidentWriteIT 11/11（EXIT_CODE=0，52.99 s，.qoder-tmp/fr18-it.log）；合跑推到 B-MT0 后节点或里程碑
+cursor: 🟢 B-MT1 完成（商家主数据与账号）；下一项 B-MT2 商品与库存加商家
+last_run: 2026-12-15 B-MT1（D92 建 ums_merchant/ums_merchant_user + ums_menu.realm；商家登录/拦截器/跨面 403/平台审核禁用；MerchantAuthIT 8/8 + 变异）
+last_result: ✅ D92 四步执行（备份 1,588,307 B、对象 106→108、存量零变化）；MerchantAuthIT 8/8、AdminAuthGuardIT 9/9、GatewayAuthFilterTest 11/11 + MerchantRouteConfigTest 1/1；变异摘状态校验红后还原 8/8；门禁 949→952（gateway +3），pytest 1376 照引
+next_run_hint: B-MT2 商品与库存加商家：pms_product.merchant_id / pms_sku_stock 索引（D92）、商家商品/库存 CRUD 归属过滤、平台看全部、换商家限制、ES merchantId/merchantName、种子同步与逐接口负向测试；开工先读 方案/商家维度与多租户/specs/接口清单与测试矩阵.md §2.2 与 01-实施流程与批次.md MT2。
+baseline_gate: 952  # 2026-12-15 B-MT1 现跑 952（common 90 + admin 433 + search 48 + portal 355 + gateway 26，F=E=skip=0，BUILD SUCCESS / 52.337 s，EXIT_CODE=0，日志 .qoder-tmp/mt1/gate.log）；+3 = gateway GatewayAuthFilterTest 2 个跨面用例 + MerchantRouteConfigTest 1
+baseline_it_combined: 650  # 三模块合跑未重跑（照引）；本批单类 MerchantAuthIT 8/8（EXIT_CODE=0，1:39，.qoder-tmp/mt1/merchant-auth-it-restored.log）、回归 AdminAuthGuardIT 9/9（.qoder-tmp/mt1/admin-auth-guard-it.log）
 baseline_mallai_pytest: 1376  # 2026-12-15 照引（F-R18 零 Python 改动）；上次全量 1376 passed + 33 skipped / 81.64 s，日志 .qoder-tmp/rp7/pytest-full.log

@@ -85,3 +85,15 @@
 | 列表 / 候选下拉 `[]` | 服务端答"**确实没有**" | ⛔ 挂横幅，走表格自身空态 | 全仓现读**未发现**「异常被咽成空数组」的口（`success(Collections.emptyList())` / catch 内返回空集合 两搜皆 0 命中） |
 
 > 🔴 若后续新增口出现「聚合失败被咽成 `[]`」⇒ 必须在此登记并翻转该口的判据（前端现在把 `[]` 当诚实读数）。
+
+## F. 商家面拒绝码（B-MT1 已落地）
+
+> 落点：商家面拦截器 / 平台登录拦截器直接写 **真 HTTP 状态码 + CommonResult JSON**（`code` 与 HTTP 同值）；
+> 登录失败由 `POST /mall-merchant/merchant/login` 直接回 HTTP 401。与 §A 的 `/ops/**` 不同，这里先落 B-MT1 已实现的码，
+> B-MT2~B-MT5 的码按批次逐条追加，⛔ 不先占空行。
+
+| 码 | 语义 | 落点 |
+|---|---|---|
+| `MERCHANT_UNAUTHENTICATED` | 商家未登录、商家令牌缺失/失效或账号口令不对 | 401（`MerchantAuthInterceptor` / 登录接口） |
+| `MERCHANT_DISABLED` | 商家未启用/被禁用，或商家账号被禁用 | 401（`MerchantAuthInterceptor` / 登录接口） |
+| `MERCHANT_REALM_FORBIDDEN` | 跨面令牌：商家令牌访问平台接口，或平台令牌访问商家接口 | 403（`AdminAuthWebConfig` / `MerchantAuthInterceptor` / 网关 `SaTokenConfig`） |

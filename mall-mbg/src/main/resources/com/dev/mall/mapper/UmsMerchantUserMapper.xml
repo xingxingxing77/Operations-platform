@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.mapper.UmsMerchantUserMapper">
+  <resultMap id="BaseResultMap" type="com.dev.mall.model.UmsMerchantUser">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="merchant_id" jdbcType="BIGINT" property="merchantId" />
+    <result column="username" jdbcType="VARCHAR" property="username" />
+    <result column="password" jdbcType="VARCHAR" property="password" />
+    <result column="nick_name" jdbcType="VARCHAR" property="nickName" />
+    <result column="role" jdbcType="VARCHAR" property="role" />
+    <result column="status" jdbcType="TINYINT" property="status" />
+    <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
+    <result column="login_time" jdbcType="TIMESTAMP" property="loginTime" />
+  </resultMap>
+
+  <sql id="Base_Column_List">
+    id, merchant_id, username, password, nick_name, role, status, create_time, login_time
+  </sql>
+
+  <insert id="insert" parameterType="com.dev.mall.model.UmsMerchantUser" useGeneratedKeys="true" keyProperty="id">
+    INSERT INTO ums_merchant_user (merchant_id, username, password, nick_name, role, status, create_time, login_time)
+    VALUES (#{merchantId}, #{username}, #{password}, #{nickName}, #{role}, #{status}, #{createTime}, #{loginTime})
+  </insert>
+
+  <select id="selectByPrimaryKey" parameterType="java.lang.Long" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" /> FROM ums_merchant_user WHERE id = #{id,jdbcType=BIGINT}
+  </select>
+
+  <select id="selectByUsername" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" /> FROM ums_merchant_user WHERE username = #{username,jdbcType=VARCHAR}
+  </select>
+
+  <select id="selectByMerchantId" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" /> FROM ums_merchant_user
+    WHERE merchant_id = #{merchantId,jdbcType=BIGINT} ORDER BY id ASC
+  </select>
+
+  <update id="updateLoginTime">
+    UPDATE ums_merchant_user SET login_time = NOW() WHERE id = #{id}
+  </update>
+
+  <update id="updateStatus">
+    UPDATE ums_merchant_user SET status = #{status} WHERE id = #{id}
+  </update>
+</mapper>

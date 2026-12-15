@@ -2089,3 +2089,11 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 
 - **口径**：第一版券只支持平台券，`sms_coupon`/`sms_coupon_history` 不加 `merchant_id`，商家券与商家秒杀放后续单独立项；平台券按各子单商品实付比例分摊，尾差按子单号升序吸收；平台券补贴由平台承担（不扣商家结算）。部分退款不返还整张券，整单全退只返一次；返回动作条件更新幂等，失败落可重试失败记录。
 - **与现有链路关系**：现有整单下单/退款路径（开关关闭、`legacy=1` 订单）保持原行为；开关打开的新拆单路径按 `方案/商家维度与多租户/specs/金额分摊规格.md` 的券分摊与退款规则执行。未来结算输入沿用 `方案/商家维度与多租户/specs/结算输入说明.md`，第一版不做真实商家结算（归 MT9）。
+
+## D126(B-MT1 商家面鉴权落地：独立 loginType + 每次请求复查商家/账号状态 + 禁用吊销会话 + 跨面 403 服务/网关两层) 2026-12-15 B-MT1 落码
+
+- **登录态**：`StpMerchantUtil` 用独立 loginType `merchantLogin`（`StpLogicJwtForSimple`），会话里存 `MerchantContext.Identity`（含 merchantId/merchantUserId/role）；登录归属只从 `ums_merchant_user.merchant_id` 反查，忽略请求体/查询参数自报的 merchantId。密码 BCrypt 校验，商家状态必须为 1（正常）、账号状态为 1 才能登录；失败回真 HTTP 401（`MERCHANT_UNAUTHENTICATED` / `MERCHANT_DISABLED`）。
+- **请求隔离**：`MerchantAuthInterceptor` 作用于服务内 `/merchant/**`（排除 `/merchant/login`）；通过后写 `MerchantContext`，请求结束清理。每次请求都回查数据库里的商家/账号状态（即便会话未吊销、状态被别的路径改了也会 401 `MERCHANT_DISABLED`）；平台禁用商家时同时吊销该商家所有账号的商家令牌——状态复查是变异证明要钉的守卫（摘掉后禁用商家仍能访问，测试红）。
+- **跨面拒绝**：平台拦截器排除 `/merchant/**` 并用 `StpUtil` 守 `/admin/**`；商家令牌打平台面回 403 `MERCHANT_REALM_FORBIDDEN`，平台令牌打商家面回 403；网关 `SaTokenConfig` 对 `/mall-admin/**` 与 `/mall-merchant/**` 做同样跨面判定（两层一致）。
+- **路径与菜单**：服务内商家面 `/merchant/**`，网关 `/mall-merchant/**`（StripPrefix=1，登录口进白名单）；平台商家管理网关外部 `/mall-admin/merchant/**` 经独立路由 RewritePath 到服务内 `/admin/merchant/**`（避免与 `/merchant/**` 撞车）。菜单用 `ums_menu.realm`（默认 platform，商家查询固定 `realm='merchant'`，MT1 已随 `document/sql/upgrade-merchant-mt1.sql` 建列）。
+- **表**：`ums_merchant`、`ums_merchant_user` 两表与 `ums_menu.realm` 按 D92 四步执行（schema-changes 第 43 行；备份 `H:\mall-cloud-backup\daily\2026-12-15\mall-native-before-mt1-merchant-20261215-224520.sql`，1,588,307 B）。契约见 `docs/api/merchant.yaml`，拒绝码见 `docs/api/error-codes.md` §F。

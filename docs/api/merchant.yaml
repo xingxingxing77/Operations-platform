@@ -1,0 +1,308 @@
+openapi: 3.0.3
+info:
+  title: mall-dev 商家面接口契约（B-MT1 部分）
+  version: 2026-12-15-mt1
+  description: >-
+    覆盖 B-MT1 已落地的商家账号/菜单与平台商家管理接口。网关外部路径保留完整服务前缀：
+    商家面为 /mall-merchant/merchant/**，平台商家管理为 /mall-admin/merchant/**（网关改写到服务内
+    /admin/merchant/**）。商家令牌与平台令牌共用 Authorization: Bearer 头但 loginType 隔离；
+    未登录/禁用 401，跨面令牌 403，资源不存在或非当前商家 404。后续 B-MT2~B-MT5 接口按批次追加。
+servers:
+  - url: http://localhost:8201
+paths:
+  /mall-merchant/merchant/login:
+    post:
+      summary: 商家登录
+      description: 归属只从 ums_merchant_user.merchant_id 反查，忽略请求体自报的 merchantId；账号/商家未启用返回 HTTP 401。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MerchantLoginParam'
+      responses:
+        '200':
+          description: 登录成功，返回 token、tokenHead、merchantId 等
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchantLoginResponse'
+        '401':
+          description: 账号口令不对或商家/账号被禁用，body code=401
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+  /mall-merchant/merchant/logout:
+    post:
+      summary: 商家登出（只注销当前商家令牌）
+      security:
+        - MerchantBearer: []
+      responses:
+        '200':
+          description: 登出成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+        '401':
+          description: 未登录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+  /mall-merchant/merchant/profile:
+    get:
+      summary: 当前商家资料
+      description: merchantId 只从商家令牌上下文取，query/body 自报值忽略；不返回 password。
+      security:
+        - MerchantBearer: []
+      responses:
+        '200':
+          description: 当前商家资料
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchantProfileResponse'
+        '401':
+          description: 未登录/禁用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+        '403':
+          description: 平台令牌访问商家面
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+  /mall-merchant/merchant/menus:
+    get:
+      summary: 商家菜单（realm=merchant）
+      security:
+        - MerchantBearer: []
+      responses:
+        '200':
+          description: 商家菜单列表（按 sort/id 升序）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchantMenuResponse'
+  /mall-admin/merchant/list:
+    get:
+      summary: 平台商家列表
+      security:
+        - PlatformBearer: []
+      parameters:
+        - name: keyword
+          in: query
+          schema:
+            type: string
+          description: 匹配店名或商家编号
+        - name: status
+          in: query
+          schema:
+            type: integer
+            enum: [0, 1, 2]
+        - name: pageNum
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 5
+      responses:
+        '200':
+          description: 分页商家列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+        '401':
+          description: 未登录平台
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+        '403':
+          description: 商家令牌访问平台面
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+  /mall-admin/merchant/{id}/approve:
+    post:
+      summary: 平台审核通过商家（status → 1）
+      security:
+        - PlatformBearer: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 受影响行数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+        '403':
+          description: 商家令牌访问平台面
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+  /mall-admin/merchant/{id}/disable:
+    post:
+      summary: 平台禁用商家（status → 2）并吊销其商家会话
+      security:
+        - PlatformBearer: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 受影响行数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+        '403':
+          description: 商家令牌访问平台面
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+components:
+  securitySchemes:
+    MerchantBearer:
+      type: http
+      scheme: bearer
+      description: 商家令牌（loginType=merchantLogin），Authorization: Bearer <token>
+    PlatformBearer:
+      type: http
+      scheme: bearer
+      description: 平台管理员令牌（现有 StpUtil/loginType=login）
+  schemas:
+    MerchantLoginParam:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+        merchantId:
+          type: integer
+          description: 服务端忽略的自报字段（防伪造探针）
+    MerchantLoginResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+          example: 200
+        message:
+          type: string
+        data:
+          type: object
+          properties:
+            token:
+              type: string
+            tokenHead:
+              type: string
+              example: "Bearer "
+            merchantId:
+              type: integer
+              format: int64
+            username:
+              type: string
+            role:
+              type: string
+              example: OWNER
+    MerchantProfileResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/MerchantProfile'
+    MerchantProfile:
+      type: object
+      properties:
+        merchantId:
+          type: integer
+          format: int64
+        merchantNo:
+          type: string
+        name:
+          type: string
+        contactName:
+          type: string
+        contactPhone:
+          type: string
+        merchantStatus:
+          type: integer
+        merchantUserId:
+          type: integer
+          format: int64
+        username:
+          type: string
+        nickName:
+          type: string
+        role:
+          type: string
+    MerchantMenuResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+                format: int64
+              parentId:
+                type: integer
+                format: int64
+              title:
+                type: string
+              level:
+                type: integer
+              sort:
+                type: integer
+              name:
+                type: string
+              icon:
+                type: string
+              hidden:
+                type: integer
+    CommonResult:
+      type: object
+      properties:
+        code:
+          type: integer
+        message:
+          type: string
+        data: {}

@@ -72,7 +72,10 @@ public class AdminAuthWebConfig {
             public void addInterceptors(InterceptorRegistry registry) {
                 registry.addInterceptor(new AdminLoginInterceptor())
                         .addPathPatterns("/**")
-                        .excludePathPatterns(WHITE_LIST);
+                        .excludePathPatterns(WHITE_LIST)
+                        // 商家面 /merchant/** 由 MerchantAuthInterceptor 用 StpMerchantUtil 独立守护，
+                        // 这里必须排除，否则平台拦截器会先把商家令牌当“无后台登录态”拦掉。
+                        .excludePathPatterns("/merchant/**");
                 // L1e：观测/诊断读口的日志绑 order_id/run_id（审计语义）
                 registry.addInterceptor(new OpsLogMdcInterceptor())
                         .addPathPatterns("/ops/observability/**", "/ops/diagnoses/**", "/ops/diagnosis-tickets/**");
@@ -95,11 +98,19 @@ public class AdminAuthWebConfig {
             } catch (NotLoginException | SaJwtException e) {
                 // 两族异常都是"没带可用的凭据"：NotLoginException = 缺 token/会话失效，
                 // SaJwtException = token 是畸形/签名不对的 JWT（JWT-Simple 模式下解析在 checkLogin 之前）。
-                // 都要回 401 而不是让它们冒到 @ControllerAdvice 变 500。
-                LOGGER.warn("后台直连被拒（无/坏登录态）：path={}, ex={}", request.getRequestURI(), e.toString());
-                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                // 但如果带的是有效的商家令牌（跨面访问平台接口），按 403 MERCHANT_REALM_FORBIDDEN 拒绝，
+                // 让“没登录”与“登录了但不是这个面”可区分；其余仍回真 HTTP 401。
                 response.setContentType("application/json;charset=UTF-8");
                 response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+                if (com.dev.mall.util.StpMerchantUtil.isLogin()) {
+                    LOGGER.warn("商家令牌访问平台接口被拒：path={}", request.getRequestURI());
+                    response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+                    response.getOutputStream().write(OBJECT_MAPPER.writeValueAsBytes(
+                            CommonResult.failed(403L, "MERCHANT_REALM_FORBIDDEN: 平台接口不接受商家令牌", null)));
+                    return false;
+                }
+                LOGGER.warn("后台直连被拒（无/坏登录态）：path={}, ex={}", request.getRequestURI(), e.toString());
+                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
                 response.getOutputStream().write(OBJECT_MAPPER.writeValueAsBytes(
                         CommonResult.failed(ResultCode.UNAUTHORIZED, "缺少后台登录态")));
                 return false;

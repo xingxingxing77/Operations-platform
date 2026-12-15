@@ -12,6 +12,8 @@ import cn.hutool.core.convert.Convert;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.constant.AuthConstant;
 import com.dev.mall.util.StpMemberUtil;
+import com.dev.mall.util.StpMerchantUtil;
+import com.dev.mall.common.constant.MerchantConstant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -60,8 +62,10 @@ public class SaTokenConfig {
                     SaRouter.match(SaHttpMethod.OPTIONS).stop();
                     // 登录认证：商城前台会员认证
                     SaRouter.match("/mall-portal/**", r -> StpMemberUtil.checkLogin()).stop();
-                    // 登录认证：管理后台用户认证
-                    SaRouter.match("/mall-admin/**", r -> StpUtil.checkLogin());
+                    // 登录认证：管理后台用户认证（带有效商家令牌时回 403 跨面拒绝，而不是 401）
+                    SaRouter.match("/mall-admin/**", r -> checkPlatformLogin());
+                    // 登录认证：商家面（独立 loginType=merchantLogin；带平台令牌时回 403）
+                    SaRouter.match("/mall-merchant/**", r -> checkMerchantLogin()).stop();
                     // 兜底登录认证：其余服务前缀（mall-search/mall-demo/各服务 actuator 等）不在上面两条内，
                     // 若不显式校验，会因为匹配不到 Redis 权限规则而被直接放行
                     SaRouter.match("/mall-search/**", "/mall-demo/**", r -> StpUtil.checkLogin()).stop();
@@ -72,6 +76,10 @@ public class SaTokenConfig {
                     List<String> needPermissionList = new ArrayList<>();
                     // 获取当前请求路径
                     String requestPath = SaHolder.getRequest().getRequestPath();
+                    // 商家面没有平台资源权限表条目，也不该走 StpUtil.checkPermissionOr（loginType 不同）
+                    if (requestPath.startsWith("/mall-merchant/")) {
+                        return;
+                    }
                     // 创建路径匹配器
                     PathMatcher pathMatcher = new AntPathMatcher();
                     Set<Map.Entry<Object, Object>> entrySet = pathResourceMap.entrySet();
@@ -103,6 +111,36 @@ public class SaTokenConfig {
      * 反斜杠-u 转义形式：JSON 的语法字符全是 ASCII，转义只落在字符串内部（语义、解析结果都不变），
      * 而 ASCII 字节在 GBK 与 UTF-8 下逐字节相同，输出从此与 JVM 默认编码无关。
      */
+    /** 平台面登录校验：未登录回 401；带有效商家令牌时按跨面 403 拒绝。 */
+    private void checkPlatformLogin() {
+        try {
+            StpUtil.checkLogin();
+        } catch (RuntimeException e) {
+            if (StpMerchantUtil.isLogin()) {
+                throw new NotPermissionException("platform-realm-forbidden", StpUtil.getLoginType());
+            }
+            if (e instanceof NotLoginException notLogin) {
+                throw notLogin;
+            }
+            throw new NotLoginException("无效后台令牌", StpUtil.getLoginType(), NotLoginException.INVALID_TOKEN);
+        }
+    }
+
+    /** 商家面登录校验：未登录回 401；带有效平台令牌时按跨面 403 拒绝。 */
+    private void checkMerchantLogin() {
+        try {
+            StpMerchantUtil.checkLogin();
+        } catch (RuntimeException e) {
+            if (StpUtil.isLogin()) {
+                throw new NotPermissionException("merchant-realm-forbidden", MerchantConstant.LOGIN_TYPE);
+            }
+            if (e instanceof NotLoginException notLogin) {
+                throw notLogin;
+            }
+            throw new NotLoginException("无效商家令牌", MerchantConstant.LOGIN_TYPE, NotLoginException.INVALID_TOKEN);
+        }
+    }
+
     private String handleException(Throwable e) {
         // 跨域响应头只由 GlobalCorsConfig 的 CorsWebFilter 决定：这里再手写一个 Access-Control-Allow-Origin: *
         // 既与「带凭证」的 CORS 模式冲突，也会在错误响应上叠出第二个 ACAO 头

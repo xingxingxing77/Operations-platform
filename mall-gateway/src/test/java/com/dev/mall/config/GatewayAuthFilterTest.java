@@ -10,6 +10,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.constant.AuthConstant;
 import com.dev.mall.common.dto.UserDto;
 import com.dev.mall.component.StpInterfaceImpl;
+import com.dev.mall.util.StpMerchantUtil;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -83,6 +84,8 @@ class GatewayAuthFilterTest {
         SaTokenConfig config = new SaTokenConfig();
         ReflectionTestUtils.setField(config, "redisTemplate", redisTemplate);
         ReflectionTestUtils.setField(config, "denyAdminPathWithoutRule", false);
+        // StpMerchantUtil 用 StpLogicJwtForSimple("merchantLogin")，单测里签令牌需要临时 JWT 密钥（只在本测试内存生效）
+        SaManager.getConfig().setJwtSecretKey("it-gateway-merchant-test-secret");
         SaManager.setStpInterface(new StpInterfaceImpl());
         filter = config.getSaReactorFilter(ignoreUrls());
     }
@@ -124,6 +127,40 @@ class GatewayAuthFilterTest {
         filter.filter(exchange, chain).block();
         String body = exchange.getResponse().getBodyAsString().block();
         return new Object[]{chained[0], body == null ? "" : body, exchange};
+    }
+
+    /** 在单元测试里签一枚商家令牌：loginType=merchantLogin，与商家面拦截器共用同一份会话命名空间。 */
+    private String mintMerchantToken(long loginId) {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/mall-sso/login").build());
+        SaReactorSyncHolder.setContext(exchange);
+        try {
+            StpMerchantUtil.stpLogic.login(loginId);
+            return StpMerchantUtil.stpLogic.getTokenValue();
+        } finally {
+            SaReactorSyncHolder.clearContext();
+        }
+    }
+
+    @Test
+    @DisplayName("B-MT1：/mall-merchant/** 要商家令牌；平台令牌打商家面回 403，商家令牌可放行")
+    void merchantPathUsesMerchantLoginAndRejectsPlatformToken() {
+        String platformToken = mintAdminToken(9201L, true);
+        Object[] forbidden = drive("/mall-merchant/merchant/profile", platformToken);
+        assertThat((Boolean) forbidden[0]).isFalse();
+        assertThat((String) forbidden[1]).contains("\"code\":403");
+
+        String merchantToken = mintMerchantToken(9202L);
+        Object[] allowed = drive("/mall-merchant/merchant/profile", merchantToken);
+        assertThat((Boolean) allowed[0]).as("阳性对照：有效商家令牌必须能过网关").isTrue();
+    }
+
+    @Test
+    @DisplayName("B-MT1：商家令牌打 /mall-admin/** 回 403 跨面拒绝，不是当成匿名 401")
+    void merchantTokenOnAdminPathIsForbidden() {
+        String merchantToken = mintMerchantToken(9203L);
+        Object[] result = drive(REGISTERED, merchantToken);
+        assertThat((Boolean) result[0]).isFalse();
+        assertThat((String) result[1]).contains("\"code\":403");
     }
 
     @Test
