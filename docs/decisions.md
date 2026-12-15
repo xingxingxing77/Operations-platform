@@ -2044,3 +2044,14 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **代价与翻案条件**：不自动拉起 ⇒ 从崩溃到有人重启之间，运维诊断不可用，网关和后台侧统一回 50301。当前是单机开发形态，接受。翻案条件 = 用户明确要求容器化，或当前形态满足不了部署、隔离、内存要求（恢复 A-P5 时补容器内的看护）。
 - **没有做的**：真实前端页面的断线重连（用脚本带 `Last-Event-ID` 重放代替）；真实管理员登录触发诊断（建行用受控插入复刻）。
 - **手册与读数**：[operations/mall-ai-service.md](operations/mall-ai-service.md)；一手读数在 `方案/01-统一任务栏.md` 的 A-P1 / A-P2 / A-P6 三项。
+
+## D119(R 线缓存防护定稿：共享严格缓存组件 + 键分级 + 逻辑过期只交组件能力) 2026-12-12 用户八条拍板、2026-12-14~15 各批裁决 ⇒ 2026-12-15 R-P0~R-P8 落档
+
+- **实例与状态键**：本机原生 Redis（共用实例）改为 `maxmemory 256mb`、`maxmemory-policy volatile-lru`、`appendonly yes`、`requirepass`（口令走 `MALL_REDIS_PASSWORD`，⛔ 不进仓库/对话）；别项目无 TTL 键淘汰不掉，256MB 是整实例硬约束。每个状态键都要做到「丢失或被淘汰也不出事」：订单号计数先按库里当天最大序号只升不降补种子再自增（`OrderSnSequence`），再以 `oms_order.order_sn` 唯一索引兜底；下单防重复加 `oms_order.submit_request_no` + 唯一索引（只覆盖带 `X-Mall-Order-Idem` 的客户端）；秒杀余量靠自愈并补判据；其余状态键后果写进 `docs/backend/cache-guard.md` §4 的结论表。
+- **两个身份缓存**：后台用户与会员都迁到 `mall-common` 的 `StrictCacheClient`（键 `mall-dev:cache:<业务名>:<编号>`），统一信封 JSON 不写 Java 类名、重建锁 10 秒且脚本比对令牌、空值标记 60 秒、有效期 ±10% 抖动、带锁回源名额 32、`invalidateAfterCommit` 事务提交后失效。旧前缀 `mall-dev:ums:*` 自然过期，不做批量删除；只删本项目前缀，⛔ 不用 `FLUSH`。
+- **旧类名存法收紧**：公共序列化只放行 `com.dev.mall.`；sa-token 的 Jackson 模板同样加白名单；权限路径表读写改 `StringRedisTemplate` 纯文本，发布时先后台重写再切网关；删 `RedisCacheManager`/`@EnableCaching` 与秒杀订单缓存，静态检查 + 阳性对照钉住。
+- **逻辑过期（R-P6）只做组件能力、不接业务数据**：`CacheSpec.display` + `DisplayCacheValue` 展示标记；读旧值立刻返回并排一次后台刷新，固定 2 线程/队列 256、进程内去重 + Redis 刷新锁、写回版本比较、失效原子加版本号、物理过期默认 24 小时、`mall.cache.stale-enabled` 总开关；身份/权限/库存/订单/支付类规格调逻辑过期读取抛参数异常。
+- **检索缓存（R-P7）**：`mall-ai/app/retrieval/cache.py` 同步与异步读取入口按查询键合并并发未命中（同一键只算一次；失败共享异常且登记清掉；不同键互不等待），仍为进程内缓存，不引 Redis。
+- **内存告警（R-P8）**：后台指标快照 `MetricsSnapshotCollector` 增加 `redis.used_memory/maxmemory/utilization`（`INFO memory` + `CONFIG GET maxmemory`，缺失/异常报 `missing` 不冒充 0）；检测线新增 M4 `REDIS_MEMORY_HIGH`（`utilization > 0.7` 命中，=0.7 不误报，陈旧/缺项/上限为 0 失败关闭）。
+- **代价与边界**：回源名额只限带锁回源，彻底堵严格路径的旧值写回仍需后续把版本守卫接入身份缓存；`invalidateAfterCommit` 只缩小竞态窗口；会员 `addIntegrationAndGrowth` 两表无事务维持现状；空值标记活体缺口由单测证明；逻辑过期未接业务数据；多实例时回源名额按进程各 32。
+- **文档与证据**：现状见 `docs/backend/cache-guard.md`（R-P5 重写）；观测读数见 `docs/backend/observability.md` §8；变更单与 R-P4-1 事故见 `docs/operations/native-primary-docker-backup.md` §7；逐批判据/变异读数在 `方案/02-已完成项证据归档.md` 的 R-P0~R-P8 段。
