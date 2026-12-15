@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MallOps 巡检规则注册表：五个业务域、二十三条检测规则（E2 为 alias 同源规则，另计）。
+"""MallOps 巡检规则注册表：五个业务域、二十四条检测规则（E2 为 alias 同源规则，另计）。
 
 每条规则自带四件东西：只读 SQL（或显式来源）、归并指纹规则、判定档位、impl_ref。
 没有 impl_ref（出处说明）的规则不许登记进表——`test_ops_detect.py` 会检查这一点。
@@ -428,6 +428,17 @@ RULES: tuple[Rule, ...] = (
         impl_ref="方案/检测面与告警治理/00-方案总览.md §7 C-P3；"
                  "取最新 admin 快照的 datasource 瞬时值",
         source_kind="metric", window_seconds=120, threshold=0.9,
+    ),
+    Rule(
+        rule_id="M4", domain="E", incident_type="REDIS_MEMORY_HIGH", severity=2,
+        object_name="service", key_field="object_id", source="metric",
+        sql=None, params=(),
+        title_tpl="Redis 内存占用超阈值：{redis_memory_utilization:.4f} > {threshold:.4f}"
+                  "（used_memory={used_memory} maxmemory={maxmemory} 字节）",
+        tier="READ-ONLY", risk_level=1, repairable=False,
+        impl_ref="方案/Redis缓存防护/00-方案总览.md 第 5 节末 R-P8；"
+                 "取最新 admin 快照的 redis 瞬时值（used_memory/maxmemory 字节）",
+        source_kind="metric", window_seconds=120, threshold=0.7,
     ),
 )
 

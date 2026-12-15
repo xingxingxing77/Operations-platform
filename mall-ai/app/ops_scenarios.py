@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Mapping
 
 SCHEMA_VERSION = "v1"
-REGISTRY_VERSION = "2026-12-09.1"
+REGISTRY_VERSION = "2026-12-15.1"
 
 ALL_DOMAINS: tuple[str, ...] = ("A", "B", "C", "D", "E")
 DOMAIN_NAMES: dict[str, str] = {
@@ -307,6 +307,11 @@ HYPOTHESES: tuple[HypothesisSpec, ...] = (
          ("最新快照 active/max 达到阈值或 waiting>0",), ("连接池仍有空闲且无等待线程",),
          ("metric_snapshot",), ("最新 admin 快照不超过 120 秒",),
          ("瞬时流量尖峰", "连接池统计缺失或类型不支持"), ("方案/检测面与告警治理/00-方案总览.md §7 C-P3",)),
+    _hyp("H30", "E", "Redis 内存使用量占实例上限的比例超过阈值。",
+         ("最新快照 used_memory/maxmemory > 0.7",), ("used_memory/maxmemory <= 0.7",),
+         ("metric_snapshot",), ("最新 admin 快照不超过 120 秒且 redis 字段完整",),
+         ("其他项目无 TTL 键占满实例内存", "瞬时写入尖峰"),
+         ("方案/Redis缓存防护/00-方案总览.md 第 5 节末 R-P8",)),
 )
 
 HYPOTHESIS_BY_ID: dict[str, HypothesisSpec] = {h.hypothesis_id: h for h in HYPOTHESES}
@@ -786,6 +791,20 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                                    why="存在等待连接线程（确定性规则）"),
               ),
               strict_hypotheses=("H29",)),
+    _scenario("redis_memory_high", ("REDIS_MEMORY_HIGH",), ("M4",), (),
+              ("E",), (), ("H30",),
+              (_ev("metric_snapshot", "ops_observation_snapshot", ("object_id",),
+                   window="latest", freshness="<=120s", required_for=("H30",)),),
+              ("只读指标告警；Redis 内存读数取最新瞬时值，不做差分",),
+              (), ("方案/Redis缓存防护/00-方案总览.md 第 5 节末 R-P8",),
+              guidance=("Redis 内存场景判定指引：metric_snapshot 的 redis.completeness="
+                        "complete，且 redis_memory_utilization > 0.7 时 H30 supported；"
+                        "快照超过 120 秒、maxmemory 未设置或 redis 字段缺失时保持 unknown。"),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H30",
+                                           fact_key="redis_memory_utilization",
+                                           op="gt", value=0.7,
+                                           why="Redis 内存使用占比超过 70%（确定性规则）"),),
+              strict_hypotheses=("H30",)),
 )
 
 SCENARIO_BY_ID: dict[str, ScenarioSpec] = {s.scenario_id: s for s in SCENARIOS}

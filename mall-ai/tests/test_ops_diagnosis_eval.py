@@ -82,7 +82,7 @@ def test_corpus_at_least_30_cases_with_required_fields(corpus):
 
 
 def test_corpus_expanded_to_205_with_combination_axes(corpus):
-    """评测集共 211 条（C-P3 +M1/M2/M3 三实例），按五条扩展轴覆盖：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 五域全覆盖。
+    """评测集共 212 条（C-P3 +M1/M2/M3 三实例；R-P8 +M4 一实例），按五条扩展轴覆盖：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 五域全覆盖。
 
     乱序与并发变化两轴刻意不收录——离线剧本无法表达这两类场景，属于能力边界而非遗漏。
 
@@ -93,7 +93,7 @@ def test_corpus_expanded_to_205_with_combination_axes(corpus):
     - 只能只读、结论只能是未知：`expected_action=NONE`；其中少数场景 `expect_root_cause` 也是
       `NONE`（正确结论就是无法指认根因，硬填一个根因码等于逼模型瞎猜）。
     """
-    assert len(corpus.cases) == 211, f"评测集应为 211 条，实测 {len(corpus.cases)}"
+    assert len(corpus.cases) == 212, f"评测集应为 212 条，实测 {len(corpus.cases)}"
     assert sum(1 for c in corpus.cases if c.repeats > 1) >= 5, "重复消息轴不足 5 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "normal_delay") >= 9, "正常延迟轴不足 9 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "channel_unavailable") >= 4, "通道不可用轴不足 4 案"

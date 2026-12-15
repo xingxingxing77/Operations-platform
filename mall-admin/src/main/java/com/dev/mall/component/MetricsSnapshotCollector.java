@@ -14,6 +14,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationContext;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
 
@@ -27,6 +29,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.concurrent.Executor;
@@ -51,6 +54,9 @@ import java.util.concurrent.ThreadPoolExecutor;
  *   <li><b>MQ 深度</b>：admin 没有 amqp 依赖，本项固定 missing；队列深度由 `jobs/ops_observe.py` 的
  *       rabbitmq 观察器采集（同一个 `ops_observation_snapshot` 表，`source=rabbitmq`）。</li>
  *   <li><b>线程池</b>：只报容器里的 `Executor` bean；两个服务内部的私有线程池不在容器里，v0 报 missing。</li>
+ *   <li><b>Redis 内存</b>：R-P8 起从 Redis 读 `used_memory` 与 `maxmemory`（都是字节）；
+ *       `utilization = used_memory / maxmemory`（上限未设即 `maxmemory=0` 时为 null）。
+ *       连不上或字段缺失报 missing，⛔ 不冒充 0。</li>
  * </ul>
  */
 @Component
@@ -63,13 +69,16 @@ public class MetricsSnapshotCollector {
     private final MeterRegistry meterRegistry;
     private final ObjectProvider<DataSource> dataSourceProvider;
     private final ApplicationContext applicationContext;
+    private final ObjectProvider<StringRedisTemplate> redisTemplateProvider;
 
     public MetricsSnapshotCollector(MeterRegistry meterRegistry,
                                     ObjectProvider<DataSource> dataSourceProvider,
-                                    ApplicationContext applicationContext) {
+                                    ApplicationContext applicationContext,
+                                    ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
         this.meterRegistry = meterRegistry;
         this.dataSourceProvider = dataSourceProvider;
         this.applicationContext = applicationContext;
+        this.redisTemplateProvider = redisTemplateProvider;
     }
 
     /** HTTP 计时器创建前固定 SLO 直方图的保留窗，避免默认约 40 秒轮换。 */
@@ -105,6 +114,7 @@ public class MetricsSnapshotCollector {
         data.put("datasource", datasource);
         data.put("gc", gcSnapshot());
         data.put("executors", executorSnapshot(missing));
+        data.put("redis", redisSnapshot(missing));
         data.put("mq", Map.of(
                 "completeness", "missing",
                 "reason", "admin 未接 amqp；队列深度由 jobs/ops_observe.py 的 rabbitmq 观察器采集"));
@@ -232,6 +242,59 @@ public class MetricsSnapshotCollector {
         snapshot.put("waiting", pool.getThreadsAwaitingConnection());
         snapshot.put("completeness", "complete");
         return snapshot;
+    }
+
+    private Map<String, Object> redisSnapshot(List<String> missing) {
+        StringRedisTemplate template = redisTemplateProvider.getIfAvailable();
+        if (template == null) {
+            missing.add("redis");
+            return Map.of("completeness", "missing", "reason", "容器里没有 StringRedisTemplate");
+        }
+        Map<String, Object> read;
+        try {
+            read = template.execute((RedisCallback<Map<String, Object>>) connection -> {
+                Properties memory = connection.info("memory");
+                Properties config = connection.getConfig("maxmemory");
+                Map<String, Object> one = new LinkedHashMap<>();
+                one.put("used_memory", parseRedisLong(memory, "used_memory"));
+                one.put("maxmemory", parseRedisLong(config, "maxmemory"));
+                return one;
+            });
+        } catch (Exception exc) {
+            LOGGER.warn("Redis 内存读数采集失败：{}", exc.toString());
+            missing.add("redis");
+            return Map.of("completeness", "missing", "reason", "Redis 不可用或读取失败");
+        }
+        if (read == null || !(read.get("used_memory") instanceof Number)
+                || !(read.get("maxmemory") instanceof Number)) {
+            missing.add("redis");
+            return Map.of("completeness", "missing", "reason", "Redis 内存字段缺失");
+        }
+        long usedMemory = ((Number) read.get("used_memory")).longValue();
+        long maxMemory = ((Number) read.get("maxmemory")).longValue();
+        Map<String, Object> redis = new LinkedHashMap<>();
+        redis.put("completeness", "complete");
+        redis.put("used_memory", usedMemory);
+        redis.put("maxmemory", maxMemory);
+        if (maxMemory > 0) {
+            redis.put("utilization", round(usedMemory / (double) maxMemory, 4));
+        } else {
+            redis.put("utilization", null);
+            missing.add("redis.utilization");
+        }
+        return redis;
+    }
+
+    private static long parseRedisLong(Properties properties, String key) {
+        String raw = properties == null ? null : properties.getProperty(key);
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalStateException("Redis 字段缺失：" + key);
+        }
+        long value = Long.parseLong(raw.trim());
+        if (value < 0) {
+            throw new IllegalStateException("Redis 字段为负数：" + key + "=" + value);
+        }
+        return value;
     }
 
     private Map<String, Object> gcSnapshot() {

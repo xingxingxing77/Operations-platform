@@ -47,6 +47,8 @@ FROZEN_RULE_IDS = {
     "A7", "A8", "E3",
     # C-P3（2026-12-09）：admin 指标窗口规则。
     "M1", "M2", "M3",
+    # R-P8（2026-12-15）：Redis 内存占比告警。
+    "M4",
 }
 
 #: ops_reader 的授权表清单（基础十一张 + 2026-10-19 扩授权的 sms_coupon_history/ums_member/

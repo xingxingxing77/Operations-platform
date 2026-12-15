@@ -20,7 +20,7 @@ def _bucket(le_ms, count):
 
 def _snapshot(*, observed_at="2026-12-09 11:59:30", started="2026-12-09T10:00:00Z",
               total=100, errors=0, samples=100, buckets=None, missing=None,
-              data_source=None, snapshot_id=1, object_id="mall-admin"):
+              data_source=None, snapshot_id=1, object_id="mall-admin", redis=None):
     if buckets is None:
         buckets = [_bucket(25.0, samples), _bucket(50.0, samples)]
     metrics = {
@@ -39,6 +39,8 @@ def _snapshot(*, observed_at="2026-12-09 11:59:30", started="2026-12-09T10:00:00
             "active": 1, "max": 20, "waiting": 0,
         },
     }
+    if redis is not None:
+        metrics["redis"] = redis
     return {"id": snapshot_id, "observed_at": observed_at, "object_id": object_id,
             "completeness": "complete", "error_code": None,
             "metrics": json.dumps(metrics)}
@@ -354,3 +356,78 @@ def test_metric_snapshot_query_partitions_by_persisted_object_id():
     assert "object_id" in sql
     assert "PARTITION BY object_id" in sql
     assert "mall-admin" not in sql
+
+
+def test_redis_memory_fires_above_threshold_and_clears_at_boundary():
+    rule = ops_rules.RULES_BY_ID["M4"]
+    maxmemory = 268_435_456
+    firing = _snapshot(redis={"completeness": "complete",
+                              "used_memory": int(maxmemory * 0.7001),
+                              "maxmemory": maxmemory})
+    decision = ops_metric_rules.evaluate(rule, [firing], now=NOW)
+
+    assert decision.state == ops_metric_rules.FIRING
+    assert decision.row["used_memory"] == int(maxmemory * 0.7001)
+    assert decision.row["maxmemory"] == maxmemory
+    assert round(decision.row["redis_memory_utilization"], 4) == 0.7001
+    assert decision.row["threshold"] == 0.7
+
+    boundary = _snapshot(redis={"completeness": "complete",
+                                "used_memory": 700_000, "maxmemory": 1_000_000})
+    assert ops_metric_rules.evaluate(rule, [boundary], now=NOW).state == \
+        ops_metric_rules.CLEAR
+    clear = _snapshot(redis={"completeness": "complete",
+                             "used_memory": 699_999, "maxmemory": 1_000_000})
+    decision_clear = ops_metric_rules.evaluate(rule, [clear], now=NOW)
+    assert decision_clear.state == ops_metric_rules.CLEAR
+    assert decision_clear.reason == "below_threshold"
+
+
+def test_redis_memory_missing_or_stale_fails_closed():
+    rule = ops_rules.RULES_BY_ID["M4"]
+    snapshot = _snapshot(redis={"completeness": "complete",
+                                "used_memory": 184_549_376,
+                                "maxmemory": 268_435_456})
+    stale = _snapshot(observed_at="2026-12-09 11:57:00",
+                      redis={"completeness": "complete",
+                             "used_memory": 184_549_376,
+                             "maxmemory": 268_435_456})
+    assert ops_metric_rules.evaluate(rule, [stale], now=NOW).reason == "snapshot_stale"
+
+    missing = _snapshot(redis={"completeness": "missing", "reason": "Redis 不可用或读取失败"})
+    assert ops_metric_rules.evaluate(rule, [missing], now=NOW).reason == "redis_unavailable"
+
+    unset = _snapshot(redis={"completeness": "complete",
+                             "used_memory": 1024, "maxmemory": 0})
+    assert ops_metric_rules.evaluate(rule, [unset], now=NOW).reason == "redis_values_invalid"
+
+    no_redis = _snapshot()
+    assert ops_metric_rules.evaluate(rule, [no_redis], now=NOW).reason == "redis_unavailable"
+
+
+def test_metric_executor_persists_redis_memory_firing_incident(monkeypatch):
+    now = dt.datetime.now()
+    latest = _snapshot(observed_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+                       snapshot_id=2,
+                       redis={"completeness": "complete",
+                              "used_memory": 201_326_592,
+                              "maxmemory": 268_435_456})
+    writes = []
+    monkeypatch.setattr(db_ops, "scan", lambda reader, sql, params: [latest])
+
+    def fake_upsert(conn, **kwargs):
+        writes.append(kwargs)
+        return 102, True, 1
+
+    monkeypatch.setattr(db_ops, "upsert_incident_with_evidence", fake_upsert)
+
+    report = ops_detect.run_detection(
+        object(), object(), None, rules=(ops_rules.RULES_BY_ID["M4"],))
+    rr = report.by_rule("M4")
+
+    assert rr.status == "ok" and rr.scanned == 1 and rr.hits == 1, rr.note
+    assert writes[0]["incident_type"] == "REDIS_MEMORY_HIGH"
+    assert writes[0]["fingerprint"] == "M4:mall-admin:service"
+    assert writes[0]["title"].startswith("Redis 内存占用超阈值：0.7500 > 0.7000")
+    assert writes[0]["evidences"][0][2]["row"]["used_memory"] == 201_326_592
+    assert writes[0]["evidences"][0][2]["row"]["maxmemory"] == 268_435_456

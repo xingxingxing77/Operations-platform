@@ -115,4 +115,5 @@ MALL_REDIS_PASSWORD=$(cat /e/_mall-secrets/redis-native-password.txt) \
 2. **256MB 是整个实例的硬上限**：满了之后本项目和别的项目写入都可能失败（报 `OOM command not allowed`），由用户协调（调高上限，或让别的项目清理测试键）。现状实测只用了约 14MB，短期不会撞上，但上限是硬约束。
 3. **设密码的时间由用户定**：这台 Redis 和别的项目共用，设密码后它们都要改连接配置；改的时机会造成别的项目短暂连不上。
 
-**内存告警怎么接**（不塞进 R-P4 的 3.5 天）：后台指标快照 `MetricsSnapshotCollector` 目前只采请求、连接池、线程池、垃圾回收，没有 Redis 内存。接法 = 快照里加"已用内存 / 内存上限"两项，再按检测线现有规则加一条"占比超过 0.7（约 180MB）"；估半天，排在 R-P5 之前另立一小项。
+**内存告警怎么接**（2026-12-15 R-P8 已接）：后台指标快照 `MetricsSnapshotCollector` 加一段 `redis`：`used_memory`（`INFO memory`）与 `maxmemory`（`CONFIG GET maxmemory`，字节）加 `utilization = used_memory / maxmemory`；读不到或字段缺失报 `missing`，不冒充 0。检测线新增规则 `M4`（`REDIS_MEMORY_HIGH`，`source_kind=metric`）：取最新 `mall-admin` 快照的 `redis.completeness=complete` 瞬时值，`utilization > 0.7`（256MB 上限下约 180MB）时命中；快照超过 120 秒、`maxmemory<=0` 或 `redis` 缺失时按不可用/失败关闭，不误报。读数为只读告警，不自动删键或改配置。
+- 2026-12-15 原生 Redis 只读探针（`.qoder-tmp/rp8/redis-memory-probe.py`）：`used_memory=1241076`、`maxmemory=268435456`、`utilization=0.0046`、`maxmemory_policy=volatile-lru`。

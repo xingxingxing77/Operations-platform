@@ -27,9 +27,9 @@ def _rule(rule_id="X1", *, source="sql", source_kind=None, alias_of=None,
 
 
 def test_existing_rules_keep_legacy_source_and_new_fields_default():
-    assert len(RULES) == 23
+    assert len(RULES) == 24
     for rule in RULES:
-        if rule.rule_id in {"M1", "M2", "M3"}:
+        if rule.rule_id in {"M1", "M2", "M3", "M4"}:
             assert rule.source == "metric" and rule.source_kind == "metric", rule.rule_id
             assert rule.window_seconds == 120 and rule.threshold is not None, rule.rule_id
             continue

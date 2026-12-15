@@ -26,10 +26,10 @@ def test_registry_self_check_passes():
 
 def test_summary_counts_and_digest_are_stable():
     summary = ops_scenarios.registry_summary()
-    assert summary["scenario_count"] == 23            # C-P3：+三条指标规则
-    assert summary["emitted_type_count"] == 23
+    assert summary["scenario_count"] == 24            # C-P3：+三条指标规则；R-P8 +Redis 内存告警
+    assert summary["emitted_type_count"] == 24
     assert summary["alias_count"] == 1
-    assert summary["hypothesis_count"] == 28          # H8 保留空号；C-P3 +H27/H28/H29
+    assert summary["hypothesis_count"] == 29          # H8 保留空号；C-P3 +H27/H28/H29；R-P8 +H30
     assert summary["planner_action_scenario_count"] == 9   # R6b：+es_sync_failure
     assert len(summary["digest"]) == 64
     assert summary["digest"] == ops_scenarios.registry_digest()
@@ -232,6 +232,7 @@ def test_eval_corpus_uses_the_same_registry_version():
         "E_HTTP_5XX_RATE_HIGH": "http_5xx_rate_high",
         "E_HTTP_P99_HIGH": "http_p99_high",
         "E_DATASOURCE_POOL_EXHAUSTED": "datasource_pool_exhausted",
+        "E_REDIS_MEMORY_HIGH": "redis_memory_high",
     }
     for tpl in corpus["templates"]:
         spec = ops_scenarios.SCENARIO_BY_ID[template_scenario[tpl["template_id"]]]
@@ -287,6 +288,7 @@ def test_every_scenario_evidence_is_reachable_by_a_domain_tool_or_upstream():
 _UPSTREAM_FACT_KEYS = frozenset({
     "redis_stock", "db_stock", "consumers",
     "server_error_rate", "window_p99_ms", "pool_utilization", "pool_waiting",
+    "redis_memory_utilization",
 })
 
 

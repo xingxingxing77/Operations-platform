@@ -33,6 +33,8 @@ def evaluate(rule: Rule, snapshots: Sequence[Mapping], *,
     """按规则中的 window_seconds/threshold 计算；所有缺项都失败关闭。"""
     if rule.incident_type == "DATASOURCE_POOL_EXHAUSTED":
         return _pool(rule, snapshots, now=now)
+    if rule.incident_type == "REDIS_MEMORY_HIGH":
+        return _redis_memory(rule, snapshots, now=now)
     return _window(rule, snapshots, now=now)
 
 
@@ -193,6 +195,46 @@ def _pool(rule: Rule, snapshots: Sequence[Mapping], *, now) -> MetricDecision:
     }
     return MetricDecision(FIRING if firing else CLEAR,
                           "connection_pool_exhausted" if firing else "below_threshold",
+                          evidence)
+
+
+def _redis_memory(rule: Rule, snapshots: Sequence[Mapping], *, now) -> MetricDecision:
+    if not snapshots:
+        return MetricDecision(UNAVAILABLE, "snapshot_missing")
+    latest = snapshots[0]
+    if str(latest.get("completeness") or "") == "unavailable" or latest.get("error_code"):
+        return MetricDecision(UNAVAILABLE, "snapshot_unavailable")
+    age = snapshot_age_seconds(latest.get("observed_at"), now=now)
+    if age is None:
+        return MetricDecision(UNAVAILABLE, "snapshot_age_unparseable")
+    if age > MAX_SNAPSHOT_AGE_SECONDS:
+        return MetricDecision(UNAVAILABLE, "snapshot_stale")
+    try:
+        metrics = _metrics(latest)
+        object_id = _object_id(latest)
+        redis = metrics.get("redis")
+        if not isinstance(redis, Mapping) or redis.get("completeness") != "complete":
+            return MetricDecision(UNAVAILABLE, "redis_unavailable")
+        used = _number(redis, "used_memory")
+        maximum = _number(redis, "maxmemory")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return MetricDecision(UNAVAILABLE, "redis_shape_invalid")
+    if maximum <= 0 or used < 0:
+        return MetricDecision(UNAVAILABLE, "redis_values_invalid")
+    utilization = used / maximum
+    threshold = rule.threshold if rule.threshold is not None else 0.7
+    firing = utilization > threshold
+    evidence = {
+        "snapshot_id": latest.get("id"),
+        "observed_at": str(latest.get("observed_at")),
+        "object_id": object_id,
+        "used_memory": used,
+        "maxmemory": maximum,
+        "redis_memory_utilization": utilization,
+        "threshold": threshold,
+    }
+    return MetricDecision(FIRING if firing else CLEAR,
+                          "redis_memory_high" if firing else "below_threshold",
                           evidence)
 
 

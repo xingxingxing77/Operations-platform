@@ -10,17 +10,24 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationContext;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import javax.sql.DataSource;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -63,6 +70,28 @@ class MetricsSnapshotCollectorTest {
         return context;
     }
 
+    @SuppressWarnings("unchecked")
+    private ObjectProvider<StringRedisTemplate> redisProvider(StringRedisTemplate template) {
+        ObjectProvider<StringRedisTemplate> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(template);
+        return provider;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private StringRedisTemplate redisReturning(long usedMemory, long maxMemory) {
+        RedisConnection connection = mock(RedisConnection.class);
+        Properties memory = new Properties();
+        memory.setProperty("used_memory", Long.toString(usedMemory));
+        Properties config = new Properties();
+        config.setProperty("maxmemory", Long.toString(maxMemory));
+        when(connection.info("memory")).thenReturn(memory);
+        when(connection.getConfig("maxmemory")).thenReturn(config);
+        StringRedisTemplate template = mock(StringRedisTemplate.class);
+        doAnswer(invocation -> ((RedisCallback<?>) invocation.getArgument(0)).doInRedis(connection))
+                .when(template).execute(any(RedisCallback.class));
+        return template;
+    }
+
     private void record(String status, String outcome, long count, long millis) {
         record(registry, status, outcome, count, millis);
     }
@@ -91,7 +120,7 @@ class MetricsSnapshotCollectorTest {
         record("200", "SUCCESS", 10, 50);
         record("500", "SERVER_ERROR", 5, 500);
         MetricsSnapshotCollector collector = new MetricsSnapshotCollector(
-                registry, dataSourceProvider(null), contextWithExecutors(Map.of()));
+                registry, dataSourceProvider(null), contextWithExecutors(Map.of()), redisProvider(null));
 
         Map<String, Object> snapshot = collector.snapshot();
         Map<String, Object> http = (Map<String, Object>) snapshot.get("http");
@@ -136,7 +165,7 @@ class MetricsSnapshotCollectorTest {
         noSlo.record(Duration.ofMillis(20));
         noSlo.record(Duration.ofMillis(30));
         MetricsSnapshotCollector collector = new MetricsSnapshotCollector(
-                registry, dataSourceProvider(null), contextWithExecutors(Map.of()));
+                registry, dataSourceProvider(null), contextWithExecutors(Map.of()), redisProvider(null));
 
         Map<String, Object> snapshot = collector.snapshot();
         Map<String, Object> http = (Map<String, Object>) snapshot.get("http");
@@ -164,7 +193,7 @@ class MetricsSnapshotCollectorTest {
         when(dataSource.unwrap(DruidDataSource.class)).thenReturn(druid);
 
         MetricsSnapshotCollector collector = new MetricsSnapshotCollector(
-                registry, dataSourceProvider(dataSource), contextWithExecutors(Map.of()));
+                registry, dataSourceProvider(dataSource), contextWithExecutors(Map.of()), redisProvider(null));
 
         Map<String, Object> datasource = (Map<String, Object>) collector.snapshot().get("datasource");
         assertThat(datasource.get("kind")).isEqualTo("druid");
@@ -182,7 +211,7 @@ class MetricsSnapshotCollectorTest {
         pool = new ThreadPoolExecutor(2, 4, 60, TimeUnit.SECONDS, new ArrayBlockingQueue<>(10));
 
         MetricsSnapshotCollector collector = new MetricsSnapshotCollector(
-                registry, dataSourceProvider(null), contextWithExecutors(Map.of("opsExecutor", pool)));
+                registry, dataSourceProvider(null), contextWithExecutors(Map.of("opsExecutor", pool)), redisProvider(null));
 
         List<Map<String, Object>> executors =
                 (List<Map<String, Object>>) collector.snapshot().get("executors");
@@ -197,12 +226,12 @@ class MetricsSnapshotCollectorTest {
     @SuppressWarnings("unchecked")
     void missingSectionsAreListed() {
         MetricsSnapshotCollector collector = new MetricsSnapshotCollector(
-                registry, dataSourceProvider(null), contextWithExecutors(Map.of()));
+                registry, dataSourceProvider(null), contextWithExecutors(Map.of()), redisProvider(null));
 
         Map<String, Object> snapshot = collector.snapshot();
 
         assertThat((List<String>) snapshot.get("missing"))
-                .contains("datasource", "executors", "mq", "http.p95_ms", "http.p99_ms");
+                .contains("datasource", "executors", "mq", "redis", "http.p95_ms", "http.p99_ms");
         Map<String, Object> http = (Map<String, Object>) snapshot.get("http");
         assertThat(http.get("total")).isEqualTo(0L);
         assertThat(http.get("histogram_window_total")).isEqualTo(0L);
@@ -226,7 +255,7 @@ class MetricsSnapshotCollectorTest {
             stableRegistry.config().meterFilter(MetricsSnapshotCollector.httpHistogramWindowFilter());
             record(stableRegistry, "200", "SUCCESS", 2, 40);
             MetricsSnapshotCollector collector = new MetricsSnapshotCollector(
-                    stableRegistry, dataSourceProvider(null), contextWithExecutors(Map.of()));
+                    stableRegistry, dataSourceProvider(null), contextWithExecutors(Map.of()), redisProvider(null));
             Map<String, Object> first = (Map<String, Object>) collector.snapshot().get("http");
 
             clock.add(Duration.ofSeconds(40));
@@ -266,11 +295,60 @@ class MetricsSnapshotCollectorTest {
     }
 
     @Test
+    @DisplayName("Redis 内存读数来自 INFO memory 与 CONFIG maxmemory，占比按字节相除")
+    @SuppressWarnings("unchecked")
+    void redisMemoryIsReadFromConnection() {
+        StringRedisTemplate template = redisReturning(184_549_376L, 268_435_456L);
+        MetricsSnapshotCollector collector = new MetricsSnapshotCollector(
+                registry, dataSourceProvider(null), contextWithExecutors(Map.of()),
+                redisProvider(template));
+
+        Map<String, Object> snapshot = collector.snapshot();
+        Map<String, Object> redis = (Map<String, Object>) snapshot.get("redis");
+
+        assertThat(redis.get("completeness")).isEqualTo("complete");
+        assertThat(redis.get("used_memory")).isEqualTo(184_549_376L);
+        assertThat(redis.get("maxmemory")).isEqualTo(268_435_456L);
+        assertThat(redis.get("utilization")).isEqualTo(0.6875);
+        assertThat((List<String>) snapshot.get("missing")).doesNotContain("redis");
+    }
+
+    @Test
+    @DisplayName("Redis 连不上或字段缺失时报 missing，不冒充 0")
+    @SuppressWarnings("unchecked")
+    void redisFailureAndMissingFieldsFailClosed() {
+        StringRedisTemplate broken = mock(StringRedisTemplate.class);
+        when(broken.execute(any(RedisCallback.class)))
+                .thenThrow(new RedisConnectionFailureException("connection refused"));
+        MetricsSnapshotCollector collector = new MetricsSnapshotCollector(
+                registry, dataSourceProvider(null), contextWithExecutors(Map.of()),
+                redisProvider(broken));
+
+        Map<String, Object> snapshot = collector.snapshot();
+        Map<String, Object> redis = (Map<String, Object>) snapshot.get("redis");
+        assertThat(redis.get("completeness")).isEqualTo("missing");
+        assertThat(redis).doesNotContainKey("used_memory");
+        assertThat((List<String>) snapshot.get("missing")).contains("redis");
+
+        StringRedisTemplate noLimit = redisReturning(1024L, 0L);
+        MetricsSnapshotCollector noLimitCollector = new MetricsSnapshotCollector(
+                registry, dataSourceProvider(null), contextWithExecutors(Map.of()),
+                redisProvider(noLimit));
+        Map<String, Object> noLimitSnapshot = noLimitCollector.snapshot();
+        Map<String, Object> noLimitRedis = (Map<String, Object>) noLimitSnapshot.get("redis");
+        assertThat(noLimitRedis.get("completeness")).isEqualTo("complete");
+        assertThat(noLimitRedis.get("used_memory")).isEqualTo(1024L);
+        assertThat(noLimitRedis.get("maxmemory")).isEqualTo(0L);
+        assertThat(noLimitRedis.get("utilization")).isNull();
+        assertThat((List<String>) noLimitSnapshot.get("missing")).contains("redis.utilization");
+    }
+
+    @Test
     @DisplayName("GC 读数来自 JVM 自身，至少有一组收集器")
     @SuppressWarnings("unchecked")
     void gcSnapshotIsAlwaysPresent() {
         MetricsSnapshotCollector collector = new MetricsSnapshotCollector(
-                registry, dataSourceProvider(null), contextWithExecutors(Map.of()));
+                registry, dataSourceProvider(null), contextWithExecutors(Map.of()), redisProvider(null));
 
         Map<String, Object> gc = (Map<String, Object>) collector.snapshot().get("gc");
         assertThat(gc).containsKeys("collections", "collection_time_ms", "collectors");

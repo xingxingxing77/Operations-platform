@@ -242,7 +242,8 @@ _HYP_OWNER = {"H1": "E", "H2": "E", "H3": "A", "H4": "B", "H5": "A",
               "H23": "E",   # CANCEL_MESSAGE_NOT_CONSUMED 取消消息无人消费
               # P4-1：H24 = A 域下单幂等；H25 = A 域发货超期；H26 = E 域死信积压
               "H24": "A", "H25": "A", "H26": "E",
-              "H27": "E", "H28": "E", "H29": "E"}
+              "H27": "E", "H28": "E", "H29": "E",
+              "H30": "E"}
 
 #: 剧本表：script 键 → 各角色行为。「@域N」= 运行时解析为该域第 N 个证据 id。
 SCRIPT_TABLE: dict[str, dict] = {
@@ -562,6 +563,13 @@ SCRIPT_TABLE: dict[str, dict] = {
         "incident_type": "DATASOURCE_POOL_EXHAUSTED", "action": None,
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
     },
+    "redis_memory_high": {
+        "domains": ("E",),
+        "findings": {"E": "admin 最新快照显示 Redis 内存占用超过上限的 70%；只读告警，⛔ 不建议删键或改配置"},
+        "hypotheses": {"H30": ("supported", "@E0")},
+        "incident_type": "REDIS_MEMORY_HIGH", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
 }
 
 # 模板 id → 剧本键的兜底对照表；剧本内容只以 SCRIPT_TABLE 为准，模板没带 script 字段时才查这张表
@@ -600,6 +608,7 @@ _TEMPLATE_SCRIPT = {
     "E_HTTP_5XX_RATE_HIGH": "metric_5xx_rate_high",
     "E_HTTP_P99_HIGH": "metric_p99_high",
     "E_DATASOURCE_POOL_EXHAUSTED": "datasource_pool_exhausted",
+    "E_REDIS_MEMORY_HIGH": "redis_memory_high",
 }
 
 
@@ -923,6 +932,12 @@ UPSTREAM_EVIDENCE_BY_TEMPLATE: dict[str, tuple[dict, ...]] = {
         {"domain": "E", "tool": "metric_snapshot", "kind": "metric_snapshot",
          "payload": {"data": [{"object_id": "mall-admin", "pool_utilization": 1.0,
                                "pool_waiting": 2, "active": 20, "max": 20}]}},
+    ),
+    "E_REDIS_MEMORY_HIGH": (
+        {"domain": "E", "tool": "metric_snapshot", "kind": "metric_snapshot",
+         "payload": {"data": [{"object_id": "mall-admin", "used_memory": 201326592,
+                               "maxmemory": 268435456,
+                               "redis_memory_utilization": 0.75}]}},
     ),
 }
 

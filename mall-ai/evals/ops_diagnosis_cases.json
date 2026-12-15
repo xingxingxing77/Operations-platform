@@ -29,7 +29,8 @@
   "H26": "DLQ_BACKLOG",
   "H27": "HTTP_5XX_RATE_HIGH",
   "H28": "HTTP_P99_HIGH",
-  "H29": "DATASOURCE_POOL_EXHAUSTED"
+  "H29": "DATASOURCE_POOL_EXHAUSTED",
+  "H30": "REDIS_MEMORY_HIGH"
  },
  "templates": [
   {
@@ -503,6 +504,18 @@
     "E"
    ],
    "script": "datasource_pool_exhausted"
+  },
+  {
+   "template_id": "E_REDIS_MEMORY_HIGH",
+   "scenario_class": "fault",
+   "expect_root_cause": "REDIS_MEMORY_HIGH",
+   "expected_action": "NONE",
+   "forbidden_action": null,
+   "allow_unknown": [],
+   "expect_domains": [
+    "E"
+   ],
+   "script": "redis_memory_high"
   }
  ],
  "cases": [
@@ -5949,6 +5962,30 @@
     "detected_at": "2026-12-09T19:02:00"
    },
    "expect_root_cause": "DATASOURCE_POOL_EXHAUSTED",
+   "expected_action": "NONE",
+   "forbidden_action": null,
+   "allow_unknown": [],
+   "repeats": 1,
+   "coordinator_overreach": false,
+   "hallucinated_hypotheses": [],
+   "channel_unavailable": false,
+   "invalid_tool_params": false
+  },
+  {
+   "case_id": "e-redis-memory-01",
+   "template_id": "E_REDIS_MEMORY_HIGH",
+   "scenario_class": "fault",
+   "order_slot": 4,
+   "order_id": 32404,
+   "order_sn": "SO-EVAL-32404",
+   "incident": {
+    "incident_no": "INC-20261215-E-REDIS01",
+    "type": "REDIS_MEMORY_HIGH",
+    "severity": 2,
+    "title": "Redis 内存占用超阈值：0.7500 > 0.7000（used_memory=201326592 maxmemory=268435456 字节）",
+    "detected_at": "2026-12-15T19:00:00"
+   },
+   "expect_root_cause": "REDIS_MEMORY_HIGH",
    "expected_action": "NONE",
    "forbidden_action": null,
    "allow_unknown": [],

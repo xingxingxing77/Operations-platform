@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟢 R-P4 全部 9 小批完成；2026-12-15 裁定 R-P7 做、新增 R-P8 Redis 内存告警与 F-R18 回读前移；下一项 R-P8（排在 R-P5 之前）
-last_run: 2026-12-15 R-P4-5~R-P4-9（状态键结论表、权限路径表改文字、收紧序列化与 sa-token 模板、清理核查、静态检查与删死配置/秒杀订单缓存）
-last_result: ✅ R-P4-5 状态键表写入 cache-guard §8（秒杀余量自愈照引 SeckillConcurrencyIT）；R-P4-6 权限路径表后台/网关改 StringRedisTemplate 只存文字，活体网关登录 + /mall-admin/brand/list 200、哈希 32 项无引号；R-P4-7 BaseRedisConfig 换 BasicPolymorphicTypeValidator 只放行 com.dev.mall.，守卫测试+变异红；核对 sa-token 模板发现默认放行任意类并新增 SaTokenJsonGuardConfig 白名单（测试+变异红、活体会话正常）；R-P4-8 10 号库旧类名键 0 无需删、README 改只清本项目前缀、过期注释 R-P0 已改；R-P4-9 删 RedisCacheManager/@EnableCaching、删秒杀订单缓存、新增 StaticCacheGuardTest 4/4（阳性对照）；门禁 928→936（common 72→80，1:03，EXIT_CODE=0）；秒杀 IT 33/33（2:09）
-next_run_hint: R-P5：重写 `docs/backend/cache-guard.md`（§2/§3 旧实现已被 R-P2/R-P3 取代，现结构=两个身份缓存/信封/锁与空值标记/键分级表/参数/指标名/已知边界/判据与变异）；决策登记（先 grep -n "^## D" 数号）；docs/README.md 索引同步；收口五件套。R18 待用户裁决、不阻塞
-baseline_gate: 936  # 2026-12-15 R-P4-5~9 现跑 936（common 80 + admin 430 + search 48 + portal 355 + gateway 23，F=E=skip=0，BUILD SUCCESS / 1:03 min，EXIT_CODE=0，日志 .qoder-tmp/rp0/gate-rp4-final.log）；+8 = RedisSerializerGuardTest 2 + SaTokenJsonGuardTest 2 + StaticCacheGuardTest 4
+cursor: 🟢 R-P8 完成；下一项 F-R18（报障回读移到 commit() 前）
+last_run: 2026-12-15 R-P8 Redis 内存告警（快照 redis 段 + M4 REDIS_MEMORY_HIGH 规则 + 场景/评测 + 单测/变异/全量基线）
+last_result: ✅ 快照读出 used_memory=1241076 / maxmemory=268435456（原生 Redis 探针），M4 规则 >0.7 命中、=0.7 不误报、陈旧/缺失/上限为 0 失败关闭；Java 9/9、Python 全量 1369、门禁 936→939（+3 = admin +2 + common +1 R-P4 审查补丁）；三发变异红后复原
+next_run_hint: F-R18：`OpsIncidentService.report` 的回读从 `commit()` 之后移到之前（同一事务内）；连库测试证明回读失败不误报且数据已提交；末尾提交项优先 F-R18（在 R-P5 文档收口之前）。
+baseline_gate: 939  # 2026-12-15 R-P8 现跑 939（common 81 + admin 432 + search 48 + portal 355 + gateway 23，F=E=skip=0，BUILD SUCCESS / 53.150 s，EXIT_CODE=0，日志 .qoder-tmp/rp8/gate-rp8.log）；+3 = admin +2（MetricsSnapshotCollectorTest 7→9）+ common +1（R-P4 审查补丁 StaticCacheGuardTest 阳性对照进全量）
 baseline_it_combined: 650  # R-P4-5~9 跑单类 IT：SeckillConcurrencyIT 27 + SeckillDisabledIT 1 + SeckillScheduledAndMqIT 5 = 33（2:09，日志 .qoder-tmp/rp0/rp4-9-seckill-it.log）；R-P4-4 OrderCalcAndIdempotencyIT 23/23；合跑推到 R-P5 或里程碑节点
-baseline_mallai_pytest: 1366  # 2026-12-14 审查补强复跑 1366 passed + 33 skipped / 79.16 s，同值（零 Python 改动）；登记见 docs/decisions.md 的 D117
+baseline_mallai_pytest: 1369  # 2026-12-15 R-P8 全量 1369 passed + 33 skipped / 82.31 s（+3：test_ops_metric_rules 新增 3 条），日志 .qoder-tmp/rp8/pytest-full.log

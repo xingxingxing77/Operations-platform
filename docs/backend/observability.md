@@ -387,11 +387,11 @@ Java 侧那套是 Micrometer→Zipkin（§1~§2）；Python 侧车这一侧走 *
 
 ---
 
-## 8. 指标快照（C-P2 · 2026-12-07 已实测）
+## 8. 指标快照（C-P2 · 2026-12-07 已实测；R-P8 2026-12-15 加 Redis 内存）
 
 **接口**：`GET /internal/ops/metrics-snapshot`（mall-admin；`/internal/**` 由 `InternalAuthConfig` 统一要求 `X-Mall-Internal-Token`，匿名 401）。
 
-**形状**：`CommonResult.data` = `{observed_at, window:"since_start", completeness, http:{total, server_errors, server_error_rate, histogram_samples, p95_ms, p99_ms}, datasource:{kind,active,pooling,max,waiting,completeness}, gc:{collections,collection_time_ms,collectors[]}, executors:[{name,active,pool_size,queue_size,queue_capacity}], mq:{completeness:"missing",reason}, missing:[...]}`。
+**形状**：`CommonResult.data` = `{observed_at, window:"process_lifetime", completeness, http:{total, server_errors, server_error_rate, histogram_samples, p95_ms, p99_ms}, datasource:{kind,active,pooling,max,waiting,completeness}, gc:{collections,collection_time_ms,collectors[]}, executors:[{name,active,pool_size,queue_size,queue_capacity}], redis:{completeness,used_memory,maxmemory,utilization}, mq:{completeness:"missing",reason}, missing:[...]}`。
 
 - `window=since_start`：Micrometer 计数是累计值，v0 不造滚动窗口；C-P3 用两次快照的差分做"最近周期"。
 - `p95/p99` 来自 **SLO 桶**（`management.metrics.distribution.slo.http.server.requests=1ms,5ms,…,10s`）。
@@ -399,6 +399,10 @@ Java 侧那套是 Micrometer→Zipkin（§1~§2）；Python 侧车这一侧走 *
   目标分位永远达不到、落到 `lastKey=10s` ⇒ p95 假报 10000ms；覆盖不全时 `missing` 会出现 `http.percentile_partial`。
 - `mq` 固定 missing：admin 没有 amqp 依赖；队列深度由 `jobs/ops_observe.py` 的 rabbitmq 观察器写 `source=rabbitmq` 行。
 - 连接池兼容 Druid（本项目现用）与 Hikari；两种都不是就报 missing，⛔ 不猜。
+- `redis`（R-P8）：从 Redis 读 `INFO memory` 的 `used_memory` 与 `CONFIG GET maxmemory` 的 `maxmemory`（都是字节），
+  `utilization = used_memory / maxmemory` 保留 4 位；上限未设（`maxmemory=0`）时 `utilization=null` 并在 `missing` 加 `redis.utilization`。
+  连不上或字段缺失时整段 `completeness=missing`、`missing` 加 `redis`，⛔ 不冒充 0；检测线 `M4`（`REDIS_MEMORY_HIGH`）按 `utilization > 0.7` 命中。
+  2026-12-15 原生 Redis 只读探针：`used_memory=1241076`、`maxmemory=268435456`（约 0.46%）、`maxmemory_policy=volatile-lru`。
 
 **采集作业**：`mall-ai/jobs/ops_metrics_snapshot.py`
 
