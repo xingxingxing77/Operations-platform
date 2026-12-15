@@ -78,7 +78,7 @@ python document/sh/native-to-docker-backup.py
 - N5 完整备份日志：`H:\mall-cloud-backup\2026-11-24\native-after\docker-backup-final-2026-11-24.log`
 - N5 MySQL 逐表内容对账：`H:\mall-cloud-backup\2026-11-24\native-after\mysql-backup-parity-2026-11-24.json`
 
-## 7. Redis 实例配置变更单（R-P4-1，2026-12-14 出单；待用户执行）
+## 7. Redis 实例配置变更单（R-P4-1，2026-12-14 出单；2026-12-15 已执行）
 
 > 对象：本机**原生** Redis（`127.0.0.1:6379`，配置文件 `F:\Redis\redis.conf`）。⚠️ 不是 Docker 那套 `cm-redis`/`bk-redis`，容器侧本轮不动。
 > 为什么要改：现在无上限、`noeviction`、只做 RDB 快照 —— 内存满了写入直接失败，崩溃最多丢 15 分钟；改为有上限、只淘汰带过期时间的旧键、开 AOF，把"满了写不进"和"崩溃丢一段"两个风险降下来。
@@ -96,6 +96,14 @@ python document/sh/native-to-docker-backup.py
 - 改完停掉原生 redis-server（**只停这个进程，不动 Docker 引擎**），用同一份配置重启；开 AOF 后首次启动会在 `F:\Redis` 生成 `appendonly.aof`（RDB 快照保留，双写）。
 - 验收（只读）：跑 `python .qoder-tmp/redis-plan/probe_native_redis.py`，三条读数应为 `maxmemory=268435456`、`maxmemory-policy=volatile-lru`、`appendonly=yes`；`aof_enabled=1`，重写结束后 `aof_rewrite_in_progress=0`。
 - 设了密码之后：本项目读环境变量 `MALL_REDIS_PASSWORD`（`application.yml:50` / `:56` 已有 `${MALL_REDIS_PASSWORD:}`，⛔ 不补默认值）；本机 dev 的 Nacos dataId 里该键目前显式为空，需要用户把值填进 Nacos/环境变量。别的项目连的是 0/1/2/3/15 号库，也要同步改连接配置。
+
+**执行结果（2026-12-15，按用户"帮我执行 R-P4-1 变更单"执行）**：
+
+- 改前备份：`F:\Redis\redis.conf.bak-20261214`（原文件已在位，保留）。
+- 四项已写入 `F:\Redis\redis.conf`：`maxmemory 256mb`、`maxmemory-policy volatile-lru`、`appendonly yes`（原第 29 行）、`requirepass`（口令存仓外 `E:\_mall-secrets\redis-native-password.txt`，⛔ 不进仓库/对话）。
+- Nacos 本机 dev 配置已同步填入口令：`mall-admin-dev.yaml`、`mall-portal-dev.yaml`、`mall-gateway-dev.yaml` 的 `spring.data.redis.password`，以及 `mall-search-dev.yaml` 新增的 `spring.data.redis.password`（原文件备份在 `.qoder-tmp/rp0/nacos-backup/`）。其他连 0/1/2/3/15 号库的项目仍要自行补连接口令。
+- 验收读数（重启后只读探针，`.qoder-tmp/rp0/rp4-1-probe.txt`）：`maxmemory=268435456`、`maxmemory-policy=volatile-lru`、`appendonly=yes`；`INFO persistence` 现 `aof_enabled=1`、`aof_rewrite_in_progress=0`、`aof_last_bgrewrite_status=ok`；`appendonlydir` 有 base/incr 文件。
+- 🔴 **执行事故与教训（必须记）**：原实例只有 RDB（`appendonly no`）。直接把 `appendonly yes` 写进配置再重启，Redis 7.4（redis-windows 构建）会以**空数据集**启动并新建空的 AOF base，**不加载 `dump.rdb`**；随后一次保存把 `dump.rdb` 覆盖成 89 字节空库 ⇒ 重启前内存里的键全部丢失（0 号库其它项目的 12,351 个键、1/2/3/15 号库练习键、10 号库 mall 的订单号计数、权限路径表与缓存键）。mall 侧可自愈（缓存重建；权限路径表由后台启动时 `PathResourceRulesHolder` 重写；订单号计数由 R-P4-2 缺失恢复），但**其它项目的数据丢失**。正确做法：先以原配置（`appendonly no`）启动加载 RDB → 在线 `CONFIG SET appendonly yes` 触发 AOF 重写 → 再改配置文件。旧备份可用：`bk-redis` 卷（2026-11-24）与 `H:\mall-cloud-backup\2026-10-10\redis\dump-20261010-204031.rdb`（更旧），是否恢复由用户决定。
 
 **必须让用户知道的三件事**：
 
