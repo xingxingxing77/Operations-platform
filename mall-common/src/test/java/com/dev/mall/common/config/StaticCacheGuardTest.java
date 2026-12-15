@@ -46,26 +46,42 @@ class StaticCacheGuardTest {
         throw new IllegalStateException("找不到仓库根目录（应从模块目录或其子目录运行）");
     }
 
-    private static List<String> scanMainCode(List<String> markers) throws IOException {
-        Path root = repoRoot();
-        List<String> hits = new ArrayList<>();
+    private static List<Path> mainCodeFiles(Path root) throws IOException {
         try (Stream<Path> paths = Files.walk(root)) {
-            paths.filter(Files::isRegularFile)
+            return paths.filter(Files::isRegularFile)
                     .filter(p -> p.toString().replace('\\', '/').matches(".*/mall-[^/]+/src/main/.*"))
                     .filter(p -> p.toString().endsWith(".java") || p.toString().endsWith(".xml")
                             || p.toString().endsWith(".yml") || p.toString().endsWith(".yaml"))
-                    .forEach(p -> {
-                        try {
-                            List<String> v = violations(Files.readString(p), markers);
-                            if (!v.isEmpty()) {
-                                hits.add(root.relativize(p) + " => " + v.get(0).trim());
-                            }
-                        } catch (IOException e) {
-                            throw new RuntimeException(e);
-                        }
-                    });
+                    .collect(Collectors.toList());
+        }
+    }
+
+    private static List<String> scanMainCode(List<String> markers) throws IOException {
+        Path root = repoRoot();
+        List<String> hits = new ArrayList<>();
+        for (Path p : mainCodeFiles(root)) {
+            try {
+                List<String> v = violations(Files.readString(p), markers);
+                if (!v.isEmpty()) {
+                    hits.add(root.relativize(p) + " => " + v.get(0).trim());
+                }
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
         }
         return hits;
+    }
+
+    @Test
+    @DisplayName("静态检查前提（阳性对照）：扫描过滤器确实命中了已知主代码文件，避免空结果恒绿")
+    void scanActuallySeesKnownMainFile() throws IOException {
+        Path root = repoRoot();
+        List<String> relative = mainCodeFiles(root).stream()
+                .map(p -> root.relativize(p).toString().replace('\\', '/'))
+                .collect(Collectors.toList());
+        assertThat(relative).as("扫描过滤器改坏时两条全仓检查会在空结果上假绿")
+                .isNotEmpty()
+                .contains("mall-common/src/main/java/com/dev/mall/common/config/BaseRedisConfig.java");
     }
 
     @Test

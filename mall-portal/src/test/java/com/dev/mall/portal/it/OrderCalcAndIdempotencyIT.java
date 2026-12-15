@@ -1,6 +1,8 @@
 package com.dev.mall.portal.it;
 
 import cn.hutool.crypto.digest.BCrypt;
+import com.dev.mall.mapper.OmsOrderMapper;
+import com.dev.mall.model.OmsOrder;
 import com.dev.mall.portal.service.OrderSubmitIdempotentGuard;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,12 +22,14 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Statement;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
@@ -79,6 +83,8 @@ class OrderCalcAndIdempotencyIT {
     private MockMvc mockMvc;
     @Autowired
     private org.springframework.data.redis.core.StringRedisTemplate redis;
+    @Autowired
+    private OmsOrderMapper orderMapper;
     /** 会员缓存可能在别的用例里留下旧实体（缓存读优先于 DB），新用例起手先删掉，确保读到本用例铺的数据 */
     @Autowired
     private com.dev.mall.portal.service.UmsMemberCacheService memberCacheService;
@@ -450,7 +456,7 @@ class OrderCalcAndIdempotencyIT {
     }
 
     @Test
-    @DisplayName("R-P4-4 判据②：并发两笔同请求号只落一单（唯一索引兜底）")
+    @DisplayName("R-P4-4 判据②：并发两笔同请求号只落一单（恰有一笔真建单，另一笔回首单或业务失败）")
     void concurrentSameSubmitRequestNoCreatesOneOrder() throws Exception {
         String token = token();
         String key = "it-p4-4-conc-0001";
@@ -477,12 +483,82 @@ class OrderCalcAndIdempotencyIT {
             MvcResult r1 = f1.get(30, java.util.concurrent.TimeUnit.SECONDS);
             MvcResult r2 = f2.get(30, java.util.concurrent.TimeUnit.SECONDS);
             idemKeys.add(key);
-            assertThat(orderCount()).as("带头的并发请求只能落一单（响应一=%s，响应二=%s）",
-                            r1.getResponse().getContentAsString(), r2.getResponse().getContentAsString())
+            String body1 = r1.getResponse().getContentAsString();
+            String body2 = r2.getResponse().getContentAsString();
+            assertThat(orderCount()).as("带头的并发请求只能落一单（响应一=%s，响应二=%s）", body1, body2)
                     .isEqualTo(1);
+            boolean fresh1 = "200".equals(codeOf(r1)) && jsonField(r1, "duplicated") == null;
+            boolean fresh2 = "200".equals(codeOf(r2)) && jsonField(r2, "duplicated") == null;
+            assertThat(fresh1 ^ fresh2).as("恰有一笔请求真正建单（响应一=%s，响应二=%s）", body1, body2)
+                    .isTrue();
+            MvcResult fresh = fresh1 ? r1 : r2;
+            MvcResult other = fresh1 ? r2 : r1;
+            long createdId = orderIdOf(fresh);
+            assertThat(queryScalar("SELECT submit_request_no FROM oms_order WHERE id=" + createdId))
+                    .as("真正建单的那笔请求号要原样落列").isEqualTo(key);
+            if ("200".equals(codeOf(other))) {
+                assertThat(jsonField(other, "duplicated")).as("另一笔若成功只能回首单，响应=%s",
+                        other.getResponse().getContentAsString()).isEqualTo("true");
+                assertThat(jsonField(other, "orderId")).isEqualTo(String.valueOf(createdId));
+            } else {
+                assertThat(codeOf(other)).as("另一笔若是拒绝只能是业务失败，响应=%s",
+                        other.getResponse().getContentAsString()).isEqualTo("500");
+                assertThat(other.getResponse().getContentAsString())
+                        .as("拒绝文案应说明正在处理中或重复提交").containsAnyOf("正在处理中", "订单重复提交");
+            }
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    @DisplayName("R-P4-4 判据③：数据库唯一索引直测——同(会员,请求号)第二行被拒，不同请求号仍可入")
+    void submitRequestNoUniqueIndexRejectsDuplicateRow() throws Exception {
+        String token = token();
+        String key = "it-p4-4-uk-0001";
+        MvcResult first = generateOrder(token, body(newCart(), null, null), key);
+        assertThat(codeOf(first)).as("前置：首单要成功落库，响应=%s", first.getResponse().getContentAsString())
+                .isEqualTo("200");
+        assertThat(queryScalar("SELECT CONCAT(MIN(NON_UNIQUE), '|', GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX))"
+                + " FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()"
+                + " AND TABLE_NAME = 'oms_order' AND INDEX_NAME = 'uk_member_submit_request_no'"))
+                .as("uk_member_submit_request_no 必须是唯一索引且列顺序为 (member_id, submit_request_no)")
+                .isEqualTo("0|member_id,submit_request_no");
+
+        String dupSql = "INSERT INTO oms_order (member_id, order_sn, receiver_name, receiver_phone, submit_request_no)"
+                + " VALUES (" + MEMBER_ID + ", '202612159997011001', 'it', '13900000000', '" + key + "')";
+        assertThatThrownBy(() -> MallMysqlContainer.update(dupSql))
+                .as("同会员同请求号的第二行必须被唯一索引拒绝")
+                .isInstanceOf(IllegalStateException.class)
+                .hasRootCauseInstanceOf(SQLIntegrityConstraintViolationException.class);
+        assertThat(queryScalar("SELECT COUNT(*) FROM oms_order WHERE member_id=" + MEMBER_ID
+                + " AND submit_request_no='" + key + "'"))
+                .as("被拒那行没有落库").isEqualTo("1");
+
+        // 阳性对照：换一个请求号，同样的插入语句能成功（不是把这一列写死/把插入拦死了）
+        String otherKey = "it-p4-4-uk-0002";
+        MallMysqlContainer.update("INSERT INTO oms_order (member_id, order_sn, receiver_name, receiver_phone, submit_request_no)"
+                + " VALUES (" + MEMBER_ID + ", '202612159997011002', 'it', '13900000000', '" + otherKey + "')");
+        assertThat(queryScalar("SELECT COUNT(*) FROM oms_order WHERE member_id=" + MEMBER_ID
+                + " AND submit_request_no IN ('" + key + "','" + otherKey + "')"))
+                .as("原行 + 新请求号那行 = 两行").isEqualTo("2");
+    }
+
+    @Test
+    @DisplayName("R-P4-4 判据④：生成的 updateByPrimaryKeySelective 能回写 submit_request_no")
+    void updateByPrimaryKeySelectivePersistsSubmitRequestNo() throws Exception {
+        String token = token();
+        MvcResult placed = generateOrder(token, body(newCart(), null, null), "it-p4-4-upd-0001");
+        assertThat(codeOf(placed)).as("下单失败，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
+        long id = orderIdOf(placed);
+
+        OmsOrder patch = new OmsOrder();
+        patch.setId(id);
+        patch.setSubmitRequestNo("it-p4-4-upd-0002");
+        assertThat(orderMapper.updateByPrimaryKeySelective(patch)).isEqualTo(1);
+        assertThat(queryScalar("SELECT submit_request_no FROM oms_order WHERE id=" + id))
+                .as("Mapper XML 更新语句漏了 submit_request_no 时这里会读到旧值")
+                .isEqualTo("it-p4-4-upd-0002");
     }
 
     // ===== 键清洗：这个串会直接拼进 Redis key =====

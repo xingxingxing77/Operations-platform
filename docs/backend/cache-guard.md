@@ -73,9 +73,11 @@
 | 状态键 | 键/逻辑库 | 丢失或被淘汰后的后果 | 怎么堵 / 结论 |
 |---|---|---|---|
 | 订单号当日计数器 `mall-dev:oms:orderId<日期>` | 10 号库，不带 TTL | 键不带 TTL，淘汰不了；Redis 重启/丢数据后从 1 重数，会撞已有订单号 | 下单前键缺失时按库里当天最大序号补计数再自增（R-P4-2 `OrderSnSequence`）；`oms_order.order_sn` 唯一索引只做兜底（R-P4-3），撞号时补计数重试一次 |
-| 下单防重复标记 `mall-dev:order:idem:{会员}:{请求号}` | 10 号库，120 秒 | 重复请求会重复建单 | 加列 + 唯一约束：`oms_order.submit_request_no` + `uk_member_submit_request_no (member_id, submit_request_no)`（R-P4-4），**只覆盖带 `X-Mall-Order-Idem` 的客户端**；H5 不带该头（列为 NULL）仍只靠这道 Redis 闸门，120 秒外的重放由库内回头查回首单兜底 |
+| 下单防重复标记 `mall-dev:order:idem:{会员}:{请求号}` | 10 号库，120 秒 | 重复请求会重复建单 | 加列 + 唯一约束：`oms_order.submit_request_no` + `uk_member_submit_request_no (member_id, submit_request_no)`（R-P4-4），**只覆盖带 `X-Mall-Order-Idem` 的客户端**；这类客户端有 Redis 闸门 + 库内回查 + 唯一约束三层。H5 不带该头（提交请求号为 NULL）时既不进 Redis 闸门也不做库内回查，行为同接入幂等前（两次请求仍可各成一单） |
 | 秒杀余量键 `mall-dev:seckill:stock:*` | 10 号库，按场次窗口 | 会场余量归零或读不到 | 已能自愈：键不在或值不可解析时按"场次量 − 未取消已占用"重新算出并写回（`SeckillSessionService.ensureStock`，`:140-158`）；判据 `SeckillConcurrencyIT.rebuildAfterKeyLossSubtractsUncancelledOccupancy`（键缺失 + 已占用 1 件 → 余量 = 场次量 − 1；已取消不算占用），不会超卖（R-P4-5 照引既有测试，不重写） |
 | 秒杀通行证键 `mall-dev:seckill:pass:*` | 10 号库，按场次窗口 | 抢购被拒，需重新取通行证 | 后果安全，不需要额外保护 |
 | 登录会话（sa-token，`Authorization:login:*` / `Authorization:memberLogin:*`） | 10 号库（R-P0 实测，不是 0 号库） | 用户被踢回登录页，重新登录即可 | 后果可接受，写进文档即可 |
 | 验证码、找回密码凭据 | 10 号库（`mall-dev:ums:authCode:*` 等），按窗口/90 秒 | 验证失败，重新获取/重新申请 | 后果安全 |
 | 登录限流计数 `mall:admin:rl:login:*` | 5 号库，按窗口 | 限流窗口重置（短时失去逐账号/IP 计数） | 后果可接受；登录口还有 Sentinel 每对端 20/s 第一层兜底，且 Redis 不可达时本就 fail-open |
+
+> **权限路径表格式切换的发布顺序（R-P4-6）**：后台写入与网关读取都改成 `StringRedisTemplate` 纯文本后，新旧格式（旧值带 JSON 引号/类名）不能互读。多实例发布时先启动后台（`PathResourceRulesHolder` 的 `@PostConstruct` 会重写规则表；或手工调 `GET /mall-admin/resource/initPathResourceMap`），确认哈希值是纯文本后再切网关，避免混版本期间权限校验失败。

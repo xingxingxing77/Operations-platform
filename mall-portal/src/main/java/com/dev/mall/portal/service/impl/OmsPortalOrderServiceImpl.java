@@ -1076,10 +1076,6 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      * null 保留历史默认值 1，非法值直接拒绝。
      */
 
-    /**
-     * 生成 18 位订单编号：8 位日期 + 2 位平台来源 + 2 位支付方式 + 6 位以上当日自增序号。
-     * 自增序号来自 Redis 按日期分键的计数器。
-     */
     /** 判断是不是撞了请求号唯一索引（只在这个唯一键上把并发冲突转成业务失败）。 */
     private static boolean isSubmitRequestNoDuplicate(DuplicateKeyException e) {
         Throwable cause = e.getMostSpecificCause() != null ? e.getMostSpecificCause() : e;
@@ -1087,6 +1083,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         return message != null && message.contains("uk_member_submit_request_no");
     }
 
+    /**
+     * 生成 18 位订单编号：8 位日期 + 2 位平台来源 + 2 位支付方式 + 6 位以上当日自增序号。
+     * 自增序号来自 Redis 按日期分键的计数器。
+     */
     private String generateOrderSn(OmsOrder order) {
         String date = new SimpleDateFormat("yyyyMMdd").format(new Date());
         long increment = orderSnSequence.next(date);

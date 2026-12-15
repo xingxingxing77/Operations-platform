@@ -32,7 +32,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class OrderSnSequenceTest {
 
     private static final String DATE = "20261215";
-    private static final String KEY = "mall-dev:oms:orderId:" + DATE;
+    /** 键名按 application.yml 的 `redis.key.orderId: 'oms:orderId'` 拼出（orderId 与日期之间没有冒号）。 */
+    private static final String KEY = "mall-dev:oms:orderId" + DATE;
 
     private Map<String, String> store;
     private PortalOrderDao dao;
@@ -47,7 +48,7 @@ class OrderSnSequenceTest {
         ReflectionTestUtils.setField(sequence, "stringRedisTemplate", template);
         ReflectionTestUtils.setField(sequence, "portalOrderDao", dao);
         ReflectionTestUtils.setField(sequence, "redisDatabase", "mall-dev");
-        ReflectionTestUtils.setField(sequence, "redisKeyOrderId", "oms:orderId:");
+        ReflectionTestUtils.setField(sequence, "redisKeyOrderId", "oms:orderId");
     }
 
     @Test
