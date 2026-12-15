@@ -14,6 +14,7 @@ import requests
 REPO = Path(r"E:\java-agent\mall-dev")
 COMPOSE = REPO / "document" / "docker" / "docker-compose-native-backup.yml"
 TMP = REPO / ".qoder-tmp" / "native-migration"
+TMP.mkdir(parents=True, exist_ok=True)
 OUT = Path(r"H:\mall-cloud-backup\2026-11-24\native-after")
 ES_SOURCE_REPO = Path(r"H:\mall-cloud-backup\2026-11-24\pre-native-cutover\es-snapshots")
 MYSQL = r"F:\mysql-8.0.40-winx64\bin\mysql.exe"
@@ -246,6 +247,10 @@ def sync_redis():
     source = RedisClient(6379)
     target = RedisClient(6381)
     try:
+        # R-P4-1 起本机原生 Redis 设了口令：口令只从环境变量/仓外密钥文件进，不写进本仓库。
+        source_password = os.environ.get("MALL_REDIS_PASSWORD", "")
+        if source_password:
+            source.command("AUTH", source_password)
         source.command("SELECT", 10)
         target.command("SELECT", 10)
         target.command("FLUSHDB")

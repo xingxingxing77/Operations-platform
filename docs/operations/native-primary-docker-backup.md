@@ -29,8 +29,11 @@
 在仓库根执行：
 
 ```bash
-python document/sh/native-to-docker-backup.py
+MALL_REDIS_PASSWORD=$(cat /e/_mall-secrets/redis-native-password.txt) \
+  python document/sh/native-to-docker-backup.py
 ```
+
+> 🔴 R-P4-1（2026-12-15）起原生 Redis 设了口令：脚本的 Redis 同步会读环境变量 `MALL_REDIS_PASSWORD` 做 `AUTH`（口令只从仓外密钥文件或环境变量来，不写进仓库）；没设这个变量会在 `SELECT 10` 处报 `NOAUTH`。脚本也会自动建 `.qoder-tmp/native-migration` 临时目录（2026-12-15 修复：该目录被清掉后 `sync_rabbitmq` 写临时定义文件报 FileNotFoundError）。
 
 脚本每次只启动一个备份服务，同步并校验后立即停止。结束时检查没有任何 `bk-*` 容器在运行。
 
