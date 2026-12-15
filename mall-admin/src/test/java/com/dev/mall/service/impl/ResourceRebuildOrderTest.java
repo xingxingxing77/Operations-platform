@@ -1,12 +1,13 @@
 package com.dev.mall.service.impl;
 
-import com.dev.mall.common.service.RedisService;
 import com.dev.mall.mapper.UmsResourceMapper;
 import com.dev.mall.model.UmsResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.springframework.data.redis.core.HashOperations;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
@@ -34,7 +35,7 @@ class ResourceRebuildOrderTest {
 
     private List<String> calls;
     private List<Object> deletedFields;
-    private RedisService redisService;
+    private StringRedisTemplate stringRedisTemplate;
     private UmsResourceServiceImpl service;
 
     @BeforeEach
@@ -45,26 +46,30 @@ class ResourceRebuildOrderTest {
 
         calls = new ArrayList<>();
         deletedFields = new ArrayList<>();
-        redisService = Mockito.mock(RedisService.class, invocation -> {
-            String method = invocation.getMethod().getName();
-            if (!"toString".equals(method) && !"hashCode".equals(method) && !"equals".equals(method)) {
-                calls.add(method);
-            }
-            if ("hGetAll".equals(method)) {
-                return new LinkedHashMap<>(oldRules);
-            }
-            if ("hDel".equals(method)) {
-                Object[] args = invocation.getArguments();
-                deletedFields.addAll(Arrays.asList(args).subList(1, args.length));
-            }
-            return Mockito.RETURNS_DEFAULTS.answer(invocation);
+        @SuppressWarnings("unchecked")
+        HashOperations<String, Object, Object> hashOperations = Mockito.mock(HashOperations.class);
+        stringRedisTemplate = Mockito.mock(StringRedisTemplate.class);
+        Mockito.when(stringRedisTemplate.opsForHash()).thenReturn(hashOperations);
+        Mockito.when(hashOperations.entries(KEY)).thenAnswer(inv -> {
+            calls.add("entries");
+            return new LinkedHashMap<>(oldRules);
         });
+        Mockito.doAnswer(inv -> {
+            calls.add("putAll");
+            return null;
+        }).when(hashOperations).putAll(Mockito.eq(KEY), Mockito.anyMap());
+        Mockito.doAnswer(inv -> {
+            calls.add("delete");
+            Object[] args = inv.getArguments();
+            deletedFields.addAll(Arrays.asList(args).subList(1, args.length));
+            return 1L;
+        }).when(hashOperations).delete(Mockito.eq(KEY), Mockito.any());
 
         UmsResourceMapper resourceMapper = Mockito.mock(UmsResourceMapper.class);
         Mockito.when(resourceMapper.selectByExample(any())).thenReturn(List.of(resource(5L, "品牌列表", "/brand/list")));
 
         service = new UmsResourceServiceImpl();
-        ReflectionTestUtils.setField(service, "redisService", redisService);
+        ReflectionTestUtils.setField(service, "stringRedisTemplate", stringRedisTemplate);
         ReflectionTestUtils.setField(service, "resourceMapper", resourceMapper);
         ReflectionTestUtils.setField(service, "applicationName", "mall-admin");
     }
@@ -82,8 +87,9 @@ class ResourceRebuildOrderTest {
     void rebuildOverwritesBeforeDeletingStaleFields() {
         Map<String, String> rebuilt = service.initPathResourceMap();
 
-        assertThat(calls).containsExactly("hGetAll", "hSetAll", "hDel");
+        assertThat(calls).containsExactly("entries", "putAll", "delete");
         assertThat(rebuilt).containsEntry(KEEP_FIELD, "5:品牌列表");
+        Mockito.verify(stringRedisTemplate, Mockito.never()).delete(Mockito.anyString());
     }
 
     @Test

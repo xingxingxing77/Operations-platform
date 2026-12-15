@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.core.annotation.AnnotationAwareOrderComparator;
 import org.springframework.data.redis.core.HashOperations;
-import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -67,7 +67,7 @@ class GatewayAuthFilterTest {
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
-        RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         HashOperations<String, Object, Object> hashOperations = mock(HashOperations.class);
         when(redisTemplate.opsForHash()).thenReturn((HashOperations) hashOperations);
         pathResourceMap = new LinkedHashMap<>();
@@ -177,7 +177,7 @@ class GatewayAuthFilterTest {
     }
 
     private Object[] driveWithDenyOn(String path, String token) {
-        RedisTemplate<String, Object> redisTemplate = mock(RedisTemplate.class);
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         HashOperations<String, Object, Object> hashOperations = mock(HashOperations.class);
         when(redisTemplate.opsForHash()).thenReturn((HashOperations) hashOperations);
         when(hashOperations.entries(anyString())).thenReturn(pathResourceMap);

@@ -18,7 +18,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.util.AntPathMatcher;
 import org.springframework.util.PathMatcher;
 
@@ -40,8 +40,9 @@ public class SaTokenConfig {
     @Value("${mall.auth.deny-admin-path-without-rule:false}")
     private boolean denyAdminPathWithoutRule;
 
+    /** 规则表只存文字，用 StringRedisTemplate 读（键与格式同后台写入，R-P4-6）。 */
     @Autowired
-    private RedisTemplate<String, Object> redisTemplate;
+    private StringRedisTemplate redisTemplate;
 
     /**
      * 注册Sa-Token全局过滤器
