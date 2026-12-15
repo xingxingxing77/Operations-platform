@@ -232,13 +232,14 @@ public class OpsIncidentService {
                         repository.insertCreateAudit(c, incidentId, actor,
                                 json(reportDetail(incidentNo, orderSn)),
                                 "incident:" + incidentId + ":CREATE:" + actor + ":manual-report");
-                        c.commit();
-                        committed = true;
+                        // 回读放在提交之前：同一连接能看到刚写的事件，回读失败时整笔回滚，不会出现「报失败但已建单」
                         Map<String, Object> data = repository.incidentRow(c, incidentNo);
                         if (data == null) {
                             throw new SQLException("报障回读失败：" + incidentNo);
                         }
                         data.put("created", true);
+                        c.commit();
+                        committed = true;
                         return CommonResult.success(data);
                     } catch (SQLIntegrityConstraintViolationException dup) {
                         c.rollback();

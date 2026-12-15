@@ -323,6 +323,35 @@ class OpsIncidentWriteIT {
         }
     }
 
+    @Test
+    @DisplayName("⑩报障回读失败 ⇒ 500/WRITE_FAILED 且事件/证据/审计 0 行（回读在提交前）；触发器移除后阳性对照成功落库")
+    void reportReadbackFailureLeavesNoRows() throws Exception {
+        ItSql.executeAsRoot("DROP TRIGGER IF EXISTS chk_it_incident_no_shift",
+                "CREATE TRIGGER chk_it_incident_no_shift BEFORE INSERT ON ops_incident"
+                        + " FOR EACH ROW SET NEW.incident_no = CONCAT(NEW.incident_no, '-X')");
+        try {
+            mockMvc.perform(post("/ops/incidents").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"order_sn\":\"" + SN_A + "\",\"title\":\"回读失败的事件\","
+                                    + "\"description\":\"这一条回读应当失败\"}"))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.code").value(500))
+                    .andExpect(jsonPath("$.message").value("WRITE_FAILED"));
+            assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE order_id = " + ORDER_A))
+                    .as("回读失败 ⇒ 事件行必须回滚，不能出现「报失败但已提交」").isZero();
+            assertThat(scalar("SELECT COUNT(*) FROM ops_incident_evidence WHERE incident_id IN"
+                    + " (SELECT id FROM ops_incident WHERE order_id = " + ORDER_A + ")")).isZero();
+            assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id IN"
+                    + " (SELECT id FROM ops_incident WHERE order_id = " + ORDER_A + ")")).isZero();
+        } finally {
+            ItSql.executeAsRoot("DROP TRIGGER IF EXISTS chk_it_incident_no_shift");
+        }
+
+        // 阳性对照：触发器移除后同一请求成功并落库
+        JsonNode data = report(SN_A, "回读恢复后的事件", "阳性对照");
+        assertThat(data.get("created").asBoolean()).isTrue();
+        assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE order_id = " + ORDER_A)).isEqualTo(1L);
+    }
+
     // ---------------- 辅助方法 ----------------
 
     private JsonNode report(String orderSn, String title, String description) throws Exception {

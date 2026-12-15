@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟢 R 线全部收口（R-P0~R-P8 完成；R-P5 文档、R-P6 逻辑过期、R-P7 检索缓存合并）；下一项 F-R18
-last_run: 2026-12-15 R-P5/R-P6/R-P7（cache-guard 重写+D119、逻辑过期组件能力与 9 条判据、mall-ai 检索缓存同步/异步请求合并）
-last_result: ✅ R-P6 StrictCacheClientTest 27/27 + 真实 Lua IT 2/2（临时 Redis 6399 已停），三发变异各红；R-P7 新测试 7 条、全量 pytest 1376；R-P5 cache-guard 重写与 D119、R 线任务栏压成一行；门禁 939→948（common 90），R 线全部收口
-next_run_hint: F-R18：`OpsIncidentService.report` 的回读从 `commit()` 之后移到之前（同一事务内）；连库测试证明回读失败不误报且数据已提交；之后按任务栏顺序进入 B-MT0。
-baseline_gate: 948  # 2026-12-15 R-P6/R-P7/R-P5 现跑 948（common 90 + admin 432 + search 48 + portal 355 + gateway 23，F=E=skip=0，BUILD SUCCESS / 46.516 s，EXIT_CODE=0，日志 .qoder-tmp/rp6/gate-rp6-rp7.log）；+9 = common StrictCacheClientTest 18→27（R-P6 九条）
-baseline_it_combined: 650  # 本轮未合跑；单类 StrictCacheClientLockIT 2/2（R-P6 真实 Lua，临时 redis 6399，EXIT_CODE=0，.qoder-tmp/rp6/cache-lock-it.log）；合跑推到 R 线后节点或里程碑
-baseline_mallai_pytest: 1376  # 2026-12-15 R-P7 全量 1376 passed + 33 skipped / 81.64 s（+7：test_retrieval_cache_coalescing.py），EXIT_CODE=0，日志 .qoder-tmp/rp7/pytest-full.log
+cursor: 🟢 F-R18 完成（报障回读移到提交前）；下一项 B-MT0 设计与规则定稿
+last_run: 2026-12-15 F-R18（OpsIncidentService.report 回读移到 commit() 前 + 单元/连库判据 + 变异）
+last_result: ✅ 报障回读在提交前（同一事务），回读失败整笔回滚返回 WRITE_FAILED；OpsWriteTransactionRuntimeTest 7/7、连库 OpsIncidentWriteIT 11/11（触发器造回读为空 + 阳性对照）；变异挪回提交后 2 红、还原绿；门禁 948→949（admin 433），pytest 1376 照引
+next_run_hint: B-MT0 设计与规则定稿（纯文档）：6 条原始决策落 docs/decisions.md、补 4 组规则、DDL 草案登记 docs/database/schema-changes.md（只登记不执行）、金额分摊/状态投影/迁移切换三份规格、未来结算输入说明与三店混购逐项演算、接口清单与测试矩阵；零业务代码零 DDL。
+baseline_gate: 949  # 2026-12-15 F-R18 现跑 949（common 90 + admin 433 + search 48 + portal 355 + gateway 23，F=E=skip=0，BUILD SUCCESS / 45.739 s，EXIT_CODE=0，日志 .qoder-tmp/fr18-gate.log）；+1 = admin OpsWriteTransactionRuntimeTest 6→7
+baseline_it_combined: 650  # 三模块合跑未重跑；单类 OpsIncidentWriteIT 11/11（EXIT_CODE=0，52.99 s，.qoder-tmp/fr18-it.log）；合跑推到 B-MT0 后节点或里程碑
+baseline_mallai_pytest: 1376  # 2026-12-15 照引（F-R18 零 Python 改动）；上次全量 1376 passed + 33 skipped / 81.64 s，日志 .qoder-tmp/rp7/pytest-full.log

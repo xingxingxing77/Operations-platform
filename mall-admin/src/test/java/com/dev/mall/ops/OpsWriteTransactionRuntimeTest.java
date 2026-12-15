@@ -125,7 +125,26 @@ class OpsWriteTransactionRuntimeTest {
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("报障成功 ⇒ 数据源只被要过 1 次连接、提交 1 次")
+    @DisplayName("报障回读失败 ⇒ rollback 1 次、commit 0 次（回读在提交前，不留「报失败但已提交」）")
+    void reportReadbackFailureRollsBackBeforeCommit() throws Exception {
+        when(incidentRepository.orderIdBySn(connection, "SN-1")).thenReturn(Map.of("id", 1L));
+        when(incidentRepository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
+                .thenReturn(10L);
+        when(incidentRepository.incidentRow(any(), anyString())).thenReturn(null);
+
+        clearInvocations(dataSource, connection);
+        CommonResult<Map<String, Object>> r = incidentService.report(
+                Map.of("order_sn", "SN-1", "title", "补丁测试"), "op");
+
+        assertThat(r.getCode()).as("回读失败必须返回 500").isEqualTo(500);
+        assertThat(r.getMessage()).isEqualTo("WRITE_FAILED");
+        verify(connection, times(1)).rollback();
+        verify(connection, never()).commit();
+        verify(dataSource, times(1)).getConnection();
+    }
+
+    @Test
+    @DisplayName("报障成功 ⇒ 数据源只被要过 1 次连接、提交 1 次，且回读在提交之前")
     void reportSuccessUsesOneConnection() throws Exception {
         when(incidentRepository.orderIdBySn(connection, "SN-1")).thenReturn(Map.of("id", 1L));
         when(incidentRepository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
@@ -133,13 +152,16 @@ class OpsWriteTransactionRuntimeTest {
         when(incidentRepository.incidentRow(any(), anyString()))
                 .thenReturn(new LinkedHashMap<>(Map.of("id", 10L, "incident_no", "INC-1")));
 
-        clearInvocations(dataSource, connection);
+        clearInvocations(dataSource, connection, incidentRepository);
         CommonResult<Map<String, Object>> r = incidentService.report(
                 Map.of("order_sn", "SN-1", "title", "补丁测试"), "op");
 
         assertThat(r.getCode()).isEqualTo(200);
         verify(dataSource, times(1)).getConnection();
         verify(connection, times(1)).commit();
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(incidentRepository, connection);
+        order.verify(incidentRepository).incidentRow(any(), anyString());
+        order.verify(connection).commit();
     }
 
     @Test
