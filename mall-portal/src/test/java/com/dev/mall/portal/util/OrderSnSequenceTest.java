@@ -103,7 +103,7 @@ class OrderSnSequenceTest {
         AtomicInteger inserts = new AtomicInteger();
         Mockito.when(mapper.insert(Mockito.any(OmsOrder.class))).thenAnswer(inv -> {
             if (inserts.incrementAndGet() == 1) {
-                throw new DuplicateKeyException("Duplicate entry for key 'order_sn'");
+                throw new DuplicateKeyException("Duplicate entry '202612150101000005' for key 'oms_order.uk_order_sn'");
             }
             return 1;
         });
@@ -125,7 +125,7 @@ class OrderSnSequenceTest {
         order.setOrderSn("202612150101000005");
         OmsOrderMapper mapper = Mockito.mock(OmsOrderMapper.class);
         Mockito.when(mapper.insert(Mockito.any(OmsOrder.class)))
-                .thenThrow(new DuplicateKeyException("Duplicate entry for key 'order_sn'"));
+                .thenThrow(new DuplicateKeyException("Duplicate entry '202612150101000005' for key 'oms_order.uk_order_sn'"));
         Mockito.when(dao.selectMaxOrderSnSequence(DATE)).thenReturn(10L);
 
         assertThatThrownBy(() -> sequence.insertReseedingOnDuplicate(order, mapper,
@@ -133,6 +133,22 @@ class OrderSnSequenceTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("订单号重复");
         Mockito.verify(mapper, Mockito.times(2)).insert(Mockito.any(OmsOrder.class));
+    }
+
+    @Test
+    @DisplayName("⑦ 撞的不是 order_sn 唯一键 ⇒ 不补计数不重试，原样抛给调用方（R-P4-4 请求号唯一索引）")
+    void otherUniqueKeyDuplicateIsRethrownWithoutReseed() {
+        OmsOrder order = new OmsOrder();
+        order.setOrderSn("202612150101000005");
+        OmsOrderMapper mapper = Mockito.mock(OmsOrderMapper.class);
+        Mockito.when(mapper.insert(Mockito.any(OmsOrder.class)))
+                .thenThrow(new DuplicateKeyException(
+                        "Duplicate entry '1-it-key' for key 'oms_order.uk_member_submit_request_no'"));
+
+        assertThatThrownBy(() -> sequence.insertReseedingOnDuplicate(order, mapper, () -> { }))
+                .isInstanceOf(DuplicateKeyException.class);
+        Mockito.verify(mapper, Mockito.times(1)).insert(Mockito.any(OmsOrder.class));
+        Mockito.verifyNoInteractions(dao);
     }
 
     @SuppressWarnings("unchecked")

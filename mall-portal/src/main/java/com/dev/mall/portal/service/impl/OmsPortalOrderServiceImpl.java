@@ -22,6 +22,7 @@ import com.dev.mall.portal.util.OrderSourceType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -159,6 +160,19 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                 return duplicated;
             }
         }
+        String submitRequestNo = (idempotencyKey == null || idempotencyKey.isBlank())
+                ? null : idempotencyKey.trim();
+        if (submitRequestNo != null) {
+            // Redis 幂等闸门只保 120 秒且可能丢失；同请求号已有订单直接回首单 id，不重复建单也不碰库存
+            Long existingId = portalOrderDao.selectOrderIdBySubmitRequestNo(currentMember.getId(), submitRequestNo);
+            if (existingId != null) {
+                submitIdempotentGuard.rememberOrderId(submitRequestNo, currentMember.getId(), existingId);
+                Map<String, Object> duplicated = new HashMap<>();
+                duplicated.put("orderId", existingId);
+                duplicated.put("duplicated", Boolean.TRUE);
+                return duplicated;
+            }
+        }
         List<CartPromotionItem> cartPromotionItemList = cartItemService.listPromotion(currentMember.getId(), orderParam.getCartIds());
         // 金额与各项分摊统一走共用方法，结算试算调用的也是它，保证两处算法一致
         ComputedOrder computed = calcAmountOf(cartPromotionItemList, orderParam, currentMember);
@@ -223,9 +237,20 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if (orderParam.getUseIntegration() != null) {
             order.setUseIntegration(orderParam.getUseIntegration());
         }
+        // 下单请求号落列：只覆盖带 X-Mall-Order-Idem 的客户端（已过 KEY_SHAPE 校验），H5 不带为 NULL
+        order.setSubmitRequestNo(submitRequestNo);
         //插入order表和order_item表（撞 order_sn 唯一键时按库里最大序号补计数并重试一次）
-        orderSnSequence.insertReseedingOnDuplicate(order, orderMapper,
-                () -> order.setOrderSn(generateOrderSn(order)));
+        try {
+            orderSnSequence.insertReseedingOnDuplicate(order, orderMapper,
+                    () -> order.setOrderSn(generateOrderSn(order)));
+        } catch (DuplicateKeyException e) {
+            if (submitRequestNo != null && isSubmitRequestNoDuplicate(e)) {
+                // 并发下同请求号都越过了 Redis 闸门：抛业务失败让事务回滚（已锁的库存一并回滚），
+                // 重试或后续请求会命中上面的回头查回首单 id。
+                Asserts.fail("订单重复提交，请勿重复提交");
+            }
+            throw e;
+        }
         // 幂等键与首单 id 绑定：之后同键请求据此返回首单，而不是再生成一单
         submitIdempotentGuard.rememberOrderId(idempotencyKey, currentMember.getId(), order.getId());
         for (OmsOrderItem orderItem : orderItemList) {
@@ -1055,6 +1080,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      * 生成 18 位订单编号：8 位日期 + 2 位平台来源 + 2 位支付方式 + 6 位以上当日自增序号。
      * 自增序号来自 Redis 按日期分键的计数器。
      */
+    /** 判断是不是撞了请求号唯一索引（只在这个唯一键上把并发冲突转成业务失败）。 */
+    private static boolean isSubmitRequestNoDuplicate(DuplicateKeyException e) {
+        Throwable cause = e.getMostSpecificCause() != null ? e.getMostSpecificCause() : e;
+        String message = cause.getMessage();
+        return message != null && message.contains("uk_member_submit_request_no");
+    }
+
     private String generateOrderSn(OmsOrder order) {
         String date = new SimpleDateFormat("yyyyMMdd").format(new Date());
         long increment = orderSnSequence.next(date);

@@ -423,6 +423,66 @@ class OrderCalcAndIdempotencyIT {
         assertThat(codeOf(second)).as("没带键就被拒 = 把新特性变成了旧客户端的破坏性变更").isEqualTo("200");
         assertThat(jsonField(second, "duplicated")).isNull();
         assertThat(orderCount()).isEqualTo(2);
+        assertThat(queryScalar("SELECT COUNT(submit_request_no) FROM oms_order WHERE member_id=" + MEMBER_ID))
+                .as("H5 不带请求头 ⇒ 请求号列保持 NULL，唯一索引不拦 H5").isEqualTo("0");
+    }
+
+    // ===== R-P4-4：请求号落列；Redis 闸门丢了仍靠 DB 回头查回首单 =====
+    @Test
+    @DisplayName("R-P4-4 判据①：带头下单把请求号写进 submit_request_no；Redis 键被删后再发同号仍回首单、只有一单")
+    void submitRequestNoPersistedAndReplayedAfterRedisKeyLost() throws Exception {
+        String token = token();
+        String key = "it-p4-4-idem-0001";
+        MvcResult first = generateOrder(token, body(newCart(), null, null), key);
+        assertThat(codeOf(first)).isEqualTo("200");
+        long firstId = orderIdOf(first);
+        assertThat(queryScalar("SELECT submit_request_no FROM oms_order WHERE id=" + firstId))
+                .as("请求号原值应落列").isEqualTo(key);
+
+        // 模拟 Redis 幂等键丢失/过期：删掉键后再发同号（购物车行已消费，若没拦早就会走空车失败）
+        redis.delete(redisDatabase + ":order:idem:" + MEMBER_ID + ":" + key);
+        MvcResult replay = generateOrder(token, body(newCart(), null, null), key);
+        assertThat(codeOf(replay)).as("重放应回首单而不是再建单，响应=%s", replay.getResponse().getContentAsString())
+                .isEqualTo("200");
+        assertThat(jsonField(replay, "duplicated")).isEqualTo("true");
+        assertThat(jsonField(replay, "orderId")).isEqualTo(String.valueOf(firstId));
+        assertThat(orderCount()).as("同请求号始终只有一单").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("R-P4-4 判据②：并发两笔同请求号只落一单（唯一索引兜底）")
+    void concurrentSameSubmitRequestNoCreatesOneOrder() throws Exception {
+        String token = token();
+        String key = "it-p4-4-conc-0001";
+        String json1 = body(newCart(), null, null);
+        String json2 = body(newCart(), null, null);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        try {
+            java.util.concurrent.Future<MvcResult> f1 = pool.submit(() -> {
+                start.await();
+                return mockMvc.perform(post("/order/generateOrder")
+                        .header("Authorization", "Bearer " + token)
+                        .header("X-Mall-Order-Idem", key)
+                        .contentType(MediaType.APPLICATION_JSON).content(json1)).andReturn();
+            });
+            java.util.concurrent.Future<MvcResult> f2 = pool.submit(() -> {
+                start.await();
+                return mockMvc.perform(post("/order/generateOrder")
+                        .header("Authorization", "Bearer " + token)
+                        .header("X-Mall-Order-Idem", key)
+                        .contentType(MediaType.APPLICATION_JSON).content(json2)).andReturn();
+            });
+            start.countDown();
+            MvcResult r1 = f1.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            MvcResult r2 = f2.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            idemKeys.add(key);
+            assertThat(orderCount()).as("带头的并发请求只能落一单（响应一=%s，响应二=%s）",
+                            r1.getResponse().getContentAsString(), r2.getResponse().getContentAsString())
+                    .isEqualTo(1);
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     // ===== 键清洗：这个串会直接拼进 Redis key =====

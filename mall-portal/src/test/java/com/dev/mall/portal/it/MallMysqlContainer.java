@@ -66,7 +66,10 @@ final class MallMysqlContainer {
             //    整份零 DROP TABLE、只有 CREATE TABLE IF NOT EXISTS，夹具安全；表数 +1。
             //    ops 表契约的枚举数随之从九表改十表；
             //    原先各自灌库的 TradeEventOutboxIT / TradeEventReadApiIT 已随之移除，共享夹具从此是唯一来源。
-            "upgrade-trade-event-ledger.sql");
+            "upgrade-trade-event-ledger.sql",
+            // R-P4-4：oms_order.submit_request_no + uk_member_submit_request_no（与现库同形；
+            // OmsOrderMapper 的 insert/select 已带这一列，夹具缺列会让全部订单相关 IT 报 Unknown column）
+            "upgrade-order-submit-request-no.sql");
 
     /** 灌完脚本后的预期表数，随加入的脚本逐次累加：基线 dump = 78；
      *  加 ums_risk_event = 79；加 ums_member_ai_preference = 80；加 pms_comment_ai_fail_log = 81；

@@ -74,7 +74,9 @@ final class AdminItMiddleware {
             // 支付域事件表 `ops_trade_event`：与 mall-portal 夹具同一份脚本、同一条理由（整份零 DROP ⇒ 安全）。
             //    授权面刻意不动：本表不进任何 GRANT 段 —— `ops_reader`/`ops_writer` 对它无权限（错误码 1142）
             //    由 OpsAccountGuardIT 单独验证。
-            "upgrade-trade-event-ledger.sql");
+            "upgrade-trade-event-ledger.sql",
+            // R-P4-4：oms_order.submit_request_no + 唯一索引（与 portal 夹具同一条理由，OmsOrderMapper 已带这列）
+            "upgrade-order-submit-request-no.sql");
 
     /**
      * 灌完全部脚本后的期望表数（含视图）。三个模块各自的夹具不一样，期望值也各自独立：

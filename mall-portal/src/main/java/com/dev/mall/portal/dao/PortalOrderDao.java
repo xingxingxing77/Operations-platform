@@ -16,6 +16,10 @@ public interface PortalOrderDao {
      * 只认纯数字且长度 >= 18 的行，避免把历史异常单号算进来。
      */
     Long selectMaxOrderSnSequence(@Param("date") String date);
+
+    /** 按 (会员, 下单请求号) 查已有订单 id：Redis 幂等键丢了/过期后回头看库，避免同请求号重复建单。 */
+    Long selectOrderIdBySubmitRequestNo(@Param("memberId") Long memberId,
+                                        @Param("submitRequestNo") String submitRequestNo);
     /**
      * 获取订单及下单商品详情
      */

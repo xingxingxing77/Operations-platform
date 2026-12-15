@@ -83,6 +83,10 @@ public class OrderSnSequence {
             orderMapper.insert(order);
             return;
         } catch (DuplicateKeyException first) {
+            if (!isOrderSnDuplicate(first)) {
+                // 撞的是别的唯一键（例如下单请求号唯一索引）：不补计数、不改单号，原样交给调用方按各自语义处理
+                throw first;
+            }
             String date = dateOf(order.getOrderSn());
             LOGGER.warn("订单号撞唯一键，按库里当天最大序号补计数后重试一次 orderSn:{}", order.getOrderSn());
             reseedFromDb(date);
@@ -90,9 +94,19 @@ public class OrderSnSequence {
             try {
                 orderMapper.insert(order);
             } catch (DuplicateKeyException second) {
+                if (!isOrderSnDuplicate(second)) {
+                    throw second;
+                }
                 throw new IllegalStateException("订单号重复，补计数重试后仍失败：" + order.getOrderSn(), second);
             }
         }
+    }
+
+    /** 只认 order_sn 的唯一索引名；其它唯一键由调用方处理（见 R-P4-4 请求号唯一索引）。 */
+    private static boolean isOrderSnDuplicate(DuplicateKeyException e) {
+        Throwable cause = e.getMostSpecificCause() != null ? e.getMostSpecificCause() : e;
+        String message = cause.getMessage();
+        return message != null && message.contains("uk_order_sn");
     }
 
     private long dbMaxSequence(String date) {

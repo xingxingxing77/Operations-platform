@@ -112,6 +112,9 @@ public class OmsOrder implements Serializable {
     @Schema(title = "订单备注")
     private String note;
 
+    @Schema(title = "下单幂等请求号（X-Mall-Order-Idem 原值；H5 不带为 NULL）")
+    private String submitRequestNo;
+
     @Schema(title = "确认收货状态：0->未确认；1->已确认")
     private Integer confirmStatus;
 
@@ -426,6 +429,14 @@ public class OmsOrder implements Serializable {
         this.note = note;
     }
 
+    public String getSubmitRequestNo() {
+        return submitRequestNo;
+    }
+
+    public void setSubmitRequestNo(String submitRequestNo) {
+        this.submitRequestNo = submitRequestNo;
+    }
+
     public Integer getConfirmStatus() {
         return confirmStatus;
     }
@@ -532,6 +543,7 @@ public class OmsOrder implements Serializable {
         sb.append(", receiverRegion=").append(receiverRegion);
         sb.append(", receiverDetailAddress=").append(receiverDetailAddress);
         sb.append(", note=").append(note);
+        sb.append(", submitRequestNo=").append(submitRequestNo);
         sb.append(", confirmStatus=").append(confirmStatus);
         sb.append(", deleteStatus=").append(deleteStatus);
         sb.append(", useIntegration=").append(useIntegration);

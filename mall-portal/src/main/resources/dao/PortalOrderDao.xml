@@ -202,4 +202,11 @@
           AND CHAR_LENGTH(order_sn) &gt;= 18
           AND order_sn REGEXP '^[0-9]{18,}$'
     </select>
+
+    <!-- 下单请求号回头查：Redis 幂等闸门丢了/过期后靠它回首单 id。 -->
+    <select id="selectOrderIdBySubmitRequestNo" resultType="java.lang.Long">
+        SELECT id FROM oms_order
+        WHERE member_id = #{memberId} AND submit_request_no = #{submitRequestNo}
+        LIMIT 1
+    </select>
 </mapper>

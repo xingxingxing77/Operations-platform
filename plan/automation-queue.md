@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟡 R-P4 进行中（3/9 完成：R-P4-1 已执行、计数恢复、唯一索引）；下一批 R-P4-4 下单请求号列 + 唯一约束（D92 四步）
-last_run: 2026-12-15 R-P4-1 执行原生 Redis 配置变更单（含数据丢失事故）
-last_result: ✅ 配置四项已写入 F:\Redis\redis.conf（maxmemory 256mb / volatile-lru / appendonly yes / requirepass），口令存 E:\_mall-secrets\redis-native-password.txt，Nacos 四个 dev dataId 同步；探针三读通过（268435456 / volatile-lru / appendonly=yes，aof_enabled=1）。⚠️ 事故：纯 RDB 直接切 AOF 重启导致空库启动并覆盖 dump.rdb，0 号库别项目 12,351 键与 mall 计数/路径表/缓存丢失；mall 可自愈（订单计数靠 R-P4-2），别项目旧备份为 bk-redis 2026-11-24，是否恢复待用户定。详见 docs/operations/native-primary-docker-backup.md §7 与 方案/02
-next_run_hint: R-P4-4：(c) `oms_order` 加 `submit_request_no varchar(64) NULL`，唯一索引 `(member_id, submit_request_no)`，下单时写入 `X-Mall-Order-Idem` 原值（只允许 KEY_SHAPE 字符；H5 不带为 NULL）；模型/映射 XML 同步加字段；先查现有数据（新列无历史值）；D92 四步（当场备份 → 登记 → 执行 → 两栏验证）；新列无历史值故无重复可查，唯一索引允许多个 NULL。之后 R-P4-5..9。R18 待用户裁决、不阻塞
-baseline_gate: 927  # 2026-12-15 R-P4-2 现跑 927（common 72 + admin 430 + search 48 + portal 354 + gateway 23，F=E=skip=0，BUILD SUCCESS / 54.701 s，EXIT_CODE=0，日志 .qoder-tmp/rp0/gate-rp4-2.log）；R-P4-3/R-P4-1 无主代码改动照引
-baseline_it_combined: 650  # R-P4-2 跑了单模块 48 条 IT（OrderCalcAndIdempotencyIT 21 + SeckillConcurrencyIT 27，2:07）；R-P4-3 加单类 IT OrderSnUniqueIT 2/2；合跑推到 R-P4 里程碑节点
+cursor: 🟡 R-P4 进行中（4/9 完成：R-P4-1 已执行、计数恢复、唯一索引、请求号列+唯一约束）；下一批 R-P4-5 秒杀余量自愈测试 + 状态键结论表
+last_run: 2026-12-15 R-P4-4 下单请求号列 + 唯一约束（D92 四步 + 下单接线 + IT）
+last_result: ✅ D92：备份 1,586,520 B（SHA-256 4DA176…）→ 登记第 42 行与 upgrade-order-submit-request-no.sql → ALTER 返回 0 → 列 varchar(64) NULL 与 uk_member_submit_request_no (member_id, submit_request_no) 在位、152 行摘要不变、新列非空 0；OmsOrder 模型/XML/PortalOrderDao 同步；下单把 X-Mall-Order-Idem 落列（H5 为 NULL），Redis 键丢失先回头查库回首单，并发撞请求号唯一键回滚报重复提交；OrderSnSequence 只在撞 uk_order_sn 时补计数重试；OrderCalcAndIdempotencyIT 23/23（新增重放无 Redis、并发同号、H5 列 NULL），OrderSnSequenceTest 7/7；门禁 927→928（portal 354→355，46.005 s，EXIT_CODE=0）
+next_run_hint: R-P4-5：(d)(e)——先查现有秒杀测试有没有覆盖"余量键不在时按场次量 − 已占用 校准"（`SeckillSessionService.java:140-158`），没有就补一条单元判据（余量键不在、库里已占用 3 → 回写余量=场次量−3、不超卖）；(e) 状态键结论表写进 `docs/backend/cache-guard.md`（订单号计数器/防重复标记/秒杀余量/通行证/登录会话/验证码与找回凭据/登录限流计数各一行，写清丢失或被淘汰后怎样）。之后 R-P4-6..9。R18 待用户裁决、不阻塞
+baseline_gate: 928  # 2026-12-15 R-P4-4 现跑 928（common 72 + admin 430 + search 48 + portal 355 + gateway 23，F=E=skip=0，BUILD SUCCESS / 46.005 s，EXIT_CODE=0，日志 .qoder-tmp/rp0/gate-rp4-4b.log）；+1 = OrderSnSequenceTest 6→7
+baseline_it_combined: 650  # R-P4-4 跑单类 IT OrderCalcAndIdempotencyIT 23/23（1:32）；R-P4-3 OrderSnUniqueIT 2/2；合跑推到 R-P4 里程碑节点
 baseline_mallai_pytest: 1366  # 2026-12-14 审查补强复跑 1366 passed + 33 skipped / 79.16 s，同值（零 Python 改动）；登记见 docs/decisions.md 的 D117
