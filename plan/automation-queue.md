@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟡 R-P4 进行中（1/9：实例配置变更单已出、等用户执行）；下一批 R-P4-2 订单号计数丢失恢复（不依赖配置变更）
-last_run: 2026-12-14 R-P4-1 Redis 实例配置变更单（只出单，不代改）
-last_result: ✅ R-P4-1 变更单已出：`docs/operations/native-primary-docker-backup.md` 第 7 节（原生 Redis `maxmemory 256mb` / `volatile-lru` / `appendonly yes` / 密码四项，验收探针与三件影响；容器侧不动）；⛔ 未代改，等用户执行并回读数。上一批 R-P3 读数：单测 7/7、3 发变异红、IT 15/15、门禁 919、活体四条
-next_run_hint: R-P4-2：订单号计数丢失恢复——普通下单（`OmsPortalOrderServiceImpl.generateOrderSn`）与秒杀（`SeckillOrderWriter.generateOrderSn`）共用小工具：键不存在时按库里当天最大序号 `SET NX` 补计数再 `INCR`；撞 `order_sn` 唯一键时补一次并重试一次。判据两条（键缺失/计数落后）+ 变异。两条 DB 改动（R-P4-3/4）排在后面并走 D92 四步、先查重。R18 待用户裁决、不阻塞
-baseline_gate: 919  # 2026-12-14 R-P3 现跑 919（common 72 + admin 430 + search 48 + portal 346 + gateway 23，F=E=skip=0，BUILD SUCCESS / 46.242 s，日志 .qoder-tmp/rp0/gate-rp3.log）；+7 = UmsMemberCacheReadThroughTest
-baseline_it_combined: 650  # R-P3 跑了单模块 15 条 IT（CommentReadAndOrderSearchIT 6 + CurrentMemberSessionGuardIT 2 + MemberProfileUpdateIT 7，1:11），不是三模块合跑；合跑推到 R-P4 里程碑节点
+cursor: 🟡 R-P4 进行中（2/9：变更单等用户执行、订单号计数恢复已完成）；下一批 R-P4-3 订单号唯一索引（D92 四步、先查重）
+last_run: 2026-12-15 R-P4-2 订单号计数丢失恢复（共用 OrderSnSequence + 撞号重试）
+last_result: ✅ 新增 `OrderSnSequence`（普通/秒杀共用）：键缺失按库里当天最大序号 SET NX 补计数再自增，撞 order_sn 唯一键补计数（只升不降）重试一次、再撞抛明确错误；`PortalOrderDao` 加 selectMaxOrderSnSequence SQL（真库实测 20261026 最大 22）。单测 6 + 调用方接线 2 全绿，变异"去掉补计数"→①红；门禁 919→927（portal 346→354，54.701 s，EXIT_CODE=0）；OrderCalcAndIdempotencyIT 21 + SeckillConcurrencyIT 27 = 48 全绿（2:07；首跑因 Docker 管道不在全红，重启后绿）；撞号重试真库验证待 R-P4-3 加索引
+next_run_hint: R-P4-3：(b) 给 `oms_order.order_sn` 加唯一索引——先查现有数据有没有重复（有重复先停下报告用户，不要直接加）；走 D92 四步（当场备份 → 只动本机 mall 库、先登记 docs/database/schema-changes.md → 两栏验证 → 三格全 ✅ 才删临时备份）；留回滚语句（删唯一索引）。之后 R-P4-4 (c) 请求号列 + 唯一约束、R-P4-5..9。R18 待用户裁决、不阻塞
+baseline_gate: 927  # 2026-12-15 R-P4-2 现跑 927（common 72 + admin 430 + search 48 + portal 354 + gateway 23，F=E=skip=0，BUILD SUCCESS / 54.701 s，EXIT_CODE=0，日志 .qoder-tmp/rp0/gate-rp4-2.log）；+8 = OrderSnSequenceTest 6 + OrderSnCallerWiringTest 2
+baseline_it_combined: 650  # R-P4-2 跑了单模块 48 条 IT（OrderCalcAndIdempotencyIT 21 + SeckillConcurrencyIT 27，2:07），不是三模块合跑；合跑推到 R-P4 里程碑节点
 baseline_mallai_pytest: 1366  # 2026-12-14 审查补强复跑 1366 passed + 33 skipped / 79.16 s，同值（零 Python 改动）；登记见 docs/decisions.md 的 D117

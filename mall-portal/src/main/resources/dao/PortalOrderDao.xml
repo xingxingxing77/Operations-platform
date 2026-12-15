@@ -193,4 +193,13 @@
           AND NOT EXISTS (SELECT 1 FROM oms_order_return_apply r
                           WHERE r.order_id = o.id AND r.status IN (0, 1))
     </update>
+
+    <!-- 订单号补计数：只认纯数字且长度 >= 18 的行（序号从第 13 位起），无行时返回 0。 -->
+    <select id="selectMaxOrderSnSequence" resultType="java.lang.Long">
+        SELECT COALESCE(MAX(CAST(SUBSTRING(order_sn, 13) AS UNSIGNED)), 0)
+        FROM oms_order
+        WHERE order_sn LIKE CONCAT(#{date}, '%')
+          AND CHAR_LENGTH(order_sn) &gt;= 18
+          AND order_sn REGEXP '^[0-9]{18,}$'
+    </select>
 </mapper>

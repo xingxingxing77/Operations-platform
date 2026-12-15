@@ -7,13 +7,12 @@ import com.dev.mall.model.OmsOrderItem;
 import com.dev.mall.model.OmsOrderSetting;
 import com.dev.mall.model.UmsMember;
 import com.dev.mall.model.UmsMemberReceiveAddress;
-import com.dev.mall.common.service.RedisService;
 import com.dev.mall.portal.dao.PortalOrderItemDao;
 import com.dev.mall.portal.seckill.dto.SeckillGoods;
 import com.dev.mall.portal.seckill.dto.SeckillPurchase;
+import com.dev.mall.portal.util.OrderSnSequence;
 import com.dev.mall.portal.util.OrderSourceType;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,11 +39,7 @@ public class SeckillOrderWriter {
     @Autowired
     private OmsOrderSettingMapper orderSettingMapper;
     @Autowired
-    private RedisService redisService;
-    @Value("${redis.database}")
-    private String redisDatabase;
-    @Value("${redis.key.orderId}")
-    private String redisKeyOrderId;
+    private OrderSnSequence orderSnSequence;
 
     public static class StockUnavailableException extends RuntimeException {
         public StockUnavailableException() {
@@ -109,7 +104,9 @@ public class SeckillOrderWriter {
         }
 
         OmsOrder order = buildOrder(member, address, goods, quantity, payType, sourceType);
-        orderMapper.insert(order);
+        // 撞 order_sn 唯一键时按库里当天最大序号补计数并重试一次
+        orderSnSequence.insertReseedingOnDuplicate(order, orderMapper,
+                () -> order.setOrderSn(generateOrderSn(order)));
         orderItemDao.insertList(List.of(buildItem(order, goods, quantity)));
         seckillDao.bindPurchaseOrder(purchase.getId(), order.getId(), order.getOrderSn());
         purchase.setOrderId(order.getId());
@@ -180,12 +177,12 @@ public class SeckillOrderWriter {
     /** 生成订单号：日期 + 两位来源类型 + 两位支付类型 + Redis 自增序号（不足 6 位左补零）。 */
     private String generateOrderSn(OmsOrder order) {
         String date = new SimpleDateFormat("yyyyMMdd").format(new Date());
-        Long increment = redisService.incr(redisDatabase + ":" + redisKeyOrderId + date, 1);
-        String sequence = increment == null ? "1" : increment.toString();
+        long increment = orderSnSequence.next(date);
+        String sequence = Long.toString(increment);
         StringBuilder sb = new StringBuilder(date);
         sb.append(String.format("%02d", order.getSourceType()));
         sb.append(String.format("%02d", order.getPayType()));
-        sb.append(sequence.length() <= 6 ? String.format("%06d", Long.parseLong(sequence)) : sequence);
+        sb.append(sequence.length() <= 6 ? String.format("%06d", increment) : sequence);
         return sb.toString();
     }
 }

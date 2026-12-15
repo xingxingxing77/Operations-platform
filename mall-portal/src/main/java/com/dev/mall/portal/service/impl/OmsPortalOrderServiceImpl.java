@@ -7,7 +7,6 @@ import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.portal.constant.IntegrationChangeSource;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.common.log.OpsLogMdc;
-import com.dev.mall.common.service.RedisService;
 import com.dev.mall.mapper.*;
 import com.dev.mall.model.*;
 import com.dev.mall.portal.component.CancelOrderSender;
@@ -18,11 +17,11 @@ import com.dev.mall.portal.dao.PortalOrderItemDao;
 import com.dev.mall.portal.dao.SmsCouponHistoryDao;
 import com.dev.mall.portal.domain.*;
 import com.dev.mall.portal.service.*;
+import com.dev.mall.portal.util.OrderSnSequence;
 import com.dev.mall.portal.util.OrderSourceType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -71,11 +70,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Autowired
     private PortalCouponDao portalCouponDao;
     @Autowired
-    private RedisService redisService;
-    @Value("${redis.key.orderId}")
-    private String REDIS_KEY_ORDER_ID;
-    @Value("${redis.database}")
-    private String REDIS_DATABASE;
+    private OrderSnSequence orderSnSequence;
     @Autowired
     private PortalOrderDao portalOrderDao;
     @Autowired
@@ -228,8 +223,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if (orderParam.getUseIntegration() != null) {
             order.setUseIntegration(orderParam.getUseIntegration());
         }
-        //插入order表和order_item表
-        orderMapper.insert(order);
+        //插入order表和order_item表（撞 order_sn 唯一键时按库里最大序号补计数并重试一次）
+        orderSnSequence.insertReseedingOnDuplicate(order, orderMapper,
+                () -> order.setOrderSn(generateOrderSn(order)));
         // 幂等键与首单 id 绑定：之后同键请求据此返回首单，而不是再生成一单
         submitIdempotentGuard.rememberOrderId(idempotencyKey, currentMember.getId(), order.getId());
         for (OmsOrderItem orderItem : orderItemList) {
@@ -1061,8 +1057,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      */
     private String generateOrderSn(OmsOrder order) {
         String date = new SimpleDateFormat("yyyyMMdd").format(new Date());
-        String key = REDIS_DATABASE+":"+ REDIS_KEY_ORDER_ID + date;
-        Long increment = redisService.incr(key, 1);
+        long increment = orderSnSequence.next(date);
         return formatOrderSn(date, order.getSourceType(), order.getPayType(), increment);
     }
 

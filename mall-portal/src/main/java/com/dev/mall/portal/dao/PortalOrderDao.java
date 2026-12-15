@@ -11,6 +11,12 @@ import java.util.List;
  */
 public interface PortalOrderDao {
     /**
+     * 某天已有订单号里的最大序号（Redis 计数器丢失/落后时补计数用）。
+     * 订单号 = 8 位日期 + 2 位来源 + 2 位支付方式 + 6 位以上序号，序号从第 13 位起；
+     * 只认纯数字且长度 >= 18 的行，避免把历史异常单号算进来。
+     */
+    Long selectMaxOrderSnSequence(@Param("date") String date);
+    /**
      * 获取订单及下单商品详情
      */
     OmsOrderDetail getDetail(@Param("orderId") Long orderId);
