@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟢 F-R18 完成（报障回读移到提交前）；下一项 B-MT0 设计与规则定稿
-last_run: 2026-12-15 F-R18（OpsIncidentService.report 回读移到 commit() 前 + 单元/连库判据 + 变异）
-last_result: ✅ 报障回读在提交前（同一事务），回读失败整笔回滚返回 WRITE_FAILED；OpsWriteTransactionRuntimeTest 7/7、连库 OpsIncidentWriteIT 11/11（触发器造回读为空 + 阳性对照）；变异挪回提交后 2 红、还原绿；门禁 948→949（admin 433），pytest 1376 照引
-next_run_hint: B-MT0 设计与规则定稿（纯文档）：6 条原始决策落 docs/decisions.md、补 4 组规则、DDL 草案登记 docs/database/schema-changes.md（只登记不执行）、金额分摊/状态投影/迁移切换三份规格、未来结算输入说明与三店混购逐项演算、接口清单与测试矩阵；零业务代码零 DDL。
+cursor: 🟢 B-MT0 完成（设计与规则定稿，纯文档）；下一项 B-MT1 商家主数据与账号
+last_run: 2026-12-15 B-MT0（决策 D120~D125 + 三份规格 + 接口清单与测试矩阵 + 结算输入说明 + 9 项 DDL 草案）
+last_result: ✅ 纯文档零代码零 DDL：D120~D125 落档无撞号；三店混购六项/结算演算与 55 行父单状态投影校验脚本 EXIT_CODE=0；接口清单 N01~N46 全覆盖；门禁 949 / IT 650 / pytest 1376 照引
+next_run_hint: B-MT1 商家主数据与账号：ums_merchant/ums_merchant_user 建表（D92 四步）、StpMerchantUtil 独立登录态、平台审核/禁用、MerchantContext 与拦截器、商家接口逐条负向用例；开工先读 方案/商家维度与多租户/specs/接口清单与测试矩阵.md §1/§2.1
 baseline_gate: 949  # 2026-12-15 F-R18 现跑 949（common 90 + admin 433 + search 48 + portal 355 + gateway 23，F=E=skip=0，BUILD SUCCESS / 45.739 s，EXIT_CODE=0，日志 .qoder-tmp/fr18-gate.log）；+1 = admin OpsWriteTransactionRuntimeTest 6→7
 baseline_it_combined: 650  # 三模块合跑未重跑；单类 OpsIncidentWriteIT 11/11（EXIT_CODE=0，52.99 s，.qoder-tmp/fr18-it.log）；合跑推到 B-MT0 后节点或里程碑
 baseline_mallai_pytest: 1376  # 2026-12-15 照引（F-R18 零 Python 改动）；上次全量 1376 passed + 33 skipped / 81.64 s，日志 .qoder-tmp/rp7/pytest-full.log

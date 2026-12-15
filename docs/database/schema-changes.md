@@ -1020,3 +1020,283 @@ GRANT SELECT ON mall.ums_integration_change_history TO 'ops_reader'@'%';     -- 
 | # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
 |---|------|------|------|--------|------|
 | 42 | `document/sql/upgrade-order-submit-request-no.sql` | 表 `mall.oms_order` | 加列 `submit_request_no varchar(64) NULL` + 唯一索引 `uk_member_submit_request_no (member_id, submit_request_no)`；只覆盖带 `X-Mall-Order-Idem` 的客户端，H5 不带该头为 NULL（唯一索引允许多个 NULL）。⛔ 不改别的列、不改数据 | ✅ **2026-12-15 17:21~17:24（本机原生 MySQL `8.0.40:3307` / `mall`）**：D92 步① 当场全量备份 `H:\mall-cloud-backup\daily\2026-12-15\mall-native-before-rp44-submit-request-no-20261215-172153.sql`，**1,586,520 B**，SHA-256 `4DA176FFA1E88E228EAEB4F1BB52C420F46A3EB92A502407ACB2D8956AB2346C`，含 **104** 个 `CREATE TABLE` 与 `Dump completed`。步② 本行与 `document/sql/upgrade-order-submit-request-no.sql` 先登记，再执行 `ALTER TABLE oms_order ADD COLUMN submit_request_no varchar(64) NULL, ADD UNIQUE KEY uk_member_submit_request_no (member_id, submit_request_no)`，返回码 **0**。步③ 两栏验证：结构——`information_schema.COLUMNS` 现证 `submit_request_no varchar(64) NULL`，`STATISTICS` 现证 `uk_member_submit_request_no / NON_UNIQUE=0 / member_id,submit_request_no`；数据——行数 152、`MD5(GROUP_CONCAT(order_sn ORDER BY id))` 前后同为 `9c209f113fc2388bac75008c8a1eeab6`、新列非空行 0。步④ 门禁与 IT 结果见 `方案/02` 的 R-P4-4 段 | `ALTER TABLE oms_order DROP INDEX uk_member_submit_request_no, DROP COLUMN submit_request_no;` |
+
+---
+
+## B-MT0 草案区（**仅登记，未执行**；2026-12-15 设计与规则定稿）
+
+> 🔴 本区是 **B-MT0 的 DDL 草案登记**：⛔ 一条都未执行、无备份、无 `information_schema` 读数。执行必须等对应批次（B-MT1~B-MT5/B-MT8）按 D92 四步硬序另起一枪：当场新备份 → 本台账先登记执行记录 → 两栏验证 → 三格全 ✅ 再删临时备份件。
+> 口径依据：`方案/商家维度与多租户/specs/` 三份规格 + `docs/decisions.md` D120~D125。新表统一 `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci ROW_FORMAT=DYNAMIC`（与既有新表约定一致）。
+> 影响行数估算来源：仓库 `document/sql/mall.sql` 种子行数（只作量级参考，执行前以现库 `SELECT COUNT(*)` 为准）：`oms_order` 65 条 INSERT、`oms_order_item` 94、`oms_cart_item` 101、`pms_product` 38、`pms_sku_stock` 96、`oms_order_return_apply` 21、`ums_menu` 24；本机 2026-12-15 `oms_order` 现库 152 行（见本表第 41 行读数）。
+
+### 草案 1 · 新表 `ums_merchant`（商家主数据）
+
+- **目的**：商家/租户主数据；平台审核/禁用；`merchant_id=0` 为平台自营、不建行（D120）。
+- **影响行数估算**：新表 0 行；不阻塞存量表写入。执行后 `ums_merchant` 行数 = 0 + 后续种子/审核创建数。
+- **DDL 草案**：
+```sql
+CREATE TABLE `ums_merchant` (
+  `id`             bigint(20)   NOT NULL AUTO_INCREMENT,
+  `merchant_no`    varchar(32)  NOT NULL COMMENT '商家编号，对外展示',
+  `name`           varchar(100) NOT NULL COMMENT '店铺名',
+  `contact_name`   varchar(50)  NULL,
+  `contact_phone`  varchar(32)  NULL,
+  `status`         tinyint(1)   NOT NULL DEFAULT 0 COMMENT '0待审核 1正常 2禁用',
+  `settle_account` varchar(64)  NULL COMMENT '结算账户占位，第一版不用',
+  `create_time`    datetime     NULL,
+  `update_time`    datetime     NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_merchant_no` (`merchant_no`),
+  KEY `idx_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci ROW_FORMAT=DYNAMIC COMMENT='商家（租户）主数据';
+```
+- **回滚 SQL**：`DROP TABLE IF EXISTS ums_merchant;`（先回退 MT1 引用代码）。
+- **验证 SQL**：
+```sql
+SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='ums_merchant'; -- 期望 1
+SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='ums_merchant' ORDER BY ORDINAL_POSITION;
+SELECT INDEX_NAME, NON_UNIQUE, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='ums_merchant'
+GROUP BY INDEX_NAME, NON_UNIQUE; -- uk_merchant_no NON_UNIQUE=0
+```
+
+### 草案 2 · 新表 `ums_merchant_user`（商家账号）
+
+- **目的**：商家独立账号表，⛔ 不复用 `ums_admin`（D123）；密码 BCrypt；`role` OWNER/OPERATOR。
+- **影响行数估算**：新表 0 行；后续测试商家/OWNER 账号按 MT1 种子或接口创建。
+- **DDL 草案**：
+```sql
+CREATE TABLE `ums_merchant_user` (
+  `id`          bigint(20)  NOT NULL AUTO_INCREMENT,
+  `merchant_id` bigint(20)  NOT NULL,
+  `username`    varchar(64) NOT NULL,
+  `password`    varchar(64) NOT NULL COMMENT 'BCrypt',
+  `nick_name`   varchar(100) NULL,
+  `role`        varchar(32) NOT NULL DEFAULT 'OWNER' COMMENT 'OWNER/OPERATOR',
+  `status`      tinyint(1)  NOT NULL DEFAULT 1 COMMENT '0禁用 1启用',
+  `create_time` datetime    NULL,
+  `login_time`  datetime    NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_username` (`username`),
+  KEY `idx_merchant` (`merchant_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci ROW_FORMAT=DYNAMIC COMMENT='商家后台账号';
+```
+- **回滚 SQL**：`DROP TABLE IF EXISTS ums_merchant_user;`（先回退 MT1 引用代码）。
+- **验证 SQL**：
+```sql
+SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='ums_merchant_user'; -- 期望 1
+SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='ums_merchant_user' ORDER BY ORDINAL_POSITION;
+SELECT INDEX_NAME, NON_UNIQUE, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='ums_merchant_user'
+GROUP BY INDEX_NAME, NON_UNIQUE; -- uk_username NON_UNIQUE=0, idx_merchant
+```
+
+### 草案 3 · 新表 `oms_sub_order`（商家子单：履约/退款单位）
+
+- **目的**：父单支付后按商家拆出的履约/退款单位（D121）；父单 `oms_order` 不加 `merchant_id`。
+- **影响行数估算**：新表 0 行；B-MT8 回填后每张存量父单 1 条 `legacy=1` 子单（参考现库 `oms_order` 152 行 ⇒ 约 152 条）。
+- **DDL 草案**：
+```sql
+CREATE TABLE `oms_sub_order` (
+  `id`                bigint(20)   NOT NULL AUTO_INCREMENT,
+  `parent_order_id`   bigint(20)   NOT NULL COMMENT '父单 oms_order.id',
+  `sub_order_sn`      varchar(64)  NOT NULL COMMENT '子单号',
+  `merchant_id`       bigint(20)   NOT NULL DEFAULT 0 COMMENT '0=平台自营',
+  `status`            tinyint(1)   NOT NULL DEFAULT 0 COMMENT '0待付款 1待发货 2已发货 3已完成 4已关闭 5无效',
+  `total_amount`      decimal(10,2) NULL COMMENT '商品额',
+  `pay_amount`        decimal(10,2) NULL COMMENT '实付：商品额+运费-促销-券-积分',
+  `freight_amount`    decimal(10,2) NULL,
+  `promotion_amount`  decimal(10,2) NULL,
+  `coupon_amount`     decimal(10,2) NULL,
+  `integration_amount` decimal(10,2) NULL,
+  `discount_amount`   decimal(10,2) NULL DEFAULT 0,
+  `refund_status`     tinyint(1)   NOT NULL DEFAULT 0 COMMENT '0无 1处理中 2部分退 3全部退 4拒绝（投影，真源是售后单）',
+  `receiver_name`     varchar(100) NULL,
+  `receiver_phone`    varchar(32)  NULL,
+  `receiver_province` varchar(32)  NULL,
+  `receiver_city`     varchar(32)  NULL,
+  `receiver_region`   varchar(32)  NULL,
+  `receiver_detail_address` varchar(200) NULL,
+  `delivery_company`  varchar(64)  NULL,
+  `delivery_sn`       varchar(64)  NULL,
+  `delivery_time`     datetime     NULL,
+  `receive_time`      datetime     NULL,
+  `comment_time`      datetime     NULL,
+  `close_time`        datetime     NULL,
+  `auto_confirm_day`  int(11)      NULL,
+  `legacy`            tinyint(1)   NOT NULL DEFAULT 0 COMMENT '1=存量订单回填生成的子单',
+  `create_time`       datetime     NULL,
+  `update_time`       datetime     NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_sub_order_sn` (`sub_order_sn`),
+  UNIQUE KEY `uk_parent_merchant` (`parent_order_id`, `merchant_id`),
+  KEY `idx_merchant_status` (`merchant_id`, `status`),
+  KEY `idx_parent` (`parent_order_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci ROW_FORMAT=DYNAMIC COMMENT='商家子单：履约/退款单位';
+```
+- **回滚 SQL**：`DROP TABLE IF EXISTS oms_sub_order;`（先回退引用代码；B-MT8 回填后如需清 `legacy=1` 见迁移规格 §5 的反向脚本）。
+- **验证 SQL**：
+```sql
+SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_sub_order'; -- 期望 1
+SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_sub_order' ORDER BY ORDINAL_POSITION;
+SELECT INDEX_NAME, NON_UNIQUE, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_sub_order'
+GROUP BY INDEX_NAME, NON_UNIQUE; -- uk_sub_order_sn/uk_parent_merchant NON_UNIQUE=0
+```
+
+### 草案 4 · 新表 `oms_refund_side_effect_fail_log`（退款副作用失败记录与重试）
+
+- **目的**：退款成功后券返还、抵扣积分退回、赠送积分/成长值冲销失败时落可查、可重试的记录，替代只写 warn 日志（`金额分摊规格.md` §5.5；B-MT5 要求）。字段/索引参照 `pms_es_sync_fail_log` 的失败账形状。
+- **影响行数估算**：新表 0 行；仅副作用失败时新增，正常为 0。唯一键 `(apply_id, effect_type)` 保每个售后单每类副作用一条。
+- **DDL 草案**：
+```sql
+CREATE TABLE `oms_refund_side_effect_fail_log` (
+  `id`           bigint(20)   NOT NULL AUTO_INCREMENT,
+  `apply_id`     bigint(20)   NOT NULL COMMENT 'oms_order_return_apply.id',
+  `order_id`     bigint(20)   NOT NULL COMMENT '父单 id',
+  `sub_order_id` bigint(20)   NULL COMMENT '子单 id（legacy 为 NULL）',
+  `effect_type`  varchar(32)  NOT NULL COMMENT 'COUPON_RETURN/POINTS_RETURN/INTEGRATION_REVERSAL/GROWTH_REVERSAL',
+  `status`       tinyint(1)   NOT NULL DEFAULT 0 COMMENT '0待重试 1已重试成功 2放弃',
+  `attempts`     int(11)      NOT NULL DEFAULT 1,
+  `last_error`   varchar(500) NULL,
+  `replay_time`  datetime     NULL,
+  `create_time`  datetime     NOT NULL,
+  `update_time`  datetime     NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_apply_effect` (`apply_id`, `effect_type`),
+  KEY `idx_status_create` (`status`, `create_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci ROW_FORMAT=DYNAMIC COMMENT='退款成功后优惠/积分/成长值副作用失败记录（可重试）';
+```
+- **回滚 SQL**：`DROP TABLE IF EXISTS oms_refund_side_effect_fail_log;`（先回退 MT5 失败记录写入/重试代码）。
+- **验证 SQL**：
+```sql
+SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_refund_side_effect_fail_log'; -- 期望 1
+SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_refund_side_effect_fail_log' ORDER BY ORDINAL_POSITION;
+SELECT INDEX_NAME, NON_UNIQUE, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_refund_side_effect_fail_log'
+GROUP BY INDEX_NAME, NON_UNIQUE; -- uk_apply_effect NON_UNIQUE=0
+```
+
+### 草案 5 · 改表 `pms_product` / `pms_sku_stock`（商品归属与索引）
+
+- **目的**：商品带商家 `merchant_id`（默认 0 = 平台自营）；库存 `pms_sku_stock` 不加列，经 `product_id` 关到商品归属，补 `idx_product_id` 便于归属查询（D120；MT2）。
+- **影响行数估算**：`pms_product` 现种子 38 行 / `pms_sku_stock` 96 行；MySQL 8.0 `ADD COLUMN DEFAULT 0` / `ADD KEY` 不重写存量数据；回填 `merchant_id` 仅 NULL 行（若全为默认 0 则 0 行）。执行前用 `SELECT COUNT(*)` 现读。
+- **DDL 草案**：
+```sql
+ALTER TABLE pms_product
+  ADD COLUMN merchant_id bigint(20) NOT NULL DEFAULT 0 COMMENT '0=平台自营',
+  ADD KEY idx_merchant_status (merchant_id, publish_status);
+ALTER TABLE pms_sku_stock
+  ADD KEY idx_product_id (product_id);
+UPDATE pms_product SET merchant_id = 0 WHERE merchant_id IS NULL;
+```
+- **回滚 SQL**：`ALTER TABLE pms_product DROP INDEX idx_merchant_status, DROP COLUMN merchant_id; ALTER TABLE pms_sku_stock DROP INDEX idx_product_id;`（先回退 MT2 代码）。
+- **验证 SQL**：
+```sql
+SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='pms_product' AND COLUMN_NAME='merchant_id';
+SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='pms_product' AND INDEX_NAME='idx_merchant_status' GROUP BY INDEX_NAME;
+SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='pms_sku_stock' AND INDEX_NAME='idx_product_id' GROUP BY INDEX_NAME;
+```
+
+### 草案 6 · 改表 `oms_cart_item`（购物车商家快照）
+
+- **目的**：加购时把商品归属快照进购物车，用于购物车分组/结算分组与结算重校验；存量从 `pms_product` 回填（MT3）。
+- **影响行数估算**：种子 101 行；`ADD COLUMN/ADD KEY` 不重写业务数据；回填影响行数 = 当前 `merchant_id IS NULL OR 0` 且能连上商品的购物车行（执行前现读）。
+- **DDL 草案**：
+```sql
+ALTER TABLE oms_cart_item
+  ADD COLUMN merchant_id bigint(20) NOT NULL DEFAULT 0 COMMENT '0=平台自营',
+  ADD KEY idx_member_merchant (member_id, merchant_id);
+UPDATE oms_cart_item c
+  JOIN pms_product p ON p.id = c.product_id
+  SET c.merchant_id = p.merchant_id
+  WHERE c.merchant_id IS NULL OR c.merchant_id = 0;
+```
+- **回滚 SQL**：`ALTER TABLE oms_cart_item DROP INDEX idx_member_merchant, DROP COLUMN merchant_id;`
+- **验证 SQL**：
+```sql
+SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_cart_item' AND COLUMN_NAME='merchant_id';
+SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_cart_item' AND INDEX_NAME='idx_member_merchant' GROUP BY INDEX_NAME;
+SELECT COUNT(*) AS cart_unmatched_or_zero FROM oms_cart_item c LEFT JOIN pms_product p ON p.id=c.product_id
+WHERE c.merchant_id=0 AND p.merchant_id IS NOT NULL AND p.merchant_id<>0; -- 期望 0（执行回填后）
+```
+
+### 草案 7 · 改表 `oms_order_item`（明细挂子单）
+
+- **目的**：订单明细归到商家子单；存量订单回填到 `legacy=1` 子单（D121/D122）。
+- **影响行数估算**：种子 94 行；`ADD COLUMN/ADD KEY` 不重写数据；B-MT8 回填影响 `sub_order_id IS NULL` 的存量明细行（参考 `oms_order_item` 现库行数执行前现读）。
+- **DDL 草案**：
+```sql
+ALTER TABLE oms_order_item
+  ADD COLUMN sub_order_id bigint(20) NULL COMMENT 'oms_sub_order.id；存量回填前可为 NULL',
+  ADD KEY idx_sub_order (sub_order_id);
+```
+- **回滚 SQL**：`ALTER TABLE oms_order_item DROP INDEX idx_sub_order, DROP COLUMN sub_order_id;`（先回退引用代码/回填）。
+- **验证 SQL**：
+```sql
+SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_order_item' AND COLUMN_NAME='sub_order_id';
+SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_order_item' AND INDEX_NAME='idx_sub_order' GROUP BY INDEX_NAME;
+SELECT COUNT(*) AS orphan_items FROM oms_order_item i LEFT JOIN oms_sub_order s ON s.id=i.sub_order_id
+WHERE i.sub_order_id IS NOT NULL AND s.id IS NULL; -- 回填后期望 0
+```
+
+### 草案 8 · 改表 `oms_order_return_apply`（售后按子单/明细/数量 + 幂等请求号）
+
+- **目的**：售后单挂子单与订单明细、记录商家快照与退货数量、增加退款请求幂等号（D121/D124；`金额分摊规格.md` §5）。现有 `refund_trade_no`（通道幂等号 `RF{applyId}-{retry}`）保留，不混用新 `refund_request_no`（业务请求号）。
+- **影响行数估算**：种子 21 行；`ADD COLUMN`/`ADD KEY` 不重写存量数据；回填影响未挂子单的存量售后行（B-MT8 现读）。`refund_request_no` 允许 NULL，唯一索引允许多个 NULL；存量回填可用 `refund_trade_no`（如有）或留 NULL。
+- **DDL 草案**：
+```sql
+ALTER TABLE oms_order_return_apply
+  ADD COLUMN sub_order_id     bigint(20)  NULL COMMENT 'oms_sub_order.id',
+  ADD COLUMN merchant_id      bigint(20)  NOT NULL DEFAULT 0 COMMENT '商家归属快照，0=平台自营',
+  ADD COLUMN order_item_id    bigint(20)  NULL COMMENT 'oms_order_item.id',
+  ADD COLUMN return_quantity  int(11)     NOT NULL DEFAULT 1 COMMENT '本次退货数量',
+  ADD COLUMN refund_request_no varchar(64) NULL COMMENT '业务退款请求幂等号；与售后单至少一个有值',
+  ADD KEY idx_sub_order (sub_order_id),
+  ADD KEY idx_merchant_status (merchant_id, status),
+  ADD KEY idx_order_item (order_item_id),
+  ADD UNIQUE KEY uk_refund_request_no (refund_request_no);
+```
+- **回滚 SQL**：`ALTER TABLE oms_order_return_apply DROP INDEX uk_refund_request_no, DROP INDEX idx_order_item, DROP INDEX idx_merchant_status, DROP INDEX idx_sub_order, DROP COLUMN refund_request_no, DROP COLUMN return_quantity, DROP COLUMN order_item_id, DROP COLUMN merchant_id, DROP COLUMN sub_order_id;`（先回退 MT5 代码/回填）。
+- **验证 SQL**：
+```sql
+SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_order_return_apply'
+  AND COLUMN_NAME IN ('sub_order_id','merchant_id','order_item_id','return_quantity','refund_request_no')
+ORDER BY ORDINAL_POSITION;
+SELECT INDEX_NAME, NON_UNIQUE, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_order_return_apply'
+  AND INDEX_NAME IN ('idx_sub_order','idx_merchant_status','idx_order_item','uk_refund_request_no')
+GROUP BY INDEX_NAME, NON_UNIQUE;
+```
+
+### 草案 9 · 改表 `ums_menu`（商家菜单 realm）
+
+- **目的**：商家菜单用后端 `ums_menu.realm` 下发（2026-12-15 前端裁定；D123）；存量菜单默认 `platform`，商家菜单行由 MT1/MT7 种子写 `merchant`。第一版不做店铺主页/平台代商家操作。
+- **影响行数估算**：种子 24 行；`ADD COLUMN DEFAULT 'platform'` 不改既有行值（MySQL 8.0 instants）；`ADD KEY` 不重写数据。
+- **DDL 草案**：
+```sql
+ALTER TABLE ums_menu
+  ADD COLUMN realm varchar(16) NOT NULL DEFAULT 'platform' COMMENT 'platform/merchant',
+  ADD KEY idx_realm_parent (realm, parent_id);
+```
+- **回滚 SQL**：`ALTER TABLE ums_menu DROP INDEX idx_realm_parent, DROP COLUMN realm;`（先回退菜单查询代码）。
+- **验证 SQL**：
+```sql
+SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='ums_menu' AND COLUMN_NAME='realm';
+SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='ums_menu' AND INDEX_NAME='idx_realm_parent' GROUP BY INDEX_NAME;
+SELECT realm, COUNT(*) FROM ums_menu GROUP BY realm; -- 执行后应看到 platform 存量 + merchant 种子
+```

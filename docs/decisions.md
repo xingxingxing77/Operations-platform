@@ -2055,3 +2055,37 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **内存告警（R-P8）**：后台指标快照 `MetricsSnapshotCollector` 增加 `redis.used_memory/maxmemory/utilization`（`INFO memory` + `CONFIG GET maxmemory`，缺失/异常报 `missing` 不冒充 0）；检测线新增 M4 `REDIS_MEMORY_HIGH`（`utilization > 0.7` 命中，=0.7 不误报，陈旧/缺项/上限为 0 失败关闭）。
 - **代价与边界**：回源名额只限带锁回源，彻底堵严格路径的旧值写回仍需后续把版本守卫接入身份缓存；`invalidateAfterCommit` 只缩小竞态窗口；会员 `addIntegrationAndGrowth` 两表无事务维持现状；空值标记活体缺口由单测证明；逻辑过期未接业务数据；多实例时回源名额按进程各 32。
 - **文档与证据**：现状见 `docs/backend/cache-guard.md`（R-P5 重写）；观测读数见 `docs/backend/observability.md` §8；变更单与 R-P4-1 事故见 `docs/operations/native-primary-docker-backup.md` §7；逐批判据/变异读数在 `方案/02-已完成项证据归档.md` 的 R-P0~R-P8 段。
+
+## D120(商家=租户：共享库单 schema + `merchant_id` 判别；`merchant_id=0` 平台自营不建行) 2026-12-06 用户令「按推荐默认」、2026-12-15 用户按建议裁定 ⇒ 2026-12-15 B-MT0 落档
+
+- **口径**：商家 = 租户（不是买家、不是平台）；采用共享库、单 schema、`merchant_id` 判别，不做分库/多部署/只加筛选框。平台自营用保留值 `merchant_id=0`，不建 `ums_merchant` 行，代码常量 `PLATFORM_MERCHANT_ID = 0L`；这样不依赖 MySQL `NO_AUTO_VALUE_ON_ZERO` 模式。
+- **边界**：多租户的强制点在商家面接口的归属过滤（`@MerchantScoped` / 服务端取 `MerchantContext`）与 MT6 的负向 IT/静态扫描；请求体或查询参数自报的 `merchantId` 一律忽略。⛔ 不采用全局 SQL 重写拦截器。
+- **落地**：表与字段草案见 `docs/database/schema-changes.md`「B-MT0 草案区」；隔离规则与接口清单见 `方案/商家维度与多租户/specs/接口清单与测试矩阵.md`。
+
+## D121(父单+子单模型：父单 `oms_order` 是支付单位，子单 `oms_sub_order` 是履约/退款单位) 2026-12-06 用户令「按推荐默认」、2026-12-15 用户按建议裁定 ⇒ 2026-12-15 B-MT0 落档
+
+- **口径**：买家一次支付对应 1 个父单；按商家拆出 N 个子单（`oms_sub_order`），每个商家一单；`oms_order_item.sub_order_id` 把明细挂到子单；`oms_order_return_apply` 增加 `sub_order_id`、`merchant_id`、`order_item_id`、`return_quantity` 与幂等请求号。父单继续跨商家，⛔ 不在 `oms_order` 加 `merchant_id`。
+- **金额**：父单六项金额（商品额/运费/促销/券/积分/实付）不变；子单六项之和逐分等于父单六项；运费与平台券的分摊规则、尾差吸收规则唯一落点见 `方案/商家维度与多租户/specs/金额分摊规格.md`。
+- **状态**：子单状态是真源，父单状态由 `deriveParentStatus(subs)` 投影（业务上支付后三态：进行中/已完成/已关闭；落库沿用 `oms_order.status` 现有数值）；合法组合、转换表、履约/取消/售后阻断见 `方案/商家维度与多租户/specs/状态投影规格.md`。
+- **支付与退款**：支付回调入口仍按父单；支付成功后全部子单 0→1、库存只扣一次；退款按子单/订单明细/退货数量，累计上限 = 已成功 + 处理中退款；幂等绑定售后单或退款请求号（不绑定子单）。券/积分/成长值处理与失败记录规则见 `金额分摊规格.md` §5。
+
+## D122(存量订单回填 `legacy=1` 子单，不保留永久父单-only 分叉；报表单列) 2026-12-06 用户令「按推荐默认」、2026-12-15 用户按建议裁定 ⇒ 2026-12-15 B-MT0 落档
+
+- **口径**：每个存量 `oms_order` 回填 1 条 `oms_sub_order`：`merchant_id=0`、`legacy=1`、状态按父单映射、六项金额取父单；`oms_order_item.sub_order_id` 回填到该子单；售后单回填 `sub_order_id/merchant_id/order_item_id/return_quantity/refund_request_no`。全部回填 SQL 必须幂等（`WHERE NOT EXISTS` / `LEFT JOIN ... IS NULL`）。
+- **兼容**：`legacy=1` 子单及存量订单退款继续走旧父单路径，新代码对 `legacy=1` 子单不得走按子单退款的新路径；已发生子单退款（新路径）的订单禁止退回父单-only 退款路径。切换步骤、校验与回滚条件见 `方案/商家维度与多租户/specs/迁移与切换规格.md`。
+
+## D123(商家账号独立表 `ums_merchant_user` + 独立登录态 `StpMerchantUtil`) 2026-12-06 用户令「按推荐默认」、2026-12-15 用户按建议裁定 ⇒ 2026-12-15 B-MT0 落档
+
+- **口径**：新增 `ums_merchant`（商家主数据，`status` 0待审核/1正常/2禁用）与 `ums_merchant_user`（账号，`role` OWNER/OPERATOR），⛔ 不复用 `ums_admin`。商家登录态为 Sa-Token 多账号体系的独立 loginType `merchantLogin`（`StpMerchantUtil`）；平台管理员继续用现有 `StpUtil`；商家令牌访问平台接口 403，平台令牌访问商家接口 403。
+- **菜单**：商家菜单用后端 `ums_menu.realm`（默认 `platform`，商家菜单 `merchant`），不建前端静态树；第一版不做店铺主页、不做平台代商家操作。
+- **接口契约**：`/mall-merchant/**` 网关新路由（StripPrefix=1 → mall-admin），服务内路径 `/merchant/**`；平台面 `/mall-admin/merchant/**` 沿用现有 admin 路由；未登录/失效/禁用 401，非本商家资源一律 404，平台管理员不受限。逐接口清单见 `方案/商家维度与多租户/specs/接口清单与测试矩阵.md`。
+
+## D124(售后归属：商家处理自己子单的售后、拒绝后转平台仲裁；时限 48 小时可配置，第一版不做自动超时退款) 2026-12-06 用户令「按推荐默认」、2026-12-15 用户按建议裁定 ⇒ 2026-12-15 B-MT0 落档
+
+- **口径**：售后单带 `sub_order_id` 与 `merchant_id` 快照；会员按订单明细和退货数量发起；商家（归属自己的子单）可审核通过/拒绝/确认收货/发起退款，平台管理员可看全部并仲裁（商家自行审核售后，平台可仲裁；第一版不做平台代商家操作）。商家拒绝后，会员可转平台仲裁；仲裁时限 48 小时可配置，第一版不做自动超时退款（超时只进入人工/平台列表）。
+- **权限**：商家 A 访问 B 的售后按资源不属于当前商家返回 404；平台管理员不受限；售后/退款执行入口与归属过滤落点见接口清单。
+
+## D125(平台券先用；第一版不做商家券与商家秒杀) 2026-12-06 用户令「按推荐默认」、2026-12-15 用户按建议裁定 ⇒ 2026-12-15 B-MT0 落档
+
+- **口径**：第一版券只支持平台券，`sms_coupon`/`sms_coupon_history` 不加 `merchant_id`，商家券与商家秒杀放后续单独立项；平台券按各子单商品实付比例分摊，尾差按子单号升序吸收；平台券补贴由平台承担（不扣商家结算）。部分退款不返还整张券，整单全退只返一次；返回动作条件更新幂等，失败落可重试失败记录。
+- **与现有链路关系**：现有整单下单/退款路径（开关关闭、`legacy=1` 订单）保持原行为；开关打开的新拆单路径按 `方案/商家维度与多租户/specs/金额分摊规格.md` 的券分摊与退款规则执行。未来结算输入沿用 `方案/商家维度与多租户/specs/结算输入说明.md`，第一版不做真实商家结算（归 MT9）。
