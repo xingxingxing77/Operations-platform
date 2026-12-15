@@ -26,7 +26,4 @@ public class SeckillKeys {
         return SeckillKeyUtil.bought(namespace, sessionId, productId);
     }
 
-    public String order(Long sessionId, Long productId, Long memberId) {
-        return SeckillKeyUtil.order(namespace, sessionId, productId, memberId);
-    }
 }

@@ -23,9 +23,6 @@ public class SeckillKeyUtil {
         return prefix(namespace) + "bought" + SEPARATOR + sessionId + SEPARATOR + productId;
     }
 
-    public static String order(String namespace, Long sessionId, Long productId, Long memberId) {
-        return prefix(namespace) + "order" + SEPARATOR + sessionId + SEPARATOR + productId + SEPARATOR + memberId;
-    }
 
     private static String prefix(String namespace) {
         return namespace + SEPARATOR + "seckill" + SEPARATOR;

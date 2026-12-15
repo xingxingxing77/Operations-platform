@@ -26,7 +26,6 @@ class SeckillContractTest {
         assertEquals("mall-dev:seckill:stock:7:26", keys.stock(7L, 26L));
         assertEquals("mall-dev:seckill:pass:7:26:11", keys.pass(7L, 26L, 11L));
         assertEquals("mall-dev:seckill:bought:7:26", keys.bought(7L, 26L));
-        assertEquals("mall-dev:seckill:order:7:26:11", keys.order(7L, 26L, 11L));
     }
 
     @Test

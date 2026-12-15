@@ -114,8 +114,7 @@ class SeckillDisabledIT {
         redisTemplate.delete(List.of(
                 seckillKeys.stock(SESSION_ID, PRODUCT_ID),
                 seckillKeys.pass(SESSION_ID, PRODUCT_ID, MEMBER_A),
-                seckillKeys.bought(SESSION_ID, PRODUCT_ID),
-                seckillKeys.order(SESSION_ID, PRODUCT_ID, MEMBER_A)));
+                seckillKeys.bought(SESSION_ID, PRODUCT_ID)));
     }
 
     @Test
@@ -132,7 +131,6 @@ class SeckillDisabledIT {
         String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
         String passKey = seckillKeys.pass(SESSION_ID, PRODUCT_ID, MEMBER_A);
         String boughtKey = seckillKeys.bought(SESSION_ID, PRODUCT_ID);
-        String orderKey = seckillKeys.order(SESSION_ID, PRODUCT_ID, MEMBER_A);
 
         SeckillGrabResult r = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, ADDRESS_ID, 0,
                 "it-disabled-" + UUID.randomUUID(), null);
@@ -144,7 +142,6 @@ class SeckillDisabledIT {
         assertThat(redisTemplate.hasKey(stockKey)).as("开关挡住后连预热都不该发生").isFalse();
         assertThat(redisTemplate.hasKey(passKey)).isFalse();
         assertThat(redisTemplate.hasKey(boughtKey)).isFalse();
-        assertThat(redisTemplate.hasKey(orderKey)).isFalse();
         assertThat(MallMysqlContainer.scalarLong(
                 "SELECT COUNT(*) FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID))
                 .as("购买记录一条都不许有").isZero();

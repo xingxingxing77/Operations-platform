@@ -68,6 +68,21 @@
             <artifactId>micrometer-core</artifactId>
             <scope>provided</scope>
         </dependency>
+
+        <!-- R-P4-7 (j)：给 sa-token 的 Jackson 模板装本项目自己的类型白名单。
+             provided：只为 mall-common 编译；运行时由带 sa-token 的服务（admin/portal/gateway）提供。 -->
+        <dependency>
+            <groupId>cn.dev33</groupId>
+            <artifactId>sa-token-core</artifactId>
+            <version>${sa-token.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>cn.dev33</groupId>
+            <artifactId>sa-token-jackson</artifactId>
+            <version>${sa-token.version}</version>
+            <scope>provided</scope>
+        </dependency>
     </dependencies>
 
 </project>

@@ -7,9 +7,7 @@ import com.dev.mall.model.SmsFlashPromotionExample;
 import com.dev.mall.model.SmsFlashPromotionSession;
 import com.dev.mall.model.SmsFlashPromotionSessionExample;
 import com.dev.mall.portal.seckill.dto.SeckillGoods;
-import com.dev.mall.portal.seckill.dto.SeckillMine;
 import com.dev.mall.portal.seckill.dto.SeckillSession;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,10 +30,6 @@ import java.util.List;
 public class SeckillSessionService {
     private static final Logger LOGGER = LoggerFactory.getLogger(SeckillSessionService.class);
     private static final long STOCK_TTL_BUFFER_SECONDS = 1800L;
-    private static final Duration ORDER_CACHE_TTL = Duration.ofHours(1);
-
-    @Autowired
-    private ObjectMapper objectMapper;
 
     @Autowired
     private SmsFlashPromotionMapper promotionMapper;
@@ -177,19 +171,6 @@ public class SeckillSessionService {
         } catch (NumberFormatException e) {
             // 返回 null 让 ensureStock 去校准，而不是把脏值一路抛成会场页 500
             return null;
-        }
-    }
-
-    /**
-     * 订单缓存与 bought Hash 同坐标（不能用 idempotencyKey，否则查询方永远命中不到）。
-     * 超时取消消费端必须删除它，否则一小时内 payDeadline / orderStatus 是脏的。
-     */
-    public void writeOrderCache(SeckillGoods goods, Long memberId, SeckillMine mine) {
-        try {
-            redisTemplate.opsForValue().set(seckillKeys.order(goods.getSessionId(), goods.getProductId(), memberId),
-                    objectMapper.writeValueAsString(mine), ORDER_CACHE_TTL);
-        } catch (Exception e) {
-            LOGGER.warn("秒杀订单缓存写入失败，/seckill/mine 会回落查库", e);
         }
     }
 

@@ -188,7 +188,6 @@ public class SeckillTradeService {
             return failed("下单失败，请重试");
         }
 
-        cacheOrder(goods, memberId, purchase);
         sendCancelMessage(memberId, goods, quantity, purchase);
         if (tradeFactRecorder.isEnabled()) {
             String correlation = idempotencyKey;
@@ -287,9 +286,8 @@ public class SeckillTradeService {
             return false;
         }
         // ① 可售量回补（与扣减同一把 CAS）；② bought Hash 退还限购件数（超时取消后可重买，
-        //    可用 seckill.return-quota-on-timeout-cancel=false 关闭该行为）；③ 删订单缓存
+        //    可用 seckill.return-quota-on-timeout-cancel=false 关闭该行为）
         replenishAfterCancel(message);
-        redisTemplate.delete(seckillKeys.order(message.getSessionId(), message.getProductId(), message.getMemberId()));
         if (tradeFactRecorder.isEnabled()) {
             String correlation = "seckill-cancel:" + purchase.getOrderId();
             java.util.Date occurredAt = new java.util.Date();
@@ -358,16 +356,6 @@ public class SeckillTradeService {
         if (after < 0) {
             LOGGER.warn("秒杀建单补偿未落：键不存在或值不可解析 memberId:{} stockKey:{} code:{}", memberId, stockKey, after);
         }
-    }
-
-    private void cacheOrder(SeckillGoods goods, Long memberId, SeckillPurchase purchase) {
-        SeckillMine cache = new SeckillMine();
-        cache.setStatus("ORDERED");
-        cache.setOrderStatus("UNPAID");
-        cache.setOrderId(purchase.getOrderId());
-        cache.setOrderSn(purchase.getOrderSn());
-        cache.setPayDeadline(System.currentTimeMillis() + properties.getOrderOvertimeMs());
-        sessionService.writeOrderCache(goods, memberId, cache);
     }
 
     private void sendCancelMessage(Long memberId, SeckillGoods goods, int quantity, SeckillPurchase purchase) {

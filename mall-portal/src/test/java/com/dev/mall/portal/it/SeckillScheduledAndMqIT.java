@@ -161,7 +161,6 @@ class SeckillScheduledAndMqIT {
             redisTemplate.delete(seckillKeys.bought(session, PRODUCT_ID));
             for (long i = 0; i < 10; i++) {
                 redisTemplate.delete(seckillKeys.pass(session, PRODUCT_ID, MEMBER_BASE + i));
-                redisTemplate.delete(seckillKeys.order(session, PRODUCT_ID, MEMBER_BASE + i));
             }
         }
     }

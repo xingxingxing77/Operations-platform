@@ -65,3 +65,17 @@
 - **失效时机**：七处 `delMember` 逐处核对——`confirmPasswordReset`、`updatePassword`、`cancelMember` 的事务注解在**接口** `UmsMemberService` 上（实现类上没有），这三处等提交后失效；`updateProfile`、`updateIntegration`、`addIntegrationAndGrowth`、`logout` 无事务，立刻失效。
 - **已知缺口**：`addIntegrationAndGrowth` 更新会员表后又插成长值变更历史，两张表却没有事务；加事务会改变支付/成长值链路的失败语义，留给单独一批，不在缓存迁移里顺手加。
 - **活体口径**：改资料接口在控制器里会回读资料，缓存失效后被立刻重建 ⇒ 会员端"改完键就不在"不成立；能观察的是"缓存值变成新值"（值未失效时会还是旧值）。登出后旧令牌 20 次全 401、`Com_select` 增量为 1。
+
+## 8. 状态键"丢失或被淘汰后"结论表（R-P4-5，2026-12-15）
+
+> 前提（2026-12-12 拍板）：Redis 实例改为 `volatile-lru` + 256MB 上限后，**没有给单个键加保护的手段**——带过期时间的状态键也在可淘汰范围内。所以每个状态键要么不带 TTL（淘汰不了），要么丢了/被淘汰后不出事。
+
+| 状态键 | 键/逻辑库 | 丢失或被淘汰后的后果 | 怎么堵 / 结论 |
+|---|---|---|---|
+| 订单号当日计数器 `mall-dev:oms:orderId<日期>` | 10 号库，不带 TTL | 键不带 TTL，淘汰不了；Redis 重启/丢数据后从 1 重数，会撞已有订单号 | 下单前键缺失时按库里当天最大序号补计数再自增（R-P4-2 `OrderSnSequence`）；`oms_order.order_sn` 唯一索引只做兜底（R-P4-3），撞号时补计数重试一次 |
+| 下单防重复标记 `mall-dev:order:idem:{会员}:{请求号}` | 10 号库，120 秒 | 重复请求会重复建单 | 加列 + 唯一约束：`oms_order.submit_request_no` + `uk_member_submit_request_no (member_id, submit_request_no)`（R-P4-4），**只覆盖带 `X-Mall-Order-Idem` 的客户端**；H5 不带该头（列为 NULL）仍只靠这道 Redis 闸门，120 秒外的重放由库内回头查回首单兜底 |
+| 秒杀余量键 `mall-dev:seckill:stock:*` | 10 号库，按场次窗口 | 会场余量归零或读不到 | 已能自愈：键不在或值不可解析时按"场次量 − 未取消已占用"重新算出并写回（`SeckillSessionService.ensureStock`，`:140-158`）；判据 `SeckillConcurrencyIT.rebuildAfterKeyLossSubtractsUncancelledOccupancy`（键缺失 + 已占用 1 件 → 余量 = 场次量 − 1；已取消不算占用），不会超卖（R-P4-5 照引既有测试，不重写） |
+| 秒杀通行证键 `mall-dev:seckill:pass:*` | 10 号库，按场次窗口 | 抢购被拒，需重新取通行证 | 后果安全，不需要额外保护 |
+| 登录会话（sa-token，`Authorization:login:*` / `Authorization:memberLogin:*`） | 10 号库（R-P0 实测，不是 0 号库） | 用户被踢回登录页，重新登录即可 | 后果可接受，写进文档即可 |
+| 验证码、找回密码凭据 | 10 号库（`mall-dev:ums:authCode:*` 等），按窗口/90 秒 | 验证失败，重新获取/重新申请 | 后果安全 |
+| 登录限流计数 `mall:admin:rl:login:*` | 5 号库，按窗口 | 限流窗口重置（短时失去逐账号/IP 计数） | 后果可接受；登录口还有 Sentinel 每对端 20/s 第一层兜底，且 Redis 不可达时本就 fail-open |
