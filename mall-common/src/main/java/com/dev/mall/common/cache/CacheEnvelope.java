@@ -36,6 +36,12 @@ public record CacheEnvelope(int v, String s, long w, long f, long h, JsonNode d)
         return new CacheEnvelope(version, STATE_PRESENT, nowMillis, nowMillis, nowMillis, data);
     }
 
+    /** 逻辑过期（R-P6）：写入时刻、新鲜截止、最晚允许返回旧数据的时间分别记录。 */
+    public static CacheEnvelope display(int version, long nowMillis, long freshUntil, long latestUntil,
+                                        JsonNode data) {
+        return new CacheEnvelope(version, STATE_PRESENT, nowMillis, freshUntil, latestUntil, data);
+    }
+
     public static CacheEnvelope empty(int version, long nowMillis) {
         return new CacheEnvelope(version, STATE_EMPTY, nowMillis, nowMillis, nowMillis, null);
     }

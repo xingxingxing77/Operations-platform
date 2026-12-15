@@ -18,6 +18,7 @@ public class CacheMetrics {
 
     static final String LOAD_METRIC = "cache.load";
     static final String DURATION_METRIC = "cache.load.duration";
+    static final String REFRESH_METRIC = "cache.refresh";
 
     private final MeterRegistry registry;
 
@@ -39,5 +40,17 @@ public class CacheMetrics {
                 .tag("biz", bizName)
                 .register(registry)
                 .record(nanos, TimeUnit.NANOSECONDS);
+    }
+
+    /** 记一次逻辑过期的后台刷新结果（成功/失败）；标签同样只带业务名。 */
+    public void recordRefresh(String bizName, boolean success) {
+        if (registry == null) {
+            return;
+        }
+        Counter.builder(REFRESH_METRIC)
+                .tag("biz", bizName)
+                .tag("result", success ? "success" : "failure")
+                .register(registry)
+                .increment();
     }
 }

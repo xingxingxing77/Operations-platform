@@ -11,6 +11,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.testcontainers.containers.GenericContainer;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -90,6 +92,37 @@ class StrictCacheClientLockIT {
             assertNull(template.opsForValue().get(LOCK_KEY), "自己的锁应被删除");
         } finally {
             template.delete(LOCK_KEY);
+        }
+    }
+
+    @Test
+    @DisplayName("R-P6 版本化失效与带版本写回：真实 Lua 的原子语义")
+    void logicalScriptsWorkOnRealRedis() {
+        StringRedisTemplate template = template();
+        String dataKey = "mall-dev:cache:lock-it:63:data";
+        String guardKey = dataKey + ":ver";
+        try {
+            template.delete(List.of(dataKey, guardKey));
+            template.opsForValue().set(dataKey, "{\"v\":5,\"s\":\"PRESENT\"}", Duration.ofSeconds(30));
+            Long bumped = template.execute(CacheScripts.invalidateWithVersion(),
+                    List.of(dataKey, guardKey), "5000");
+            assertEquals(6L, bumped, "失效应取守卫与信封版本的较大者再加一");
+            assertNull(template.opsForValue().get(dataKey), "失效应删掉数据键");
+            assertEquals("6", template.opsForValue().get(guardKey), "版本守卫应写到新版本");
+
+            Long staleWrite = template.execute(CacheScripts.versionedWrite(),
+                    List.of(dataKey, guardKey), "5", "old-refresh", "5000");
+            assertEquals(0L, staleWrite, "开始版本与守卫不一致时刷新结果必须放弃");
+            assertNull(template.opsForValue().get(dataKey), "放弃的刷新不得写入数据");
+            assertEquals("6", template.opsForValue().get(guardKey), "放弃时守卫原样保留");
+
+            Long freshWrite = template.execute(CacheScripts.versionedWrite(),
+                    List.of(dataKey, guardKey), "6", "new", "5000");
+            assertEquals(1L, freshWrite);
+            assertEquals("new", template.opsForValue().get(dataKey));
+            assertNull(template.opsForValue().get(guardKey), "写回成功后清掉守卫");
+        } finally {
+            template.delete(List.of(dataKey, guardKey));
         }
     }
 }

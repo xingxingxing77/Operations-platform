@@ -1,5 +1,11 @@
 package com.dev.mall.common.cache;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.Timer;
@@ -8,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -15,13 +22,17 @@ import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.lang.reflect.Field;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -29,11 +40,13 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.DoubleSupplier;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -487,6 +500,383 @@ class StrictCacheClientTest {
         // 这条只防「有人把注解删掉」这种回归。
     }
 
+    // -----------------------------------------------------------------------
+    // R-P6 逻辑过期（展示类专用）九条验收
+    // -----------------------------------------------------------------------
+
+    private static final String DISPLAY_BIZ = "display";
+    private static final String DISPLAY_KEY = "mall-dev:cache:display:7";
+
+    private static CacheSpec displaySpec() {
+        return CacheSpec.display(DISPLAY_BIZ, 1L, 3L);
+    }
+
+    private static DisplayCard card(String title) {
+        return new DisplayCard(7L, title, "/img/7.png", "描述");
+    }
+
+    private StrictCacheClient displayClient(Executor executor, boolean staleEnabled) {
+        return new StrictCacheClient(redis.template(), new CacheMetrics(null), clock,
+                new Random(7)::nextDouble, executor, staleEnabled);
+    }
+
+    private StrictCacheClient displayClient(CacheMetrics metrics, Executor executor, boolean staleEnabled) {
+        return new StrictCacheClient(redis.template(), metrics, clock,
+                new Random(7)::nextDouble, executor, staleEnabled);
+    }
+
+    @Test
+    @DisplayName("R-P6 ① 身份类规格调逻辑过期读取：抛参数异常")
+    void identitySpecCannotUseLogicalExpiry() {
+        CacheSpec identity = CacheSpec.of("admin", 86_400L);
+        assertThat(identity.allowStale()).isFalse();
+
+        assertThatThrownBy(() -> client.readDisplay(identity, "7", 7L, DisplayCard.class, id -> card("x")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不允许");
+        assertThatThrownBy(() -> client.getOrLoadDisplay(identity, "7", 7L, DisplayCard.class, id -> card("x")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("R-P6 ② 物理过期有上限（默认 24 小时）：信封 h−w ≤ 24h；拨过最晚时间不再返回旧值")
+    void physicalExpiryIsBoundedAndPastLatestRebuilds() {
+        CacheSpec spec = CacheSpec.display(DISPLAY_BIZ, 10L);
+        StrictCacheClient displayClient = displayClient(Runnable::run, true);
+
+        CacheOutcome<DisplayCard> first = displayClient.readDisplay(spec, "7", 7L, DisplayCard.class,
+                id -> card("old"));
+        assertThat(first.kind()).isEqualTo(CacheOutcome.Kind.REBUILT);
+        String raw = redis.get(DISPLAY_KEY);
+        JsonNode envelope = parseJson(raw);
+        long w = envelope.get("w").asLong();
+        long f = envelope.get("f").asLong();
+        long h = envelope.get("h").asLong();
+        assertThat(f - w).isEqualTo(10_000L);
+        assertThat(h - w).isEqualTo(86_400_000L);
+        assertThat(h - w).as("最晚时间 − 写入时刻不得超过默认 24 小时").isLessThanOrEqualTo(86_400_000L);
+
+        // 保留原始串但把时钟拨过最晚时间：即使键因时钟/配置仍留在 Redis 里，也不得返回旧值。
+        redis.putRaw(DISPLAY_KEY, raw, 1_000_000_000L);
+        clock.advanceMillis(86_400_001L);
+        dbCalls.set(0);
+        CacheOutcome<DisplayCard> afterLatest = displayClient.readDisplay(spec, "7", 7L,
+                DisplayCard.class, id -> {
+                    dbCalls.incrementAndGet();
+                    return card("new");
+                });
+        assertThat(afterLatest.kind()).isEqualTo(CacheOutcome.Kind.REBUILT);
+        assertThat(afterLatest.value().getTitle()).isEqualTo("new");
+        assertThat(dbCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("R-P6 ⑥ 主动失效优先：失效后下一次读拿到新值")
+    void invalidationWinsOverStaleValue() {
+        StrictCacheClient displayClient = displayClient(Runnable::run, true);
+        CacheSpec spec = displaySpec();
+        displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, id -> card("old"));
+
+        displayClient.invalidate(spec, "7");
+        assertThat(redis.get(DISPLAY_KEY)).as("逻辑失效应删掉数据键").isNull();
+
+        dbCalls.set(0);
+        CacheOutcome<DisplayCard> next = displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, id -> {
+            dbCalls.incrementAndGet();
+            return card("new");
+        });
+        assertThat(next.kind()).isEqualTo(CacheOutcome.Kind.REBUILT);
+        assertThat(next.value().getTitle()).isEqualTo("new");
+        assertThat(dbCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("R-P6 ④ 刷新失败记数、告警，下一次读会再排一次")
+    void refreshFailureIsCountedAlertedAndRetriedOnNextRead() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        ManualExecutor executor = new ManualExecutor();
+        StrictCacheClient displayClient = displayClient(new CacheMetrics(registry), executor, true);
+        CacheSpec spec = displaySpec();
+        AtomicInteger calls = new AtomicInteger();
+        java.util.function.Function<Long, DisplayCard> loader = id -> {
+            int n = calls.incrementAndGet();
+            if (n == 2) {
+                throw new IllegalStateException("模拟刷新查库失败");
+            }
+            return card("v" + n);
+        };
+        displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        assertThat(calls.get()).isEqualTo(1);
+
+        clock.advanceMillis(1_001L);
+        Logger logger = (Logger) LoggerFactory.getLogger(StrictCacheClient.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            CacheOutcome<DisplayCard> stale = displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+            assertThat(stale.kind()).isEqualTo(CacheOutcome.Kind.STALE);
+            assertThat(stale.value().getTitle()).isEqualTo("v1");
+            assertThat(executor.size()).isEqualTo(1);
+
+            executor.runNext();
+            assertThat(calls.get()).as("刷新函数被调用一次并抛异常").isEqualTo(2);
+            Counter failures = registry.find(CacheMetrics.REFRESH_METRIC)
+                    .tag("biz", DISPLAY_BIZ).tag("result", "failure").counter();
+            assertThat(failures).isNotNull();
+            assertThat(failures.count()).isEqualTo(1.0);
+            assertThat(appender.list).anySatisfy(event -> {
+                assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+                assertThat(event.getFormattedMessage()).contains("缓存后台刷新失败");
+            });
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        // 失败后旧值仍在且未过最晚时间：下一次读再排一次刷新（不是不再重试）。
+        CacheOutcome<DisplayCard> staleAgain = displayClient.readDisplay(spec, "7", 7L,
+                DisplayCard.class, loader);
+        assertThat(staleAgain.kind()).isEqualTo(CacheOutcome.Kind.STALE);
+        assertThat(executor.size()).isEqualTo(1);
+        executor.runNext();
+        assertThat(calls.get()).isEqualTo(3);
+        CacheOutcome<DisplayCard> fresh = displayClient.readDisplay(spec, "7", 7L,
+                DisplayCard.class, loader);
+        assertThat(fresh.kind()).isEqualTo(CacheOutcome.Kind.HIT);
+        assertThat(fresh.value().getTitle()).isEqualTo("v3");
+    }
+
+    @Test
+    @DisplayName("R-P6 ⑤ 写回带版本比较：刷新进行中发生失效 → 刷新结果被放弃")
+    void versionedWriteDiscardsRefreshAfterInvalidation() {
+        ManualExecutor executor = new ManualExecutor();
+        StrictCacheClient displayClient = displayClient(executor, true);
+        CacheSpec spec = displaySpec();
+        AtomicInteger calls = new AtomicInteger();
+        java.util.function.Function<Long, DisplayCard> loader = id -> {
+            int n = calls.incrementAndGet();
+            return card(n == 1 ? "v1" : n == 2 ? "stale-refresh" : "v3");
+        };
+        displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        clock.advanceMillis(1_001L);
+
+        CacheOutcome<DisplayCard> stale = displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        assertThat(stale.kind()).isEqualTo(CacheOutcome.Kind.STALE);
+        assertThat(executor.size()).isEqualTo(1);
+
+        // 刷新还在排队/进行中，业务更新主动失效：版本守卫加一，刷新本次必须放弃写回。
+        displayClient.invalidate(spec, "7");
+        executor.runNext();
+        assertThat(calls.get()).isEqualTo(2);
+        assertThat(redis.get(DISPLAY_KEY)).as("失效之后的旧快照不得写回缓存").isNull();
+
+        CacheOutcome<DisplayCard> next = displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        assertThat(next.kind()).isEqualTo(CacheOutcome.Kind.REBUILT);
+        assertThat(next.value().getTitle()).isEqualTo("v3");
+    }
+
+    @Test
+    @DisplayName("R-P6 ⑥ 同一个键并发 20 次读到过期值：只排一个刷新任务，刷新函数只算 1 次")
+    void concurrentStaleReadsScheduleSingleRefresh() throws Exception {
+        ManualExecutor executor = new ManualExecutor();
+        StrictCacheClient displayClient = displayClient(executor, true);
+        CacheSpec spec = displaySpec();
+        AtomicInteger refreshCalls = new AtomicInteger();
+        java.util.function.Function<Long, DisplayCard> loader = id -> {
+            refreshCalls.incrementAndGet();
+            return card(refreshCalls.get() == 1 ? "v1" : "v-refreshed");
+        };
+        displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        assertThat(refreshCalls.get()).isEqualTo(1);
+        clock.advanceMillis(1_001L);
+
+        int threads = 20;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+        String[] titles = new String[threads];
+        String[] kinds = new String[threads];
+        try {
+            for (int i = 0; i < threads; i++) {
+                int index = i;
+                pool.execute(() -> {
+                    try {
+                        start.await();
+                        CacheOutcome<DisplayCard> outcome = displayClient.readDisplay(
+                                spec, "7", 7L, DisplayCard.class, loader);
+                        titles[index] = outcome.value().getTitle();
+                        kinds[index] = outcome.kind().name();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            start.countDown();
+            assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(kinds).containsOnly("STALE");
+        assertThat(titles).containsOnly("v1");
+        assertThat(executor.size()).as("20 个并发读只排了一个刷新任务").isEqualTo(1);
+        assertThat(refreshCalls.get()).as("刷新还没执行，不应在请求线程里查库").isEqualTo(1);
+
+        executor.runNext();
+        assertThat(refreshCalls.get()).isEqualTo(2);
+        CacheOutcome<DisplayCard> next = displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        assertThat(next.kind()).isEqualTo(CacheOutcome.Kind.HIT);
+        assertThat(next.value().getTitle()).isEqualTo("v-refreshed");
+    }
+
+    @Test
+    @DisplayName("R-P6 ⑦ 展示数据类只有可展示字段：没有价格、库存、上下架，且实现展示标记接口")
+    void displayDataHasNoTransactionalFields() {
+        assertThat(DisplayCacheValue.class).isAssignableFrom(DisplayCard.class);
+        Set<String> fieldNames = Arrays.stream(DisplayCard.class.getDeclaredFields())
+                .map(Field::getName).collect(Collectors.toSet());
+        assertThat(fieldNames).containsExactlyInAnyOrder("id", "title", "image", "description");
+        assertThat(fieldNames).noneMatch(name -> {
+            String lower = name.toLowerCase();
+            return lower.contains("price") || lower.contains("stock") || lower.contains("shelf")
+                    || lower.contains("status");
+        });
+    }
+
+    @Test
+    @DisplayName("R-P6 ⑧ 总开关关闭「返回旧值」：过期值不返回，走严格重建")
+    void staleSwitchOffForcesStrictRebuild() {
+        ManualExecutor executor = new ManualExecutor();
+        StrictCacheClient displayClient = displayClient(executor, false);
+        CacheSpec spec = displaySpec();
+        AtomicInteger calls = new AtomicInteger();
+        java.util.function.Function<Long, DisplayCard> loader = id -> card("v" + calls.incrementAndGet());
+        displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        clock.advanceMillis(1_001L);
+
+        CacheOutcome<DisplayCard> rebuilt = displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        assertThat(rebuilt.kind()).isEqualTo(CacheOutcome.Kind.REBUILT);
+        assertThat(rebuilt.value().getTitle()).isEqualTo("v2");
+        assertThat(calls.get()).isEqualTo(2);
+        assertThat(executor.size()).as("开关关闭后不走后台刷新").isZero();
+    }
+
+    @Test
+    @DisplayName("R-P6 ⑨ 读路径：新鲜期直接返回不排刷新；过期未到最晚返回旧值并排一次刷新")
+    void readPathFreshAndStaleBehave() {
+        ManualExecutor executor = new ManualExecutor();
+        StrictCacheClient displayClient = displayClient(executor, true);
+        CacheSpec spec = displaySpec();
+        AtomicInteger calls = new AtomicInteger();
+        java.util.function.Function<Long, DisplayCard> loader = id -> card("v" + calls.incrementAndGet());
+
+        CacheOutcome<DisplayCard> first = displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        assertThat(first.kind()).isEqualTo(CacheOutcome.Kind.REBUILT);
+        assertThat(calls.get()).isEqualTo(1);
+
+        clock.advanceMillis(500L);
+        CacheOutcome<DisplayCard> fresh = displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        assertThat(fresh.kind()).isEqualTo(CacheOutcome.Kind.HIT);
+        assertThat(fresh.value().getTitle()).isEqualTo("v1");
+        assertThat(calls.get()).isEqualTo(1);
+        assertThat(executor.size()).as("新鲜期内不排刷新").isZero();
+
+        clock.advanceMillis(501L);
+        CacheOutcome<DisplayCard> stale = displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        assertThat(stale.kind()).isEqualTo(CacheOutcome.Kind.STALE);
+        assertThat(stale.value().getTitle()).isEqualTo("v1");
+        assertThat(calls.get()).as("返回旧值时同步路径不查库").isEqualTo(1);
+        assertThat(executor.size()).isEqualTo(1);
+
+        executor.runNext();
+        assertThat(calls.get()).isEqualTo(2);
+        CacheOutcome<DisplayCard> afterRefresh = displayClient.readDisplay(spec, "7", 7L, DisplayCard.class, loader);
+        assertThat(afterRefresh.kind()).isEqualTo(CacheOutcome.Kind.HIT);
+        assertThat(afterRefresh.value().getTitle()).isEqualTo("v2");
+        assertThat(executor.size()).isZero();
+    }
+
+    private static JsonNode parseJson(String raw) {
+        try {
+            return new ObjectMapper().readTree(raw);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** 展示类缓存数据：只有可展示字段（编号/标题/图片/描述），没有价格、库存、上下架。 */
+    static class DisplayCard implements DisplayCacheValue {
+        private long id;
+        private String title;
+        private String image;
+        private String description;
+
+        DisplayCard() {
+        }
+
+        DisplayCard(long id, String title, String image, String description) {
+            this.id = id;
+            this.title = title;
+            this.image = image;
+            this.description = description;
+        }
+
+        public long getId() {
+            return id;
+        }
+
+        public void setId(long id) {
+            this.id = id;
+        }
+
+        public String getTitle() {
+            return title;
+        }
+
+        public void setTitle(String title) {
+            this.title = title;
+        }
+
+        public String getImage() {
+            return image;
+        }
+
+        public void setImage(String image) {
+            this.image = image;
+        }
+
+        public String getDescription() {
+            return description;
+        }
+
+        public void setDescription(String description) {
+            this.description = description;
+        }
+    }
+
+    /** 手动排队的刷新执行器：用例自己决定何时跑后台刷新，验证去重与版本放弃不靠 sleep。 */
+    private static final class ManualExecutor implements Executor {
+        private final Deque<Runnable> tasks = new ArrayDeque<>();
+
+        @Override
+        public void execute(Runnable command) {
+            tasks.add(command);
+        }
+
+        int size() {
+            return tasks.size();
+        }
+
+        void runNext() {
+            Runnable task = tasks.poll();
+            if (task == null) {
+                throw new IllegalStateException("没有排队的刷新任务");
+            }
+            task.run();
+        }
+    }
+
     /** 先正常写一次，取回组件自己序列化出的原始串，供「别人重建」用例复用。 */
     private String warmRaw() {
         client.getOrLoad(spec(), "7", 7L, Sample.class, this::loader);
@@ -571,7 +961,7 @@ class StrictCacheClientTest {
 
         private void set(String key, String value, Duration ttl) {
             store.put(key, new Entry(value, clock.millis() + ttl.toMillis()));
-            if (key.startsWith("mall-dev:cache:sample:") && !key.endsWith(":lock")) {
+            if (key.startsWith("mall-dev:cache:sample:") && !key.endsWith(":lock") && !key.endsWith(":ver")) {
                 dataTtls.add(ttl.toSeconds());
             }
         }
@@ -592,6 +982,33 @@ class StrictCacheClientTest {
                     return 1L;
                 }
                 return 0L;
+            }
+            if (script == CacheScripts.versionedWrite()) {
+                String guard = get(keys.get(1));
+                long cur = guard == null || guard.isBlank() ? 0L : Long.parseLong(guard.trim());
+                if (cur != Long.parseLong(String.valueOf(args[0]))) {
+                    return 0L;
+                }
+                set(keys.get(0), String.valueOf(args[1]),
+                        Duration.ofMillis(Long.parseLong(String.valueOf(args[2]))));
+                store.remove(keys.get(1));
+                return 1L;
+            }
+            if (script == CacheScripts.invalidateWithVersion()) {
+                String guard = get(keys.get(1));
+                long cur = guard == null || guard.isBlank() ? 0L : Long.parseLong(guard.trim());
+                String env = get(keys.get(0));
+                if (env != null) {
+                    java.util.regex.Matcher matcher =
+                            java.util.regex.Pattern.compile("^\\{\"v\":(\\d+)").matcher(env);
+                    if (matcher.find()) {
+                        cur = Math.max(cur, Long.parseLong(matcher.group(1)));
+                    }
+                }
+                store.remove(keys.get(0));
+                set(keys.get(1), String.valueOf(cur + 1),
+                        Duration.ofMillis(Long.parseLong(String.valueOf(args[0]))));
+                return cur + 1;
             }
             return 0L;
         }
@@ -628,6 +1045,13 @@ class StrictCacheClientTest {
                         Object[] raw = inv.getArguments();
                         Object[] scriptArgs = raw.length > 2
                                 ? java.util.Arrays.copyOfRange(raw, 2, raw.length) : new Object[0];
+                        return execute(inv.getArgument(0), inv.getArgument(1), scriptArgs);
+                    });
+            Mockito.when(template.execute(Mockito.any(RedisScript.class), Mockito.anyList(),
+                    Mockito.any(), Mockito.any(), Mockito.any()))
+                    .thenAnswer(inv -> {
+                        Object[] raw = inv.getArguments();
+                        Object[] scriptArgs = java.util.Arrays.copyOfRange(raw, 2, raw.length);
                         return execute(inv.getArgument(0), inv.getArgument(1), scriptArgs);
                     });
             return template;

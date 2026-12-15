@@ -18,7 +18,9 @@ public record CacheOutcome<T>(T value, Kind kind) {
         /** 锁被别人占着，等待期间读到了别人重建的结果。 */
         WAITED,
         /** 抢不到锁或回源名额满，等满上限后直接查库（这次不写缓存）。 */
-        FALLBACK
+        FALLBACK,
+        /** 逻辑过期读到旧值：立刻返回旧值，同时已安排一次后台刷新（R-P6 展示类专用）。 */
+        STALE
     }
 
     public static <T> CacheOutcome<T> hit(T value) {
