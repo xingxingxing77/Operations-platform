@@ -177,6 +177,8 @@
           AND o.delivery_time &lt;= DATE_SUB(NOW(), INTERVAL o.auto_confirm_day DAY)
           AND NOT EXISTS (SELECT 1 FROM oms_order_return_apply r
                           WHERE r.order_id = o.id AND r.status IN (0, 1))
+          AND NOT EXISTS (SELECT 1 FROM oms_sub_order s
+                          WHERE s.parent_order_id = o.id AND s.legacy = 0)
         ORDER BY o.id
         LIMIT #{limit}
     </select>
@@ -192,6 +194,8 @@
           AND IFNULL(o.delete_status, 0) = 0
           AND NOT EXISTS (SELECT 1 FROM oms_order_return_apply r
                           WHERE r.order_id = o.id AND r.status IN (0, 1))
+          AND NOT EXISTS (SELECT 1 FROM oms_sub_order s
+                          WHERE s.parent_order_id = o.id AND s.legacy = 0)
     </update>
 
     <!-- 订单号补计数：只认纯数字且长度 >= 18 的行（序号从第 13 位起），无行时返回 0。 -->

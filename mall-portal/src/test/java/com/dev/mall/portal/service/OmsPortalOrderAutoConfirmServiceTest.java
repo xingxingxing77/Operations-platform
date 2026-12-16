@@ -43,6 +43,8 @@ class OmsPortalOrderAutoConfirmServiceTest {
         ReflectionTestUtils.setField(service, "orderMapper", orderMapper);
         ReflectionTestUtils.setField(service, "portalOrderDao", portalOrderDao);
         ReflectionTestUtils.setField(service, "tradeFactRecorder", recorder);
+        ReflectionTestUtils.setField(service, "subOrderMapper",
+                mock(com.dev.mall.mapper.OmsSubOrderMapper.class));
     }
 
     private static OmsOrder order(long id, String sn) {

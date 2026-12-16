@@ -92,7 +92,7 @@ final class AdminItMiddleware {
      * 2026-12-15 B-MT1：`upgrade-merchant-mt1.sql` 建 ums_merchant / ums_merchant_user 两表（+2）⇒ 107；
      *   `ums_menu.realm` 是改表不加表数。
      */
-    private static final int EXPECTED_TABLES = 107;  // 改脚本清单必须同步这个数（沿革见上面逐批台账与 mall-portal 同名清单）
+    private static final int EXPECTED_TABLES = 108;  // 改脚本清单必须同步这个数（沿革见上面逐批台账与 mall-portal 同名清单）
 
     private static volatile boolean started;
 

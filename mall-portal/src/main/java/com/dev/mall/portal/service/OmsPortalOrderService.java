@@ -104,9 +104,14 @@ public interface OmsPortalOrderService {
     void sendDelayMessageCancelOrder(Long orderId);
 
     /**
-     * 确认收货
+     * 确认收货（存量订单/legacy：父单 status 2→3；新订单只有子单确认，调用本方法会被拒绝）
      */
     void confirmReceiveOrder(Long orderId);
+
+    /**
+     * 按子单确认收货（B-MT4）：当前会员拥有父单且子单 status=2，CAS 2→3 后同事务重算父单状态。
+     */
+    void confirmReceiveSubOrder(Long subOrderId);
 
     /**
      * 自动确认收货（R3）：扫描超过 {@code oms_order.auto_confirm_day} 的已发货订单，逐单 CAS 推进到已收货。

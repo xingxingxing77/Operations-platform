@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.mapper.OmsSubOrderMapper">
+  <resultMap id="BaseResultMap" type="com.dev.mall.model.OmsSubOrder">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="parent_order_id" jdbcType="BIGINT" property="parentOrderId" />
+    <result column="sub_order_sn" jdbcType="VARCHAR" property="subOrderSn" />
+    <result column="merchant_id" jdbcType="BIGINT" property="merchantId" />
+    <result column="status" jdbcType="TINYINT" property="status" />
+    <result column="total_amount" jdbcType="DECIMAL" property="totalAmount" />
+    <result column="pay_amount" jdbcType="DECIMAL" property="payAmount" />
+    <result column="freight_amount" jdbcType="DECIMAL" property="freightAmount" />
+    <result column="promotion_amount" jdbcType="DECIMAL" property="promotionAmount" />
+    <result column="coupon_amount" jdbcType="DECIMAL" property="couponAmount" />
+    <result column="integration_amount" jdbcType="DECIMAL" property="integrationAmount" />
+    <result column="discount_amount" jdbcType="DECIMAL" property="discountAmount" />
+    <result column="refund_status" jdbcType="TINYINT" property="refundStatus" />
+    <result column="receiver_name" jdbcType="VARCHAR" property="receiverName" />
+    <result column="receiver_phone" jdbcType="VARCHAR" property="receiverPhone" />
+    <result column="receiver_province" jdbcType="VARCHAR" property="receiverProvince" />
+    <result column="receiver_city" jdbcType="VARCHAR" property="receiverCity" />
+    <result column="receiver_region" jdbcType="VARCHAR" property="receiverRegion" />
+    <result column="receiver_detail_address" jdbcType="VARCHAR" property="receiverDetailAddress" />
+    <result column="delivery_company" jdbcType="VARCHAR" property="deliveryCompany" />
+    <result column="delivery_sn" jdbcType="VARCHAR" property="deliverySn" />
+    <result column="delivery_time" jdbcType="TIMESTAMP" property="deliveryTime" />
+    <result column="receive_time" jdbcType="TIMESTAMP" property="receiveTime" />
+    <result column="comment_time" jdbcType="TIMESTAMP" property="commentTime" />
+    <result column="close_time" jdbcType="TIMESTAMP" property="closeTime" />
+    <result column="auto_confirm_day" jdbcType="INTEGER" property="autoConfirmDay" />
+    <result column="legacy" jdbcType="TINYINT" property="legacy" />
+    <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
+    <result column="update_time" jdbcType="TIMESTAMP" property="updateTime" />
+  </resultMap>
+
+  <sql id="Base_Column_List">
+    id, parent_order_id, sub_order_sn, merchant_id, status, total_amount, pay_amount, freight_amount,
+    promotion_amount, coupon_amount, integration_amount, discount_amount, refund_status,
+    receiver_name, receiver_phone, receiver_province, receiver_city, receiver_region,
+    receiver_detail_address, delivery_company, delivery_sn, delivery_time, receive_time,
+    comment_time, close_time, auto_confirm_day, legacy, create_time, update_time
+  </sql>
+
+  <insert id="insert" parameterType="com.dev.mall.model.OmsSubOrder" useGeneratedKeys="true" keyProperty="id">
+    INSERT INTO oms_sub_order (parent_order_id, sub_order_sn, merchant_id, status, total_amount, pay_amount,
+      freight_amount, promotion_amount, coupon_amount, integration_amount, discount_amount, refund_status,
+      receiver_name, receiver_phone, receiver_province, receiver_city, receiver_region, receiver_detail_address,
+      delivery_company, delivery_sn, delivery_time, receive_time, comment_time, close_time, auto_confirm_day,
+      legacy, create_time, update_time)
+    VALUES (#{parentOrderId}, #{subOrderSn}, #{merchantId}, #{status}, #{totalAmount}, #{payAmount},
+      #{freightAmount}, #{promotionAmount}, #{couponAmount}, #{integrationAmount}, #{discountAmount}, #{refundStatus},
+      #{receiverName}, #{receiverPhone}, #{receiverProvince}, #{receiverCity}, #{receiverRegion}, #{receiverDetailAddress},
+      #{deliveryCompany}, #{deliverySn}, #{deliveryTime}, #{receiveTime}, #{commentTime}, #{closeTime}, #{autoConfirmDay},
+      #{legacy}, #{createTime}, #{updateTime})
+  </insert>
+
+  <select id="selectByPrimaryKey" parameterType="java.lang.Long" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" /> FROM oms_sub_order WHERE id = #{id,jdbcType=BIGINT}
+  </select>
+
+  <select id="selectByParentOrderId" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" />
+    FROM oms_sub_order
+    WHERE parent_order_id = #{parentOrderId,jdbcType=BIGINT}
+    ORDER BY id ASC
+  </select>
+
+  <select id="selectByParentOrderIds" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" />
+    FROM oms_sub_order
+    WHERE parent_order_id IN
+    <foreach collection="parentOrderIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+    ORDER BY parent_order_id ASC, id ASC
+  </select>
+
+  <select id="selectByMerchantAndId" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" />
+    FROM oms_sub_order
+    WHERE id = #{id,jdbcType=BIGINT} AND merchant_id = #{merchantId,jdbcType=BIGINT}
+  </select>
+
+  <select id="selectMerchantSubOrders" resultMap="BaseResultMap">
+    SELECT s.id, s.parent_order_id, s.sub_order_sn, s.merchant_id, s.status, s.total_amount, s.pay_amount,
+           s.freight_amount, s.promotion_amount, s.coupon_amount, s.integration_amount, s.discount_amount,
+           s.refund_status, s.receiver_name, s.receiver_phone, s.receiver_province, s.receiver_city,
+           s.receiver_region, s.receiver_detail_address, s.delivery_company, s.delivery_sn, s.delivery_time,
+           s.receive_time, s.comment_time, s.close_time, s.auto_confirm_day, s.legacy, s.create_time, s.update_time
+    FROM oms_sub_order s
+    LEFT JOIN oms_order o ON o.id = s.parent_order_id
+    WHERE s.merchant_id = #{merchantId,jdbcType=BIGINT}
+    <if test="status != null">
+      AND s.status = #{status}
+    </if>
+    <if test="keyword != null and keyword != ''">
+      AND (s.sub_order_sn LIKE CONCAT('%', #{keyword}, '%') OR o.order_sn LIKE CONCAT('%', #{keyword}, '%'))
+    </if>
+    ORDER BY s.id DESC
+  </select>
+
+  <select id="lockParentOrder" resultType="java.lang.Long">
+    SELECT id FROM oms_order WHERE id = #{parentOrderId,jdbcType=BIGINT} FOR UPDATE
+  </select>
+
+  <update id="updateShipCas">
+    UPDATE oms_sub_order
+    SET status = 2,
+        delivery_company = #{deliveryCompany,jdbcType=VARCHAR},
+        delivery_sn = #{deliverySn,jdbcType=VARCHAR},
+        delivery_time = NOW(),
+        update_time = NOW()
+    WHERE id = #{id,jdbcType=BIGINT}
+      AND status = 1
+    <if test="merchantId != null">
+      AND merchant_id = #{merchantId,jdbcType=BIGINT}
+    </if>
+  </update>
+
+  <update id="updateConfirmReceiveCas">
+    UPDATE oms_sub_order
+    SET status = 3,
+        receive_time = NOW(),
+        update_time = NOW()
+    WHERE id = #{id,jdbcType=BIGINT}
+      AND status = 2
+  </update>
+
+  <update id="updatePaidByParent">
+    UPDATE oms_sub_order
+    SET status = 1, update_time = NOW()
+    WHERE parent_order_id = #{parentOrderId,jdbcType=BIGINT}
+      AND status = 0
+      AND legacy = 0
+  </update>
+
+  <update id="updateCloseUnpaidByParent">
+    UPDATE oms_sub_order
+    SET status = 4, close_time = NOW(), update_time = NOW()
+    WHERE parent_order_id = #{parentOrderId,jdbcType=BIGINT}
+      AND status = 0
+      AND legacy = 0
+  </update>
+
+  <!-- 自动确认收货候选（新子单）。售后阻断粒度是子单：按当前售后表已有的 order_id+product_id
+       关联到本子单的明细；MT5 给售后表加 sub_order_id 后再改为直接按 sub_order_id 过滤。 -->
+  <select id="selectAutoConfirmSubOrderCandidates" resultType="java.lang.Long">
+    SELECT s.id
+    FROM oms_sub_order s
+    JOIN oms_order o ON o.id = s.parent_order_id
+    WHERE s.status = 2
+      AND s.legacy = 0
+      AND IFNULL(o.delete_status, 0) = 0
+      AND s.delivery_time IS NOT NULL
+      AND s.delivery_time &lt;= DATE_SUB(NOW(), INTERVAL COALESCE(s.auto_confirm_day, o.auto_confirm_day) DAY)
+      AND NOT EXISTS (
+          SELECT 1 FROM oms_order_return_apply r
+          JOIN oms_order_item ri ON ri.order_id = r.order_id AND ri.product_id = r.product_id
+          WHERE ri.sub_order_id = s.id
+            AND r.order_id = s.parent_order_id
+            AND r.status IN (0, 1)
+      )
+    ORDER BY s.id
+    LIMIT #{limit}
+  </select>
+
+  <update id="casAutoConfirmSubOrderReceive">
+    UPDATE oms_sub_order s
+    SET s.status = 3,
+        s.receive_time = NOW(),
+        s.update_time = NOW()
+    WHERE s.id = #{subOrderId,jdbcType=BIGINT}
+      AND s.status = 2
+      AND NOT EXISTS (
+          SELECT 1 FROM oms_order_return_apply r
+          JOIN oms_order_item ri ON ri.order_id = r.order_id AND ri.product_id = r.product_id
+          WHERE ri.sub_order_id = s.id
+            AND r.order_id = s.parent_order_id
+            AND r.status IN (0, 1)
+      )
+  </update>
+
+  <select id="selectItemsBySubOrderId" resultMap="com.dev.mall.mapper.OmsOrderItemMapper.BaseResultMap">
+    SELECT <include refid="com.dev.mall.mapper.OmsOrderItemMapper.Base_Column_List" />
+    FROM oms_order_item
+    WHERE sub_order_id = #{subOrderId,jdbcType=BIGINT}
+    ORDER BY id ASC
+  </select>
+</mapper>

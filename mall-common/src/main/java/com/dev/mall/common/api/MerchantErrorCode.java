@@ -19,7 +19,11 @@ public enum MerchantErrorCode implements IErrorCode {
 
     /** 结算时商品当前归属商家与购物车快照不一致，要求刷新购物车。 */
     ORDER_MERCHANT_CHANGED(409,
-            "ORDER_MERCHANT_CHANGED: 购物车中商品归属商家已变化，请刷新购物车后重试");
+            "ORDER_MERCHANT_CHANGED: 购物车中商品归属商家已变化，请刷新购物车后重试"),
+
+    /** 子单状态冲突（如发货时子单已不是待发货、重复发货）。 */
+    SUB_ORDER_STATUS_CONFLICT(409,
+            "SUB_ORDER_STATUS_CONFLICT: 子单状态冲突，当前状态不允许该操作");
 
     private final long code;
     private final String message;

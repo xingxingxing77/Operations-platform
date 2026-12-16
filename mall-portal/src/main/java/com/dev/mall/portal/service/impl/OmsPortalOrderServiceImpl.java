@@ -25,6 +25,7 @@ import com.dev.mall.portal.util.OrderSourceType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -98,6 +99,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Autowired
     private UmsMerchantMapper umsMerchantMapper;
     @Autowired
+    private OmsSubOrderMapper subOrderMapper;
+    @Autowired
+    private OrderSplitService orderSplitService;
+    /** 拆单功能开关（B-MT4 回退用）：false 只建父单不建子单；默认 true。 */
+    @Value("${mall.merchant.enabled:true}")
+    private boolean merchantSplitEnabled;
+    @Autowired
     private OmsOrderSettingMapper orderSettingMapper;
     @Autowired
     private OmsOrderItemMapper orderItemMapper;
@@ -123,7 +131,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         assertMerchantUnchanged(cartPromotionItemList);
         result.setCartPromotionItemList(cartPromotionItemList);
         // 结算确认页按商家分组（B-MT3）：组小计与 /cart/grouped 同口径（券前 = 商品额 − 活动优惠）
-        result.setMerchantGroups(buildSettlementGroups(cartPromotionItemList, null));
+        result.setMerchantGroups(buildSettlementGroups(cartPromotionItemList, null, null));
         //获取用户收货地址列表
         List<UmsMemberReceiveAddress> memberReceiveAddressList = memberReceiveAddressService.list();
         result.setMemberReceiveAddressList(memberReceiveAddressList);
@@ -262,6 +270,12 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             }
             throw e;
         }
+        // B-MT4：父单落库后按商家落子单并回填明细 sub_order_id（与父单/明细/库存同一事务，失败整笔回滚）
+        List<OmsSubOrder> subOrderList = Collections.emptyList();
+        if (computed.splitPlan() != null) {
+            subOrderList = orderSplitService.createSubOrders(
+                    order, computed.splitPlan(), orderItemList, cartPromotionItemList, new Date());
+        }
         // 幂等键与首单 id 绑定：之后同键请求据此返回首单，而不是再生成一单
         submitIdempotentGuard.rememberOrderId(idempotencyKey, currentMember.getId(), order.getId());
         for (OmsOrderItem orderItem : orderItemList) {
@@ -299,6 +313,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             Map<String, Object> result = new HashMap<>();
             result.put("order", order);
             result.put("orderItemList", orderItemList);
+            result.put("subOrderList", subOrderList);
             return result;
         }
         } catch (RuntimeException e) {
@@ -348,40 +363,53 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if (!hasStock(cartPromotionItemList)) {
             Asserts.fail("库存不足，无法下单");
         }
-        //判断是否使用了优惠券
-        if (orderParam.getCouponId() == null) {
-            //不用优惠券
-            for (OmsOrderItem orderItem : orderItemList) {
-                orderItem.setCouponAmount(new BigDecimal(0));
-            }
-        } else {
-            //使用优惠券
-            SmsCouponHistoryDetail couponHistoryDetail = getUseCoupon(cartPromotionItemList, orderParam.getCouponId());
-            if (couponHistoryDetail == null) {
-                Asserts.fail("该优惠券不可用");
-            }
-            //对下单商品的优惠券进行处理
-            handleCouponAmount(orderItemList, couponHistoryDetail);
-        }
-        //判断是否使用积分
-        if (orderParam.getUseIntegration() == null||orderParam.getUseIntegration().equals(0)) {
-            //不使用积分
+        // 先算积分单件抵扣额（只依赖商品总额与是否用券；券分摊的券前权重按规格 §2.3 要扣掉积分）
+        if (orderParam.getUseIntegration() == null || orderParam.getUseIntegration().equals(0)) {
             for (OmsOrderItem orderItem : orderItemList) {
                 orderItem.setIntegrationAmount(new BigDecimal(0));
             }
         } else {
-            //使用积分
             BigDecimal totalAmount = calcTotalAmount(orderItemList);
             BigDecimal integrationAmount = getUseIntegrationAmount(orderParam.getUseIntegration(), totalAmount, currentMember, orderParam.getCouponId() != null);
             if (integrationAmount.compareTo(new BigDecimal(0)) == 0) {
                 Asserts.fail("积分不可用");
             } else {
-                //按商品价格占比把积分抵扣额分摊到各明细
                 for (OmsOrderItem orderItem : orderItemList) {
                     BigDecimal perAmount = orderItem.getProductPrice().divide(totalAmount, 3, RoundingMode.HALF_EVEN).multiply(integrationAmount);
                     orderItem.setIntegrationAmount(perAmount);
                 }
             }
+        }
+        // 券适用范围与授权总额（父单券额 = 可用商品总价算出的总优惠）
+        SmsCouponHistoryDetail couponHistoryDetail = null;
+        List<Integer> eligibleIndices = new ArrayList<>();
+        BigDecimal couponTarget = BigDecimal.ZERO;
+        if (orderParam.getCouponId() != null) {
+            couponHistoryDetail = getUseCoupon(cartPromotionItemList, orderParam.getCouponId());
+            if (couponHistoryDetail == null) {
+                Asserts.fail("该优惠券不可用");
+            }
+            eligibleIndices = resolveCouponEligibleIndices(orderItemList, couponHistoryDetail);
+            List<OmsOrderItem> eligibleItems = new ArrayList<>();
+            for (Integer idx : eligibleIndices) {
+                eligibleItems.add(orderItemList.get(idx));
+            }
+            couponTarget = couponBenefit(calcTotalAmount(eligibleItems), couponHistoryDetail.getCoupon());
+        }
+        OrderSplitService.SplitPlan splitPlan = null;
+        if (merchantSplitEnabled) {
+            splitPlan = OrderSplitService.planSplit(cartPromotionItemList, orderItemList,
+                    eligibleIndices, couponTarget, BigDecimal.ZERO);
+            for (int i = 0; i < orderItemList.size(); i++) {
+                BigDecimal unitCoupon = splitPlan.itemUnitCoupons().get(i);
+                orderItemList.get(i).setCouponAmount(unitCoupon == null ? BigDecimal.ZERO : unitCoupon);
+            }
+        } else if (couponHistoryDetail == null) {
+            for (OmsOrderItem orderItem : orderItemList) {
+                orderItem.setCouponAmount(new BigDecimal(0));
+            }
+        } else {
+            handleCouponAmount(orderItemList, couponHistoryDetail);
         }
         //计算order_item的实付金额
         handleRealAmount(orderItemList);
@@ -396,7 +424,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             order.setCouponAmount(new BigDecimal(0));
         } else {
             order.setCouponId(orderParam.getCouponId());
-            order.setCouponAmount(calcCouponAmount(orderItemList));
+            order.setCouponAmount(splitPlan != null ? couponTarget : calcCouponAmount(orderItemList));
         }
         if (orderParam.getUseIntegration() == null) {
             order.setIntegration(0);
@@ -406,7 +434,58 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             order.setIntegrationAmount(calcIntegrationAmount(orderItemList));
         }
         order.setPayAmount(calcPayAmount(order));
-        return new ComputedOrder(orderItemList, order, buildSettlementGroups(cartPromotionItemList, orderItemList));
+        if (splitPlan != null) {
+            OrderSplitService.assertConservation(splitPlan.subOrders(),
+                    order.getTotalAmount(), order.getFreightAmount(), order.getPromotionAmount(),
+                    order.getCouponAmount(), order.getIntegrationAmount());
+        }
+        return new ComputedOrder(orderItemList, order,
+                buildSettlementGroups(cartPromotionItemList, orderItemList, splitPlan), splitPlan);
+    }
+
+    /**
+     * 算出可参与本次券分摊的明细下标（useType：0 全场 / 1 指定分类 / 2 指定商品）。
+     */
+    private List<Integer> resolveCouponEligibleIndices(List<OmsOrderItem> orderItemList,
+                                                       SmsCouponHistoryDetail couponHistoryDetail) {
+        List<Integer> result = new ArrayList<>();
+        SmsCoupon coupon = couponHistoryDetail.getCoupon();
+        Integer useType = coupon == null ? null : coupon.getUseType();
+        if (useType == null || useType == 0) {
+            for (int i = 0; i < orderItemList.size(); i++) {
+                result.add(i);
+            }
+            return result;
+        }
+        if (useType == 1) {
+            List<Long> categoryIds = new ArrayList<>();
+            if (couponHistoryDetail.getCategoryRelationList() != null) {
+                for (SmsCouponProductCategoryRelation relation : couponHistoryDetail.getCategoryRelationList()) {
+                    categoryIds.add(relation.getProductCategoryId());
+                }
+            }
+            for (int i = 0; i < orderItemList.size(); i++) {
+                if (categoryIds.contains(orderItemList.get(i).getProductCategoryId())) {
+                    result.add(i);
+                }
+            }
+            return result;
+        }
+        if (useType == 2) {
+            List<Long> productIds = new ArrayList<>();
+            if (couponHistoryDetail.getProductRelationList() != null) {
+                for (SmsCouponProductRelation relation : couponHistoryDetail.getProductRelationList()) {
+                    productIds.add(relation.getProductId());
+                }
+            }
+            for (int i = 0; i < orderItemList.size(); i++) {
+                if (productIds.contains(orderItemList.get(i).getProductId())) {
+                    result.add(i);
+                }
+            }
+            return result;
+        }
+        return result;
     }
 
     /**
@@ -511,6 +590,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                     "订单 " + orderDetail.getOrderSn() + " 支付入账");
             //扣减真实库存，同时释放下单时锁定的数量（同一条 SQL 同时减 stock 与 lock_stock）
             deductSkuStockForPayment(orderDetail.getOrderItemList(), orderId);
+            // B-MT4：支付成功一次把全部新子单 0→1（legacy 订单无子单时为空操作）
+            orderSplitService.paySubOrders(orderId);
             // 事务性发件箱（Outbox）：支付事件与上面三处副作用在同一事务内提交。
             // 刻意放在最后且不捕获异常——事件写不进去就整笔回滚，由回调方重发收敛；
             // 开关关闭时这行是空操作（TradeEventRecorder 首行短路）。
@@ -574,6 +655,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                     com.dev.mall.portal.component.TradeFactRecorder.SOURCE_ORDER_TIMEOUT, false);
             return false;
         }
+        // B-MT4：整父单超时取消同时关闭全部未支付新子单（legacy 订单为空操作）
+        orderSplitService.closeUnpaidSubOrders(timeOutOrder.getId());
         //解除库存锁定：账实不符时抛异常，只回滚这一单（下一轮扫描还会再挑到它），不影响同批其他订单
         releaseSkuStockLockOrRollBack(timeOutOrder.getOrderItemList(), timeOutOrder.getId());
         //修改优惠券使用状态：按订单 id 归还；按（会员, 券模板）取第一张会误退同模板下其他订单的券
@@ -641,6 +724,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                 recordCancelFacts(cancelOrder, memberId, cancelSource, false);
                 return;
             }
+            // B-MT4：整父单取消同时关闭全部未支付新子单（legacy 订单为空操作）
+            orderSplitService.closeUnpaidSubOrders(orderId);
             OmsOrderItemExample orderItemExample = new OmsOrderItemExample();
             orderItemExample.createCriteria().andOrderIdEqualTo(orderId);
             List<OmsOrderItem> orderItemList = orderItemMapper.selectByExample(orderItemExample);
@@ -863,6 +948,11 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if(!Integer.valueOf(2).equals(order.getStatus())){
             Asserts.fail("该订单还未发货！");
         }
+        List<OmsSubOrder> existingSubs = subOrderMapper.selectByParentOrderId(orderId);
+        if (existingSubs != null && existingSubs.stream()
+                .anyMatch(sub -> sub.getLegacy() == null || Integer.valueOf(0).equals(sub.getLegacy()))) {
+            Asserts.fail("新订单请按子单确认收货");
+        }
         // 收货用条件更新：直接按 id 全行覆盖时，两发并发都能通过上面的前置校验并写成功，
         // receive_time 会被后一发覆盖；加上 status=2 且 delete_status=0 的条件后，并发只有一发能更新到 1 行。
         OmsOrderExample receiveExample = new OmsOrderExample();
@@ -887,13 +977,103 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
+     * 按子单确认收货（B-MT4）：会员必须拥有父单、子单 status=2 才允许 CAS 2→3；
+     * 同一事务内重算父单状态（全部子单完成才把父单推到 3，父单 confirm_status 此时才置 1）。
+     */
+    @Override
+    @Transactional
+    public void confirmReceiveSubOrder(Long subOrderId) {
+        UmsMember member = memberService.getCurrentMember();
+        if (member == null) {
+            Asserts.fail("请先登录");
+        }
+        if (subOrderId == null) {
+            Asserts.fail("子单不存在");
+        }
+        OmsSubOrder sub = subOrderMapper.selectByPrimaryKey(subOrderId);
+        if (sub == null) {
+            Asserts.fail("子单不存在");
+        }
+        if (Integer.valueOf(1).equals(sub.getLegacy())) {
+            Asserts.fail("存量订单请按原订单确认收货");
+        }
+        OmsOrder order = orderMapper.selectByPrimaryKey(sub.getParentOrderId());
+        if (order == null || Integer.valueOf(1).equals(order.getDeleteStatus())) {
+            Asserts.fail("订单不存在");
+        }
+        if (!member.getId().equals(order.getMemberId())) {
+            Asserts.fail("不能确认他人订单！");
+        }
+        if (!Integer.valueOf(2).equals(sub.getStatus())) {
+            Asserts.fail("该子单还未发货！");
+        }
+        subOrderMapper.lockParentOrder(sub.getParentOrderId());
+        if (subOrderMapper.updateConfirmReceiveCas(subOrderId) == 0) {
+            Asserts.fail("该子单还未发货！");
+        }
+        orderSplitService.recomputeParentStatus(sub.getParentOrderId());
+        tradeFactRecorder.recordOrderStage("receive",
+                com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                order.getId(), order.getOrderSn(), order.getOrderSn(),
+                com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED,
+                new Date(),
+                com.dev.mall.portal.component.TradeFactRecorder.SOURCE_MEMBER_RECEIVE,
+                com.dev.mall.portal.component.TradeFactRecorder.payload(
+                        "sub_order_id", subOrderId, "status_after", 3));
+    }
+
+    /**
      * 自动确认收货（R3）：候选由 PortalOrderDao.xml 只读选出（含售后排除），逐单 CAS 再判一次售后，
      * 成功后按手动收货同形写一条 receive 事实（来源 auto-confirm）。
      */
     @Override
     public int autoConfirmReceive(int limit) {
-        java.util.List<Long> candidates = portalOrderDao.selectAutoConfirmCandidates(limit);
         int done = 0;
+        // B-MT4：新订单按子单逐张自动确认；带处理中售后的子单跳过且不影响同父单其他子单
+        List<Long> subCandidates = subOrderMapper.selectAutoConfirmSubOrderCandidates(limit);
+        if (subCandidates != null && !subCandidates.isEmpty()) {
+            TransactionTemplate perSubTx = new TransactionTemplate(transactionManager);
+            perSubTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            for (Long subOrderId : subCandidates) {
+                if (subOrderId == null) {
+                    continue;
+                }
+                OmsSubOrder sub = subOrderMapper.selectByPrimaryKey(subOrderId);
+                if (sub == null) {
+                    continue;
+                }
+                OmsOrder order = orderMapper.selectByPrimaryKey(sub.getParentOrderId());
+                if (order == null) {
+                    continue;
+                }
+                try {
+                    Boolean applied = perSubTx.execute(status -> {
+                        subOrderMapper.lockParentOrder(sub.getParentOrderId());
+                        if (subOrderMapper.casAutoConfirmSubOrderReceive(subOrderId) == 0) {
+                            return false;
+                        }
+                        orderSplitService.recomputeParentStatus(sub.getParentOrderId());
+                        return true;
+                    });
+                    if (!Boolean.TRUE.equals(applied)) {
+                        continue;
+                    }
+                    done++;
+                    tradeFactRecorder.recordOrderStage("receive",
+                            com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                            order.getId(), order.getOrderSn(), order.getOrderSn(),
+                            com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED,
+                            new Date(),
+                            com.dev.mall.portal.component.TradeFactRecorder.SOURCE_AUTO_CONFIRM,
+                            com.dev.mall.portal.component.TradeFactRecorder.payload(
+                                    "sub_order_id", subOrderId, "status_after", 3));
+                } catch (RuntimeException e) {
+                    LOGGER.error("子单自动确认失败已回滚 subOrderId:" + subOrderId + " 原因:" + e.getMessage(), e);
+                }
+            }
+        }
+        // legacy 订单（无新子单/无子单）继续走父单自动确认旧路径
+        java.util.List<Long> candidates = portalOrderDao.selectAutoConfirmCandidates(limit);
         for (Long orderId : candidates) {
             OmsOrder order = orderMapper.selectByPrimaryKey(orderId);
             if (order == null) {
@@ -1017,11 +1197,22 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         orderItemExample.createCriteria().andOrderIdIn(orderIds);
         List<OmsOrderItem> orderItemList = orderItemMapper.selectByExample(orderItemExample);
         List<OmsOrderDetail> orderDetailList = new ArrayList<>();
+        List<OmsSubOrder> allSubOrders = subOrderMapper.selectByParentOrderIds(orderIds);
+        Map<Long, List<OmsSubOrder>> subsByParent = new HashMap<>();
+        if (allSubOrders != null) {
+            for (OmsSubOrder sub : allSubOrders) {
+                subsByParent.computeIfAbsent(sub.getParentOrderId(), key -> new ArrayList<>()).add(sub);
+            }
+        }
+        fillMerchantNames(allSubOrders);
         for (OmsOrder omsOrder : orderList) {
             OmsOrderDetail orderDetail = new OmsOrderDetail();
             BeanUtil.copyProperties(omsOrder,orderDetail);
             List<OmsOrderItem> relatedItemList = orderItemList.stream().filter(item -> item.getOrderId().equals(orderDetail.getId())).collect(Collectors.toList());
             orderDetail.setOrderItemList(relatedItemList);
+            List<OmsSubOrder> relatedSubs = subsByParent.getOrDefault(omsOrder.getId(), new ArrayList<>());
+            attachSubOrderItems(relatedSubs, relatedItemList);
+            orderDetail.setSubOrders(relatedSubs);
             orderDetailList.add(orderDetail);
         }
         resultPage.setList(orderDetailList);
@@ -1042,6 +1233,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         OmsOrderDetail orderDetail = new OmsOrderDetail();
         BeanUtil.copyProperties(omsOrder,orderDetail);
         orderDetail.setOrderItemList(orderItemList);
+        List<OmsSubOrder> subOrders = subOrderMapper.selectByParentOrderId(orderId);
+        if (subOrders == null) {
+            subOrders = new ArrayList<>();
+        }
+        fillMerchantNames(subOrders);
+        attachSubOrderItems(subOrders, orderItemList);
+        orderDetail.setSubOrders(subOrders);
         return orderDetail;
     }
 
@@ -1525,7 +1723,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      * @param orderItems null = 确认页预览（未选券/积分，按购物车促销算）；非 null = 试算（用 calcAmountOf 算好的明细）
      */
     private List<SettlementMerchantGroup> buildSettlementGroups(List<CartPromotionItem> cartItems,
-                                                                 List<OmsOrderItem> orderItems) {
+                                                                 List<OmsOrderItem> orderItems,
+                                                                 OrderSplitService.SplitPlan splitPlan) {
         Map<Long, SettlementMerchantGroup> groupsByMerchant = new TreeMap<>();
         Map<Long, String> merchantNameCache = new HashMap<>();
         for (int i = 0; i < cartItems.size(); i++) {
@@ -1557,7 +1756,63 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             group.setPayAmount(group.getPayAmount().add(amount(item.getPayAmount())));
             group.setSubtotal(group.getTotalAmount().subtract(group.getPromotionAmount()));
         }
+        if (splitPlan != null) {
+            Map<Long, OrderSplitService.SubOrderDraft> draftByMerchant = new HashMap<>();
+            for (OrderSplitService.SubOrderDraft draft : splitPlan.subOrders()) {
+                draftByMerchant.put(draft.merchantId(), draft);
+            }
+            for (SettlementMerchantGroup group : groupsByMerchant.values()) {
+                OrderSplitService.SubOrderDraft draft = draftByMerchant.get(group.getMerchantId());
+                if (draft == null) {
+                    continue;
+                }
+                group.setTotalAmount(draft.totalAmount());
+                group.setPromotionAmount(draft.promotionAmount());
+                group.setCouponAmount(draft.couponAmount());
+                group.setIntegrationAmount(draft.integrationAmount());
+                group.setFreightAmount(draft.freightAmount());
+                group.setSubtotal(draft.totalAmount().subtract(draft.promotionAmount()));
+                group.setPayAmount(draft.payAmount());
+            }
+        }
         return new ArrayList<>(groupsByMerchant.values());
+    }
+
+    /** 给子单补上展示用店铺名（与 B-MT3 同口径：0=平台自营，查不到=未知商家）。 */
+    private void fillMerchantNames(List<OmsSubOrder> subOrders) {
+        if (subOrders == null) {
+            return;
+        }
+        Map<Long, String> cache = new HashMap<>();
+        for (OmsSubOrder sub : subOrders) {
+            long merchantId = sub.getMerchantId() == null ? MerchantConstant.PLATFORM_MERCHANT_ID : sub.getMerchantId();
+            sub.setMerchantName(cache.computeIfAbsent(merchantId, id -> {
+                if (id == MerchantConstant.PLATFORM_MERCHANT_ID) {
+                    return MerchantConstant.PLATFORM_MERCHANT_NAME;
+                }
+                UmsMerchant merchant = umsMerchantMapper.selectByPrimaryKey(id);
+                return merchant != null && merchant.getName() != null && !merchant.getName().isBlank()
+                        ? merchant.getName() : "未知商家";
+            }));
+        }
+    }
+
+    /** 详情装配：把父单明细里 subOrderId 命中的行挂到对应子单的 items 上。 */
+    private void attachSubOrderItems(List<OmsSubOrder> subOrders, List<OmsOrderItem> orderItems) {
+        if (subOrders == null || subOrders.isEmpty()) {
+            return;
+        }
+        for (OmsSubOrder sub : subOrders) {
+            List<OmsOrderItem> items = new ArrayList<>();
+            if (orderItems != null) {
+                for (OmsOrderItem item : orderItems) {
+                    if (sub.getId() != null && sub.getId().equals(item.getSubOrderId())) {
+                        items.add(item);
+                    }
+                }
+            }
+            sub.setItems(items);
+        }
     }
 
     private SettlementItem buildSettlementItem(CartPromotionItem cartItem, OmsOrderItem orderItem) {

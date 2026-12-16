@@ -79,6 +79,8 @@ class CouponReleaseByOrderTest {
         // L1b 事实记录器默认关闭（mock.isEnabled()=false）
         ReflectionTestUtils.setField(service, "tradeFactRecorder",
                 mock(com.dev.mall.portal.component.TradeFactRecorder.class));
+        ReflectionTestUtils.setField(service, "orderSplitService",
+                mock(com.dev.mall.portal.service.OrderSplitService.class));
         when(orderItemMapper.selectByExample(any())).thenReturn(new ArrayList<>());
         when(portalCouponDao.returnUsedCouponByOrder(anyLong())).thenReturn(1);
     }

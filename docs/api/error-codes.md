@@ -101,3 +101,4 @@
 | `MERCHANT_FORBIDDEN` | 商家面越权操作（如试图修改商品归属商家） | 403（`MerchantProductServiceImpl` / `MerchantHttpStatusAdvice`） |
 | `PMS_PRODUCT_MERCHANT_CHANGE_BLOCKED` | 商品仍有有效购物车或在途订单，禁止更换商家 | 409（`PmsProductServiceImpl.update`；平台/商家面同守卫） |
 | `ORDER_MERCHANT_CHANGED` | 结算时商品当前归属商家与购物车快照不一致（加购后换商家/脏数据/并发） | 409（`OmsPortalOrderServiceImpl.assertMerchantUnchanged`；门户面 body code，HTTP 仍 200；要求刷新购物车） |
+| `SUB_ORDER_STATUS_CONFLICT` | 子单状态冲突（发货/重复发货时子单不是待发货等） | 409（`MerchantSubOrderServiceImpl.doShip`；商家面 HTTP 409，平台代发货 body code 409） |

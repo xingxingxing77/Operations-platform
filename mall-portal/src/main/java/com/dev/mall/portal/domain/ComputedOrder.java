@@ -12,5 +12,6 @@ import java.util.List;
  * ——那些字段只有下单路径才会填，试算阶段不需要。因此该订单对象只能用来读金额，不能直接写入数据库。
  */
 public record ComputedOrder(List<OmsOrderItem> orderItemList, OmsOrder order,
-                            List<SettlementMerchantGroup> merchantGroups) {
+                            List<SettlementMerchantGroup> merchantGroups,
+                            com.dev.mall.portal.service.OrderSplitService.SplitPlan splitPlan) {
 }

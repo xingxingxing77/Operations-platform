@@ -7,9 +7,12 @@ import com.dev.mall.dao.OmsOrderOperateHistoryDao;
 import com.dev.mall.dto.*;
 import com.dev.mall.mapper.OmsOrderMapper;
 import com.dev.mall.mapper.OmsOrderOperateHistoryMapper;
+import com.dev.mall.mapper.OmsSubOrderMapper;
 import com.dev.mall.model.OmsOrder;
 import com.dev.mall.model.OmsOrderExample;
 import com.dev.mall.model.OmsOrderOperateHistory;
+import com.dev.mall.model.OmsOrderItem;
+import com.dev.mall.model.OmsSubOrder;
 import com.dev.mall.service.OmsOrderService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +50,8 @@ public class OmsOrderServiceImpl implements OmsOrderService {
     private OmsOrderOperateHistoryDao orderOperateHistoryDao;
     @Autowired
     private OmsOrderOperateHistoryMapper orderOperateHistoryMapper;
+    @Autowired
+    private OmsSubOrderMapper subOrderMapper;
     /** L1b 发货事实：后台是发货阶段唯一写入点。开关 mall.trade-fact.enabled 默认关闭。 */
     @Autowired
     private com.dev.mall.component.TradeFactRecorder tradeFactRecorder;
@@ -227,7 +232,28 @@ public class OmsOrderServiceImpl implements OmsOrderService {
 
     @Override
     public OmsOrderDetail detail(Long id) {
-        return orderDao.getDetail(id);
+        OmsOrderDetail detail = orderDao.getDetail(id);
+        if (detail == null) {
+            return null;
+        }
+        List<OmsSubOrder> subOrders = subOrderMapper.selectByParentOrderId(id);
+        if (subOrders == null) {
+            subOrders = new ArrayList<>();
+        }
+        List<OmsOrderItem> items = detail.getOrderItemList();
+        for (OmsSubOrder sub : subOrders) {
+            List<OmsOrderItem> subItems = new ArrayList<>();
+            if (items != null) {
+                for (OmsOrderItem item : items) {
+                    if (sub.getId() != null && sub.getId().equals(item.getSubOrderId())) {
+                        subItems.add(item);
+                    }
+                }
+            }
+            sub.setItems(subItems);
+        }
+        detail.setSubOrders(subOrders);
+        return detail;
     }
 
     /** 修改收货人信息并记录操作历史。 */

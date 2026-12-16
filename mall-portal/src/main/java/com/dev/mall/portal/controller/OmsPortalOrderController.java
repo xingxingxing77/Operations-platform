@@ -114,11 +114,19 @@ public class OmsPortalOrderController {
         return CommonResult.success(null);
     }
 
-    @Operation(summary = "用户确认收货")
+    @Operation(summary = "用户确认收货（存量订单；新订单请按子单确认）")
     @RequestMapping(value = "/confirmReceiveOrder", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult confirmReceiveOrder(Long orderId) {
         portalOrderService.confirmReceiveOrder(orderId);
+        return CommonResult.success(null);
+    }
+
+    @Operation(summary = "会员按子单确认收货")
+    @RequestMapping(value = "/confirmReceiveSubOrder", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult confirmReceiveSubOrder(@RequestParam Long subOrderId) {
+        portalOrderService.confirmReceiveSubOrder(subOrderId);
         return CommonResult.success(null);
     }
 

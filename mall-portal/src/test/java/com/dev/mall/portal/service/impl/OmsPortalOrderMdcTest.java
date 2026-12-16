@@ -69,6 +69,8 @@ class OmsPortalOrderMdcTest {
             ReflectionTestUtils.setField(service, "memberService", memberService);
             ReflectionTestUtils.setField(service, "tradeFactRecorder", tradeFactRecorder);
             ReflectionTestUtils.setField(service, "tradeEventRecorder", mock(TradeEventRecorder.class));
+            ReflectionTestUtils.setField(service, "orderSplitService",
+                    mock(com.dev.mall.portal.service.OrderSplitService.class));
 
             Integer rows = service.paySuccess(5021L, 1, com.dev.mall.portal.component.TradeEventRecorder.SOURCE_UNKNOWN);
             assertThat(rows).isZero();   // 空商品行 ⇒ 0 行，但 MDC 语义不受影响

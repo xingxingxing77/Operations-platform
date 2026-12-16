@@ -62,6 +62,8 @@
             #{item.orderId}
         </foreach>
         AND `status` = 1
+        AND NOT EXISTS (SELECT 1 FROM oms_sub_order s
+                        WHERE s.parent_order_id = oms_order.id AND s.legacy = 0)
     </update>
     <select id="getDetail" resultMap="orderDetailResultMap">
         SELECT o.*,
@@ -74,6 +76,7 @@
             oi.product_price item_product_price,
             oi.product_quantity item_product_quantity,
             oi.product_attr item_product_attr,
+            oi.sub_order_id item_sub_order_id,
             oh.id history_id,
             oh.operate_man history_operate_man,
             oh.create_time history_create_time,

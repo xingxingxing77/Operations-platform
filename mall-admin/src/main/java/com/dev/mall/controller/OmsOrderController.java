@@ -5,6 +5,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.dto.*;
 import com.dev.mall.model.OmsOrder;
 import com.dev.mall.service.OmsOrderService;
+import com.dev.mall.service.MerchantSubOrderService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -26,6 +27,8 @@ import java.util.List;
 public class OmsOrderController {
     @Autowired
     private OmsOrderService orderService;
+    @Autowired
+    private MerchantSubOrderService merchantSubOrderService;
 
     @Operation(summary = "查询订单")
     @RequestMapping(value = "/list", method = RequestMethod.GET)
@@ -35,6 +38,16 @@ public class OmsOrderController {
                                                    @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum) {
         List<OmsOrder> orderList = orderService.list(queryParam, pageSize, pageNum);
         return CommonResult.success(CommonPage.restPage(orderList));
+    }
+
+    @Operation(summary = "平台代发货子单（B-MT4；子单 status 1→2 并按子单投影重算父单状态）")
+    @RequestMapping(value = "/sub-order/{id}/ship", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult shipSubOrder(@PathVariable Long id, @RequestBody SubOrderShipParam param) {
+        int count = merchantSubOrderService.shipByPlatform(id,
+                param == null ? null : param.getDeliveryCompany(),
+                param == null ? null : param.getDeliverySn());
+        return count > 0 ? CommonResult.success(count) : CommonResult.failed();
     }
 
     @Operation(summary = "批量发货")
