@@ -1,6 +1,7 @@
 package com.dev.mall.portal.service;
 
 import com.dev.mall.common.constant.MerchantConstant;
+import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.common.util.MerchantAmountAllocator;
 import com.dev.mall.mapper.OmsOrderMapper;
 import com.dev.mall.mapper.OmsSubOrderMapper;
@@ -70,14 +71,14 @@ public class OrderSplitService {
                                       List<Integer> eligibleIndices, BigDecimal couponTarget,
                                       BigDecimal freightTarget) {
         if (cartItems == null || orderItems == null || cartItems.isEmpty() || cartItems.size() != orderItems.size()) {
-            throw new IllegalArgumentException("购物车与明细必须非空且一一对应");
+            throw new ApiException("购物车与明细必须非空且一一对应");
         }
         BigDecimal coupon = nonNegativeMoney(couponTarget, "券额");
         BigDecimal freight = nonNegativeMoney(freightTarget, "运费");
         Set<Integer> eligible = new HashSet<>(eligibleIndices == null ? List.of() : eligibleIndices);
         for (Integer idx : eligible) {
             if (idx == null || idx < 0 || idx >= orderItems.size()) {
-                throw new IllegalArgumentException("券分摊明细下标越界：" + idx);
+                throw new ApiException("券分摊明细下标越界：" + idx);
             }
         }
 
@@ -108,7 +109,7 @@ public class OrderSplitService {
                 subTargets.add(new MerchantAmountAllocator.Target<>(entry.getKey(), weight));
             }
             if (totalWeight.signum() == 0) {
-                throw new IllegalArgumentException("优惠券分摊权重为 0，无法分摊非零券额：" + coupon);
+                throw new ApiException("优惠券分摊权重为 0，无法分摊非零券额：" + coupon);
             }
             Map<Long, BigDecimal> allocatedSub = MerchantAmountAllocator.allocate(coupon, subTargets, java.util.Comparator.naturalOrder());
             for (Map.Entry<Long, List<Integer>> entry : indicesByMerchant.entrySet()) {
@@ -132,6 +133,15 @@ public class OrderSplitService {
                     int quantity = quantityOf(item);
                     BigDecimal lineCoupon = allocatedItems.get(idx);
                     BigDecimal unit = lineCoupon.divide(BigDecimal.valueOf(quantity), 2, RoundingMode.HALF_EVEN);
+                    // 单件券额不得把单件实付打成负数（规格 §2.1）；行合计 × 数量按分位四舍五入的尾差以子单分摊额为准
+                    BigDecimal realUnit = money(item.getProductPrice())
+                            .subtract(money(item.getPromotionAmount()))
+                            .subtract(unit)
+                            .subtract(money(item.getIntegrationAmount()));
+                    if (realUnit.signum() < 0) {
+                        throw new ApiException("明细实付金额不能为负数：productId=" + item.getProductId()
+                                + " real=" + realUnit);
+                    }
                     itemUnitCoupons.set(idx, unit);
                 }
             }
@@ -153,9 +163,9 @@ public class OrderSplitService {
                 OmsOrderItem item = orderItems.get(idx);
                 int quantity = quantityOf(item);
                 BigDecimal qty = BigDecimal.valueOf(quantity);
-                total = total.add(amount(item.getProductPrice()).multiply(qty));
-                promotion = promotion.add(amount(item.getPromotionAmount()).multiply(qty));
-                integration = integration.add(amount(item.getIntegrationAmount()).multiply(qty));
+                total = total.add(money(item.getProductPrice()).multiply(qty));
+                promotion = promotion.add(money(item.getPromotionAmount()).multiply(qty));
+                integration = integration.add(money(item.getIntegrationAmount()).multiply(qty));
             }
             BigDecimal couponAmount = subCoupon.get(entry.getKey());
             BigDecimal payBeforeFreight = total.subtract(promotion).subtract(couponAmount).subtract(integration);
@@ -213,9 +223,9 @@ public class OrderSplitService {
     }
 
     private static BigDecimal couponWeight(OmsOrderItem item) {
-        BigDecimal base = amount(item.getProductPrice())
-                .subtract(amount(item.getPromotionAmount()))
-                .subtract(amount(item.getIntegrationAmount()));
+        BigDecimal base = money(item.getProductPrice())
+                .subtract(money(item.getPromotionAmount()))
+                .subtract(money(item.getIntegrationAmount()));
         if (base.signum() <= 0) {
             return BigDecimal.ZERO;
         }
@@ -225,7 +235,7 @@ public class OrderSplitService {
     private static int quantityOf(OmsOrderItem item) {
         Integer quantity = item.getProductQuantity();
         if (quantity == null || quantity < 0) {
-            throw new IllegalArgumentException("明细购买数量非法：" + quantity);
+            throw new ApiException("明细购买数量非法：" + quantity);
         }
         return quantity;
     }
@@ -233,13 +243,18 @@ public class OrderSplitService {
     private static BigDecimal nonNegativeMoney(BigDecimal value, String name) {
         BigDecimal amount = value == null ? BigDecimal.ZERO : value;
         if (amount.signum() < 0) {
-            throw new IllegalArgumentException(name + "不能为负数：" + amount);
+            throw new ApiException(name + "不能为负数：" + amount);
         }
         return amount.setScale(2, RoundingMode.HALF_EVEN);
     }
 
     private static BigDecimal amount(BigDecimal value) {
         return value == null ? BigDecimal.ZERO : value;
+    }
+
+    /** 金额统一按分位 HALF_EVEN（规格 §3）：写入 decimal(10,2) 前就对齐，保证落库后六项守恒。 */
+    private static BigDecimal money(BigDecimal value) {
+        return amount(value).setScale(2, RoundingMode.HALF_EVEN);
     }
 
     /**
@@ -251,7 +266,7 @@ public class OrderSplitService {
                                           BigDecimal promotionAmount, BigDecimal couponAmount,
                                           BigDecimal integrationAmount) {
         if (subOrders == null || subOrders.isEmpty()) {
-            throw new IllegalStateException("子单金额守恒校验失败：子单集合为空");
+            throw new ApiException("子单金额守恒校验失败：子单集合为空");
         }
         BigDecimal parentTotal = amount(totalAmount);
         BigDecimal parentFreight = amount(freightAmount);
@@ -277,15 +292,15 @@ public class OrderSplitService {
             BigDecimal discount = amount(sub.discountAmount());
             if (total.signum() < 0 || freight.signum() < 0 || promotion.signum() < 0 || coupon.signum() < 0
                     || integration.signum() < 0 || pay.signum() < 0 || discount.signum() < 0) {
-                throw new IllegalStateException("子单金额守恒校验失败：存在负金额 merchantId=" + sub.merchantId());
+                throw new ApiException("子单金额守恒校验失败：存在负金额 merchantId=" + sub.merchantId());
             }
             BigDecimal expectedPay = total.add(freight).subtract(promotion).subtract(coupon).subtract(integration);
             if (pay.compareTo(expectedPay) != 0) {
-                throw new IllegalStateException("子单金额守恒校验失败：子单实付公式不符 merchantId=" + sub.merchantId()
+                throw new ApiException("子单金额守恒校验失败：子单实付公式不符 merchantId=" + sub.merchantId()
                         + " 期望=" + expectedPay + " 实际=" + pay);
             }
             if (discount.signum() != 0) {
-                throw new IllegalStateException("子单金额守恒校验失败：discount_amount 必须为 0 merchantId=" + sub.merchantId());
+                throw new ApiException("子单金额守恒校验失败：discount_amount 必须为 0 merchantId=" + sub.merchantId());
             }
             sumTotal = sumTotal.add(total);
             sumFreight = sumFreight.add(freight);
@@ -296,13 +311,13 @@ public class OrderSplitService {
             sumDiscount = sumDiscount.add(discount);
         }
         if (parentPay.signum() < 0) {
-            throw new IllegalStateException("子单金额守恒校验失败：父单实付为负数 " + parentPay);
+            throw new ApiException("子单金额守恒校验失败：父单实付为负数 " + parentPay);
         }
         if (sumTotal.compareTo(parentTotal) != 0 || sumFreight.compareTo(parentFreight) != 0
                 || sumPromotion.compareTo(parentPromotion) != 0 || sumCoupon.compareTo(parentCoupon) != 0
                 || sumIntegration.compareTo(parentIntegration) != 0 || sumPay.compareTo(parentPay) != 0
                 || sumDiscount.signum() != 0) {
-            throw new IllegalStateException("子单金额守恒校验失败：六项之和与父单不相等 期望[total=" + parentTotal
+            throw new ApiException("子单金额守恒校验失败：六项之和与父单不相等 期望[total=" + parentTotal
                     + ",freight=" + parentFreight + ",promotion=" + parentPromotion + ",coupon=" + parentCoupon
                     + ",integration=" + parentIntegration + ",pay=" + parentPay + "] 实际[total=" + sumTotal
                     + ",freight=" + sumFreight + ",promotion=" + sumPromotion + ",coupon=" + sumCoupon
@@ -396,6 +411,19 @@ public class OrderSplitService {
         List<OmsSubOrder> before = subOrderMapper.selectByParentOrderId(parentOrderId);
         if (before == null || before.isEmpty()) {
             return;
+        }
+        // 规格 §4：支付入账前先校验子单实付合计 = 父单实付，均值不等拒绝并回滚，避免坏账继续扣库存
+        OmsOrder parent = orderMapper.selectByPrimaryKey(parentOrderId);
+        if (parent == null) {
+            throw new ApiException("父单不存在：" + parentOrderId);
+        }
+        BigDecimal subPaySum = BigDecimal.ZERO;
+        for (OmsSubOrder sub : before) {
+            subPaySum = subPaySum.add(amount(sub.getPayAmount()));
+        }
+        if (subPaySum.compareTo(amount(parent.getPayAmount())) != 0) {
+            throw new ApiException("子单实付合计与父单不相等：parentOrderId=" + parentOrderId
+                    + " subs=" + subPaySum + " parent=" + parent.getPayAmount());
         }
         subOrderMapper.updatePaidByParent(parentOrderId);
         List<OmsSubOrder> after = subOrderMapper.selectByParentOrderId(parentOrderId);

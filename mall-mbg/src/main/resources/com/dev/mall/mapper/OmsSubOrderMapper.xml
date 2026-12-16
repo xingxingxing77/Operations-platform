@@ -110,6 +110,7 @@
         update_time = NOW()
     WHERE id = #{id,jdbcType=BIGINT}
       AND status = 1
+      AND legacy = 0
     <if test="merchantId != null">
       AND merchant_id = #{merchantId,jdbcType=BIGINT}
     </if>

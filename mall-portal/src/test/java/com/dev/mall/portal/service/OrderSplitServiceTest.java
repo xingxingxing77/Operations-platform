@@ -1,11 +1,16 @@
 package com.dev.mall.portal.service;
 
+import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.common.util.MerchantAmountAllocator;
+import com.dev.mall.mapper.OmsOrderMapper;
+import com.dev.mall.mapper.OmsSubOrderMapper;
+import com.dev.mall.model.OmsOrder;
 import com.dev.mall.model.OmsOrderItem;
 import com.dev.mall.model.OmsSubOrder;
 import com.dev.mall.portal.domain.CartPromotionItem;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -129,7 +134,7 @@ class OrderSplitServiceTest {
         List<OmsOrderItem> orderItems = List.of(orderItem(1L, "100.00", 1, "100.00", "0.00"));
         assertThatThrownBy(() -> OrderSplitService.planSplit(
                 cartItems, orderItems, List.of(0), new BigDecimal("10.00"), BigDecimal.ZERO))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(ApiException.class)
                 .hasMessageContaining("权重");
         // 券额 0 时同输入放行（正向对照）
         OrderSplitService.SplitPlan plan = OrderSplitService.planSplit(
@@ -245,6 +250,47 @@ class OrderSplitServiceTest {
     }
 
     @Test
+    @DisplayName("T04b 零权重商户不承接尾差（不适用券的商家不得凭空得到 0.01 券额）；输入金额先按分位对齐")
+    void zeroWeightSubDoesNotAbsorbTailCents() {
+        // merchant 101 不参与券（权重 0、id 最小），102/103/104 等权参与；券 0.10 分 3 份 raw 0.03 rem +0.01
+        List<CartPromotionItem> cartItems = List.of(
+                cart(101L, 1L, 1), cart(102L, 2L, 1), cart(103L, 3L, 1), cart(104L, 4L, 1));
+        List<OmsOrderItem> orderItems = List.of(
+                orderItem(1L, "100.00", 1, "0.00", "0.00"),
+                orderItem(2L, "100.00", 1, "0.00", "0.00"),
+                orderItem(3L, "100.00", 1, "0.00", "0.00"),
+                orderItem(4L, "100.00", 1, "0.00", "0.00"));
+        OrderSplitService.SplitPlan plan = OrderSplitService.planSplit(
+                cartItems, orderItems, List.of(1, 2, 3), new BigDecimal("0.10"), BigDecimal.ZERO);
+        assertThat(plan.subOrders().get(0).merchantId()).isEqualTo(101L);
+        assertThat(plan.subOrders().get(0).couponAmount()).as("零权重商户不得承接尾差").isEqualByComparingTo("0.00");
+        assertThat(plan.subOrders().get(1).couponAmount()).as("首个正权重商户承接 +0.01").isEqualByComparingTo("0.04");
+        assertThat(plan.subOrders().get(2).couponAmount()).isEqualByComparingTo("0.03");
+        assertThat(plan.subOrders().get(3).couponAmount()).isEqualByComparingTo("0.03");
+        assertThat(plan.itemUnitCoupons().get(0)).isEqualByComparingTo("0.00");
+
+        // 输入单价高精度先按分位 HALF_EVEN 对齐（10.015 -> 10.02），子单/父单都基于分位值算
+        OrderSplitService.SplitPlan rounded = OrderSplitService.planSplit(
+                List.of(cart(201L, 9L, 1)),
+                List.of(orderItem(9L, "10.015", 1, "0.00", "0.00")),
+                List.of(), BigDecimal.ZERO, BigDecimal.ZERO);
+        assertThat(rounded.subOrders().get(0).totalAmount()).isEqualByComparingTo("10.02");
+    }
+
+    @Test
+    @DisplayName("T03b 单件券额超过单件实付（实付为负）必须拒绝，即使子单/父单合计仍非负")
+    void negativeItemRealAmountIsRejected() {
+        // merchant 101 可用券但商品只值 10；merchant 102 不参与券、值 100；券额 30 全落 101 ⇒ 单件实付 -20
+        List<CartPromotionItem> cartItems = List.of(cart(101L, 1L, 1), cart(102L, 2L, 1));
+        List<OmsOrderItem> orderItems = List.of(
+                orderItem(1L, "10.00", 1, "0.00", "0.00"),
+                orderItem(2L, "100.00", 1, "0.00", "0.00"));
+        assertThatThrownBy(() -> OrderSplitService.planSplit(
+                cartItems, orderItems, List.of(0), new BigDecimal("30.00"), BigDecimal.ZERO))
+                .isInstanceOf(ApiException.class).hasMessageContaining("实付金额不能为负数");
+    }
+
+    @Test
     @DisplayName("T06 守恒断言：非法输入（六项任一不等/子单实付公式不符/负金额）必须抛错")
     void conservationAssertionRejectsMismatch() {
         OrderSplitService.SubOrderDraft draft = new OrderSplitService.SubOrderDraft(
@@ -257,20 +303,41 @@ class OrderSplitServiceTest {
         // 父单商品额 101 而子单 100：必须拒绝（去掉守恒断言这条测试会变红）
         assertThatThrownBy(() -> OrderSplitService.assertConservation(List.of(draft),
                 new BigDecimal("101.00"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("守恒");
+                .isInstanceOf(ApiException.class).hasMessageContaining("守恒");
         // 子单实付公式不符
         OrderSplitService.SubOrderDraft badPay = new OrderSplitService.SubOrderDraft(
                 101L, new BigDecimal("100.00"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
                 BigDecimal.ZERO, new BigDecimal("99.00"), BigDecimal.ZERO);
         assertThatThrownBy(() -> OrderSplitService.assertConservation(List.of(badPay),
                 new BigDecimal("100.00"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO))
-                .isInstanceOf(IllegalStateException.class);
+                .isInstanceOf(ApiException.class);
         // 负金额（券额大于商品额）
         OrderSplitService.SubOrderDraft negative = new OrderSplitService.SubOrderDraft(
                 101L, new BigDecimal("10.00"), BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("20.00"),
                 BigDecimal.ZERO, new BigDecimal("-10.00"), BigDecimal.ZERO);
         assertThatThrownBy(() -> OrderSplitService.assertConservation(List.of(negative),
                 new BigDecimal("10.00"), BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("20.00"), BigDecimal.ZERO))
-                .isInstanceOf(IllegalStateException.class);
+                .isInstanceOf(ApiException.class);
+    }
+
+    @Test
+    @DisplayName("T07 支付入账前校验子单实付合计=父单实付；不等拒绝且不推进子单")
+    void paySubOrdersRejectsMismatchedParentPay() {
+        OmsSubOrderMapper subMapper = org.mockito.Mockito.mock(OmsSubOrderMapper.class);
+        OmsOrderMapper orderMapper = org.mockito.Mockito.mock(OmsOrderMapper.class);
+        OrderSplitService service = new OrderSplitService();
+        ReflectionTestUtils.setField(service, "subOrderMapper", subMapper);
+        ReflectionTestUtils.setField(service, "orderMapper", orderMapper);
+        OmsSubOrder sub = new OmsSubOrder();
+        sub.setMerchantId(101L);
+        sub.setPayAmount(new BigDecimal("100.00"));
+        OmsOrder parent = new OmsOrder();
+        parent.setId(1L);
+        parent.setPayAmount(new BigDecimal("101.00"));
+        org.mockito.Mockito.when(subMapper.selectByParentOrderId(1L)).thenReturn(List.of(sub));
+        org.mockito.Mockito.when(orderMapper.selectByPrimaryKey(1L)).thenReturn(parent);
+        assertThatThrownBy(() -> service.paySubOrders(1L))
+                .isInstanceOf(ApiException.class).hasMessageContaining("不相等");
+        org.mockito.Mockito.verify(subMapper, org.mockito.Mockito.never()).updatePaidByParent(1L);
     }
 }

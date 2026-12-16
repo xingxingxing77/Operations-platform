@@ -61,26 +61,29 @@ public class MerchantSubOrderServiceImpl implements MerchantSubOrderService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int ship(Long merchantId, Long id, String deliveryCompany, String deliverySn) {
-        validateShipParam(deliveryCompany, deliverySn);
         OmsSubOrder sub = subOrderMapper.selectByMerchantAndId(id, merchantId);
         if (sub == null) {
             throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
         }
+        validateShipParam(deliveryCompany, deliverySn);
         return doShip(sub, merchantId, deliveryCompany, deliverySn);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int shipByPlatform(Long id, String deliveryCompany, String deliverySn) {
-        validateShipParam(deliveryCompany, deliverySn);
         OmsSubOrder sub = subOrderMapper.selectByPrimaryKey(id);
         if (sub == null) {
             throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
         }
+        validateShipParam(deliveryCompany, deliverySn);
         return doShip(sub, null, deliveryCompany, deliverySn);
     }
 
     private int doShip(OmsSubOrder sub, Long merchantId, String deliveryCompany, String deliverySn) {
+        if (Integer.valueOf(1).equals(sub.getLegacy())) {
+            throw new ApiException(MerchantErrorCode.SUB_ORDER_STATUS_CONFLICT);
+        }
         if (!Integer.valueOf(1).equals(sub.getStatus())) {
             throw new ApiException(MerchantErrorCode.SUB_ORDER_STATUS_CONFLICT);
         }

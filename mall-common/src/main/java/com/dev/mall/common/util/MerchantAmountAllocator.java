@@ -89,6 +89,10 @@ public final class MerchantAmountAllocator {
                 if (remaining.signum() == 0) {
                     break;
                 }
+                // 零权重目标不承接尾差：它不参与分摊（如不适用券的商家/商品），承接 0.01 会造出无明细支撑的优惠
+                if (target.weight().signum() <= 0) {
+                    continue;
+                }
                 BigDecimal next = result.get(target.key()).add(step);
                 if (next.signum() < 0) {
                     continue;

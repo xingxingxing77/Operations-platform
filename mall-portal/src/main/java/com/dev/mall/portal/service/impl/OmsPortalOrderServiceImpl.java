@@ -324,6 +324,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             throw e;
         }
     }
+    private static BigDecimal scale2(BigDecimal value) {
+        return (value == null ? BigDecimal.ZERO : value).setScale(2, RoundingMode.HALF_EVEN);
+    }
+
     /**
      * 下单与结算试算接口共用的金额计算：购物车 → 订单明细 → 优惠券分摊 → 积分分摊 → 实付金额。
      *
@@ -348,12 +352,15 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             orderItem.setProductAttr(cartPromotionItem.getProductAttr());
             orderItem.setProductBrand(cartPromotionItem.getProductBrand());
             orderItem.setProductSn(cartPromotionItem.getProductSn());
-            orderItem.setProductPrice(cartPromotionItem.getPrice());
+            // 拆单新路径金额统一按分位对齐（规格 §3），保证 decimal(10,2) 落库后父子六项仍逐分守恒
+            orderItem.setProductPrice(merchantSplitEnabled
+                    ? scale2(cartPromotionItem.getPrice()) : cartPromotionItem.getPrice());
             orderItem.setProductQuantity(cartPromotionItem.getQuantity());
             orderItem.setProductSkuId(cartPromotionItem.getProductSkuId());
             orderItem.setProductSkuCode(cartPromotionItem.getProductSkuCode());
             orderItem.setProductCategoryId(cartPromotionItem.getProductCategoryId());
-            orderItem.setPromotionAmount(cartPromotionItem.getReduceAmount());
+            orderItem.setPromotionAmount(merchantSplitEnabled
+                    ? scale2(cartPromotionItem.getReduceAmount()) : cartPromotionItem.getReduceAmount());
             orderItem.setPromotionName(cartPromotionItem.getPromotionMessage());
             orderItem.setGiftIntegration(cartPromotionItem.getIntegration());
             orderItem.setGiftGrowth(cartPromotionItem.getGrowth());
@@ -376,6 +383,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             } else {
                 for (OmsOrderItem orderItem : orderItemList) {
                     BigDecimal perAmount = orderItem.getProductPrice().divide(totalAmount, 3, RoundingMode.HALF_EVEN).multiply(integrationAmount);
+                    if (merchantSplitEnabled) {
+                        perAmount = perAmount.setScale(2, RoundingMode.HALF_EVEN);
+                    }
                     orderItem.setIntegrationAmount(perAmount);
                 }
             }
