@@ -30,6 +30,11 @@
   --canvas-dark:#0f172a; --canvas-dark-2:#16213a; --canvas-dark-3:#1e2b47;
   --canvas-line:#334155; --canvas-text:#cbd5e1; --canvas-text-dim:#94a3b8;
   --canvas-agent:#34d399; --canvas-tool:#f472b6; --canvas-model:#a78bfa; --canvas-entry:#60a5fa; --canvas-evidence:#fbbf24;
+  --tr-bg:#080c12; --tr-bg-2:#0d131b; --tr-panel:#111923; --tr-panel-2:#0e151e;
+  --tr-border:#1c2735; --tr-border-soft:#151e2b; --tr-text:#d7e2f0; --tr-text-2:#8b9bb0; --tr-text-3:#5c6c80;
+  --tr-blue:#3b82f6; --tr-blue-2:#2563eb; --tr-blue-soft:#1d4ed8; --tr-cyan:#38bdf8;
+  --tr-green:#22c55e; --tr-green-2:#16a34a; --tr-pink:#db2777; --tr-pink-2:#be185d;
+  --tr-purple:#8b5cf6; --tr-amber:#f59e0b; --tr-red:#ef4444;
   --mask:rgba(17,24,39,.45);
   --radius-card:12px; --radius-inner:10px; --radius-ctl:8px; --radius-pill:999px;
   --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-5:20px; --space-6:24px;
@@ -466,6 +471,340 @@ body.annot [data-note]{position:relative}
   .g-4{grid-template-columns:minmax(0,1fr)}
   .wf{grid-template-columns:minmax(120px,150px) minmax(0,1fr)}
 }
+
+/* ---------- Agent 诊断工作台（对齐目标图 3：深色三栏追踪台） ---------- */
+.tr-app{background:var(--tr-bg);border:1px solid var(--tr-border);border-radius:var(--radius-card);height:calc(100vh - 128px);min-height:600px;display:flex;flex-direction:column;overflow:hidden;color:var(--tr-text)}
+.tr-top{display:flex;align-items:center;gap:12px;padding:0 14px;height:46px;border-bottom:1px solid var(--tr-border);background:var(--tr-bg);flex:none;min-width:0}
+.tr-brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;color:#fff;letter-spacing:.01em;white-space:nowrap}
+.tr-mark{width:18px;height:18px;border-radius:5px;background:var(--tr-blue);display:grid;place-items:center;color:#fff}
+.tr-stat{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--tr-text-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tr-stat b{color:var(--tr-text);font-weight:600}
+.tr-stat .dot{width:7px;height:7px;border-radius:50%;border:1px solid var(--tr-text-3);display:inline-block;flex:none}
+.tr-stat .dot.on{background:var(--tr-green);border-color:var(--tr-green)}
+.tr-spacer{flex:1}
+.tr-search{display:flex;align-items:center;gap:6px;width:min(250px,28vw);height:28px;padding:0 8px;border:1px solid var(--tr-border);border-radius:6px;background:var(--tr-bg-2);color:var(--tr-text-3)}
+.tr-search .ico{width:13px;height:13px}
+.tr-search input{border:0;outline:0;background:transparent;color:var(--tr-text);font-size:12px;width:100%}
+.tr-search input::placeholder{color:var(--tr-text-3)}
+.tr-icobtn{width:26px;height:26px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--tr-text-2);cursor:pointer;display:grid;place-items:center;font-size:13px;flex:none}
+.tr-icobtn:hover{background:var(--tr-panel);border-color:var(--tr-border);color:var(--tr-text)}
+.tr-app .demo-badge{background:rgba(217,119,6,.16);border-color:rgba(217,119,6,.35);color:#fbbf24;flex:none}
+.tr-app .btn{background:var(--tr-panel);border-color:var(--tr-border);color:var(--tr-text)}
+.tr-app .btn:hover{background:var(--tr-panel-2)}
+.tr-app .btn-primary{background:var(--tr-blue-2);border-color:var(--tr-blue-2);color:#fff}
+.tr-app .btn-primary:hover{background:var(--tr-blue)}
+.tr-app .btn-danger{border-color:var(--tr-red);color:#fca5a5;background:transparent}
+.tr-body{flex:1;display:grid;grid-template-columns:198px minmax(0,1fr) 328px;min-height:0;overflow:hidden}
+.tr-runs{border-right:1px solid var(--tr-border);display:flex;flex-direction:column;min-height:0;position:relative;background:var(--tr-bg)}
+.tr-runs-head{display:flex;align-items:center;justify-content:space-between;padding:12px 12px 8px;font-size:11px;letter-spacing:.08em;color:var(--tr-text-2)}
+.tr-sel{height:22px;border:1px solid var(--tr-border);border-radius:5px;background:var(--tr-bg-2);color:var(--tr-text-2);font-size:11px;padding:0 4px}
+.tr-run-list{list-style:none;margin:0;padding:4px 8px;overflow:auto;flex:1;display:flex;flex-direction:column;gap:6px}
+.tr-run{width:100%;text-align:left;border:1px solid transparent;border-radius:7px;background:transparent;padding:8px 9px;cursor:pointer;color:var(--tr-text-2);display:flex;flex-direction:column;gap:3px}
+.tr-run:hover{background:var(--tr-panel-2)}
+.tr-run[aria-current="true"]{background:var(--tr-panel);border-color:var(--tr-border);color:var(--tr-text)}
+.tr-run-top{display:flex;align-items:center;gap:7px;min-width:0}
+.tr-run-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--tr-text-3)}
+.tr-run-dot.ok{background:var(--tr-green)}
+.tr-run-dot.run{background:var(--tr-cyan)}
+.tr-run-dot.warn{background:var(--tr-amber)}
+.tr-run-dot.err{background:var(--tr-red)}
+.tr-run-id{font-family:var(--mono);font-size:12px;color:var(--tr-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tr-run-meta{font-size:11px;color:var(--tr-text-3);padding-left:14px}
+.tr-run-acts{display:flex;gap:5px;padding-left:14px;margin-top:2px;flex-wrap:wrap}
+.tr-mini{height:20px;padding:0 7px;border-radius:4px;border:1px solid var(--tr-border);background:var(--tr-bg);color:var(--tr-text-2);font-size:10px;cursor:pointer}
+.tr-mini:hover{color:var(--tr-text);border-color:var(--tr-text-3)}
+.tr-mini[disabled]{opacity:.45;cursor:not-allowed}
+.tr-runs-foot{padding:8px 12px;border-top:1px solid var(--tr-border);font-size:11px;color:var(--tr-text-3)}
+.tr-collapse{position:absolute;right:-1px;top:50%;transform:translateY(-50%);writing-mode:vertical-rl;border:1px solid var(--tr-border);border-right:0;border-radius:5px 0 0 5px;background:var(--tr-bg-2);color:var(--tr-text-3);font-size:10px;letter-spacing:.12em;padding:8px 3px;cursor:pointer}
+.tr-collapse:hover{color:var(--tr-text)}
+.tr-app.runs-collapsed .tr-body{grid-template-columns:36px minmax(0,1fr) 328px}
+.tr-app.runs-collapsed .tr-runs>*:not(.tr-collapse){display:none}
+.tr-app.runs-collapsed .tr-collapse{position:static;transform:none;margin:10px auto;border:1px solid var(--tr-border);border-radius:5px;padding:6px 4px}
+.tr-center{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--tr-bg)}
+.tr-tabsbar{height:40px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid var(--tr-border);background:var(--tr-bg)}
+.tr-tabs{display:flex;gap:2px;height:100%;align-items:center}
+.tr-tab{height:100%;padding:0 12px;border:0;background:transparent;color:var(--tr-text-2);font-size:12px;cursor:pointer;border-bottom:2px solid transparent}
+.tr-tab:hover{color:var(--tr-text)}
+.tr-tab[aria-selected="true"]{color:#fff;border-bottom-color:var(--tr-blue)}
+.tr-zoom{display:flex;gap:4px}
+.tr-panel{display:none;flex:1;min-height:0;overflow:auto}
+.tr-panel.active{display:flex;flex-direction:column}
+.tr-canvas-box{flex:1;min-height:0;display:flex}
+.tr-canvas{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--tr-bg)}
+.tr-cols{position:absolute;top:8px;left:0;right:0;height:34px;pointer-events:none;z-index:2}
+.tr-col{position:absolute;transform:translateX(-50%);text-align:left;white-space:nowrap}
+.tr-col b{display:block;font-size:10px;letter-spacing:.12em;color:var(--tr-text-2);font-weight:600}
+.tr-col span{display:block;font-size:9px;color:var(--tr-text-3)}
+.tr-stage-wrap{position:absolute;inset:46px 0 34px 0;overflow:hidden}
+.tr-stage{position:absolute;left:0;top:0;width:610px;height:430px;transform-origin:0 0}
+.tr-edges{position:absolute;left:0;top:0;width:610px;height:430px;pointer-events:none;overflow:visible}
+.tr-edge{fill:none;stroke:var(--tr-blue-2);stroke-width:1.2;opacity:.65}
+.tr-edge.hot{stroke:var(--tr-cyan);stroke-width:1.9;opacity:1}
+.tr-edge.dashed{stroke-dasharray:4 4;stroke:var(--tr-text-3);opacity:.85}
+.tr-edge-tag{position:absolute;transform:translate(-50%,-50%);font-size:9px;font-family:var(--mono);color:var(--tr-text-2);background:var(--tr-bg);border:1px solid var(--tr-border);border-radius:4px;padding:1px 4px;pointer-events:none;line-height:12px;z-index:1}
+.tr-node{position:absolute;transform:translate(-50%,-50%);border:0;background:transparent;padding:0;cursor:pointer;z-index:3;display:flex;flex-direction:column;align-items:center;gap:3px;color:var(--tr-text);font:11px/1.15 var(--mono)}
+.tr-shape{padding:7px 10px;border-radius:6px;border:1px solid var(--tr-border);background:var(--tr-panel);white-space:nowrap;line-height:14px}
+.tr-node.chain .tr-shape{background:#2a3443;border-color:#3b495c;color:#e6edf7;clip-path:polygon(9px 0,calc(100% - 9px) 0,100% 50%,calc(100% - 9px) 100%,9px 100%,0 50%);padding:8px 18px}
+.tr-node.agent .tr-shape{background:var(--tr-green-2);border-color:var(--tr-green);color:#06210e;font-weight:600;clip-path:polygon(9px 0,calc(100% - 9px) 0,100% 50%,calc(100% - 9px) 100%,9px 100%,0 50%);padding:8px 18px}
+.tr-node.tool .tr-shape{background:var(--tr-pink-2);border-color:var(--tr-pink);color:#fff;border-radius:5px}
+.tr-node.model .tr-shape{background:var(--tr-blue-soft);border-color:var(--tr-blue);color:#fff;border-radius:999px;padding:7px 14px}
+.tr-node:hover .tr-shape{filter:brightness(1.2)}
+.tr-node[aria-pressed="true"] .tr-shape{filter:brightness(1.45)}
+.tr-node[aria-pressed="true"] .tr-count{color:var(--tr-cyan);border-color:var(--tr-cyan)}
+.tr-count{font-size:9px;line-height:12px;color:var(--tr-text-2);background:var(--tr-bg);border:1px solid var(--tr-border);border-radius:4px;padding:0 4px}
+.tr-src{position:absolute;top:48px;right:12px;width:178px;background:var(--tr-panel);border:1px solid var(--tr-border);border-radius:7px;z-index:4;overflow:hidden}
+.tr-src-head{display:flex;align-items:center;justify-content:space-between;padding:7px 9px;font-size:11px;color:var(--tr-text);font-weight:600;border-bottom:1px solid var(--tr-border)}
+.tr-src-body{padding:4px 0}
+.tr-src.collapsed .tr-src-body{display:none}
+.tr-src-group{padding:4px 9px 5px}
+.tr-src-gt{display:flex;align-items:center;gap:5px;font-size:10px;color:var(--tr-text-2);margin-bottom:3px}
+.tr-src-gt .st{font-size:9px;font-weight:600;padding:1px 4px;border-radius:3px;background:var(--tr-pink-2);color:#fff}
+.tr-src-row{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10px;color:var(--tr-text-2);font-family:var(--mono);line-height:16px}
+.tr-src-row span:first-child{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tr-src-row i{width:5px;height:5px;border-radius:50%;background:var(--tr-pink);flex:none}
+.tr-src-row b{color:var(--tr-text);font-weight:500}
+.tr-src-group[data-src="db"] .st{background:var(--tr-cyan);color:#06202b}
+.tr-src-group[data-src="es"] .st{background:var(--tr-purple)}
+.tr-legend{position:absolute;left:12px;bottom:34px;display:flex;flex-wrap:wrap;gap:5px 12px;max-width:350px;font-size:10px;color:var(--tr-text-2);z-index:2}
+.tr-legend span{display:inline-flex;align-items:center;gap:5px}
+.lg-ico{width:9px;height:9px;border-radius:2px;display:inline-block}
+.lg-ico.ag{background:var(--tr-green)}
+.lg-ico.tl{background:var(--tr-pink)}
+.lg-ico.md{background:var(--tr-blue);border-radius:50%}
+.lg-ico.ch{background:#64748b}
+.lg-ico.ev{background:var(--tr-amber)}
+.tr-canvas-note{position:absolute;left:12px;right:12px;bottom:8px;font-size:10px;line-height:14px;color:var(--tr-text-3);z-index:2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tr-table-wrap{overflow:auto;padding:10px 12px}
+.tr-table{width:100%;border-collapse:collapse;font-size:11px;color:var(--tr-text-2)}
+.tr-table th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--tr-border);font-weight:500;color:var(--tr-text-3);font-size:10px;letter-spacing:.06em;white-space:nowrap}
+.tr-table td{padding:6px 8px;border-bottom:1px solid var(--tr-border-soft);vertical-align:top}
+.tr-table td.sum{color:var(--tr-text);white-space:normal;word-break:break-word}
+.tr-run-summary{padding:14px 16px;overflow:auto}
+.tr-rs-head{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.tr-rs-head h3{font-size:14px;color:var(--tr-text);font-weight:600}
+.tr-rs-head p{font-size:11px;color:var(--tr-text-3)}
+.tr-rs-head .spacer{flex:1}
+.tr-sum-card{background:var(--tr-panel);border:1px solid var(--tr-border);border-radius:7px;padding:10px 12px}
+.tr-sum-card h4{margin:0 0 8px;font-size:11px;font-weight:600;color:var(--tr-text-2);letter-spacing:.03em}
+.tr-sum-card .kv{font-size:12px;gap:5px 14px}
+.tr-sum-card .kv dt{color:var(--tr-text-3);font-size:11px}
+.tr-sum-card .kv dd{color:var(--tr-text)}
+.tr-sum-card .hyp{background:var(--tr-panel-2);border-color:var(--tr-border);color:var(--tr-text);padding:8px 10px}
+.tr-sum-card .hyp .h-head b{color:var(--tr-text);font-size:12px}
+.tr-sum-card .ev{background:var(--tr-bg);color:var(--tr-text-2);font-size:11px}
+.tr-sum-card .ev.missing{background:rgba(217,119,6,.12);color:#fbbf24}
+.tr-list{margin:0;padding-left:16px;font-size:12px;color:var(--tr-text-2);line-height:20px}
+.tr-timeline{border-left:1px solid var(--tr-border);display:flex;flex-direction:column;min-height:0;background:var(--tr-bg)}
+.tr-tl-head{display:flex;align-items:baseline;gap:8px;padding:10px 12px 6px;color:var(--tr-text-2);font-size:11px;letter-spacing:.08em;min-width:0}
+.tr-tl-head b{color:var(--tr-text);font-weight:600;flex:none}
+.tr-tl-head span{font-size:10px;letter-spacing:0;color:var(--tr-text-3);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tr-tl-filter{padding:0 10px 8px;flex:none}
+.tr-tl-filter input{width:100%;height:28px;border:1px solid var(--tr-border);border-radius:6px;background:var(--tr-bg-2);color:var(--tr-text);padding:0 8px;font-size:11px}
+.tr-tl-filter input::placeholder{color:var(--tr-text-3)}
+.tr-tl-list{flex:1;overflow:auto;padding:0 8px 10px;display:flex;flex-direction:column;gap:6px}
+.tr-card{background:var(--tr-panel);border:1px solid var(--tr-border);border-radius:6px;padding:7px 9px;flex:none}
+.tr-card.hot{border-color:var(--tr-cyan)}
+.tr-card-head{display:flex;align-items:center;gap:6px;min-width:0}
+.tr-type{display:inline-flex;align-items:center;justify-content:center;height:16px;padding:0 5px;border-radius:3px;font-size:9px;font-weight:700;letter-spacing:.04em;background:var(--tr-panel-2);color:var(--tr-text-2);border:1px solid var(--tr-border);flex:none}
+.tr-type.run{color:#93c5fd;border-color:#1e3a8a;background:#172554}
+.tr-type.chain{color:#cbd5e1;background:#1e293b;border-color:#334155}
+.tr-type.agent{color:#86efac;background:#052e16;border-color:#166534}
+.tr-type.tool{color:#f9a8d4;background:#500724;border-color:#9d174d}
+.tr-type.evidence{color:#fcd34d;background:#451a03;border-color:#92400e}
+.tr-type.hyp{color:#c4b5fd;background:#2e1065;border-color:#5b21b6}
+.tr-time{font-size:10px;color:var(--tr-text-3);font-family:var(--mono);flex:none}
+.tr-name{font-size:11px;color:var(--tr-text);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.tr-open{border:0;background:transparent;color:var(--tr-text-2);font-size:10px;cursor:pointer;padding:0 2px;flex:none}
+.tr-open:hover{color:var(--tr-cyan)}
+.tr-line{font-size:11px;color:var(--tr-text-2);line-height:16px;margin-top:4px;word-break:break-word}
+.tr-sub{font-size:10px;color:var(--tr-text-3);line-height:15px;margin-top:2px;font-family:var(--mono);word-break:break-word}
+.tr-detail{display:none;margin-top:6px;padding-top:6px;border-top:1px dashed var(--tr-border);font-size:10px;line-height:15px;color:var(--tr-text-2);font-family:var(--mono);word-break:break-word}
+.tr-card.open .tr-detail{display:block}
+.tr-empty{padding:20px 10px;text-align:center;font-size:11px;color:var(--tr-text-3);line-height:18px}
+@media (max-width:1160px){
+  .tr-body{grid-template-columns:minmax(0,1fr) 300px}
+  .tr-runs{display:none}
+  .tr-app{height:auto;min-height:0}
+  .tr-canvas-box{min-height:430px}
+  .tr-canvas{height:430px;min-height:430px}
+}
+@media (max-width:760px){
+  .tr-body{grid-template-columns:minmax(0,1fr)}
+  .tr-timeline{border-left:0;border-top:1px solid var(--tr-border);max-height:420px}
+  .tr-top{flex-wrap:wrap;height:auto;padding:8px 10px}
+  .tr-search{width:100%;order:5}
+}
+
+
+/* ---------- 修复审批与执行中心（对齐目标图 4 · Entity Viewer 版式） ---------- */
+:root{
+  --ev-top:#32353a; --ev-rail:#26292e; --ev-rail-ico:#9aa0a6;
+  --ev-panel:#f4f5f7; --ev-card:#ffffff; --ev-border:#e2e4e8;
+  --ev-blue:#2563eb; --ev-blue-dark:#2854c0; --ev-blue-soft:#e8f0fe;
+  --ev-red:#e53935; --ev-red-bg:#fdecea; --ev-amber:#f5a623; --ev-amber-bg:#fef3c7;
+  --ev-green:#22a06b; --ev-gray:#9ca3af; --ev-text:#1f2226;
+}
+#screen-repairs .ev-app{display:flex;flex-direction:column;background:var(--ev-panel);overflow:hidden;margin:-20px -28px -40px;height:calc(100vh - 56px);min-height:680px;border-top:1px solid var(--ev-border)}
+body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
+.ev-top{height:42px;background:var(--ev-top);color:#fff;display:flex;align-items:center;gap:10px;padding:0 10px;flex:none}
+.ev-logo{width:26px;height:26px;display:grid;place-items:center;flex:none}
+.ev-hamb{width:26px;height:26px;border:0;background:transparent;color:#d8dbe0;display:grid;place-items:center;cursor:pointer;padding:0}
+.ev-title{font-size:13px;font-weight:600;letter-spacing:.01em;white-space:nowrap}
+.ev-top-search{position:relative;margin:0 auto;width:min(420px,38vw)}
+.ev-top-search input{width:100%;height:26px;border-radius:3px;border:1px solid #4c5158;background:#484c52;color:#fff;padding:0 46px 0 28px;font-size:12px}
+.ev-top-search input::placeholder{color:#b9bec6}
+.ev-top-search .ico{position:absolute;left:8px;top:50%;transform:translateY(-50%);width:13px;height:13px;color:#c7cbd1;pointer-events:none}
+.ev-top-search kbd{position:absolute;right:6px;top:50%;transform:translateY(-50%);font:11px var(--mono);color:#c7cbd1;background:#3a3e44;border:1px solid #5b6068;border-radius:3px;padding:0 5px;line-height:16px}
+.ev-top-right{margin-left:auto;display:flex;align-items:center;gap:8px}
+.ev-top-add{width:24px;height:24px;border-radius:4px;border:0;background:var(--ev-blue);color:#fff;font-size:16px;line-height:1;cursor:pointer;display:grid;place-items:center;padding:0}
+.ev-top-bell{width:26px;height:26px;border:0;background:transparent;color:#d8dbe0;cursor:pointer;display:grid;place-items:center;padding:0}
+.ev-top-views{height:24px;border:0;background:transparent;color:#e5e7eb;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.ev-top-pill{height:24px;border-radius:13px;background:var(--ev-blue);color:#fff;font-size:11px;padding:0 10px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.ev-top-pill .ico{width:12px;height:12px}
+.ev-body{flex:1;display:grid;grid-template-columns:38px 286px minmax(0,1fr) 352px;min-height:0;background:var(--ev-panel)}
+.ev-rail{background:var(--ev-rail);display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 0;overflow:hidden}
+.ev-rail button{width:30px;height:30px;border:0;background:transparent;border-radius:5px;color:var(--ev-rail-ico);display:grid;place-items:center;cursor:pointer;padding:0}
+.ev-rail button:hover{background:rgba(255,255,255,.08);color:#fff}
+.ev-rail button.active{color:#fff;background:rgba(255,255,255,.1)}
+.ev-rail .ico{width:15px;height:15px}
+.ev-rail .spacer{flex:1}
+.ev-contents{background:var(--ev-card);border-right:1px solid var(--ev-border);display:flex;flex-direction:column;min-height:0}
+.ev-cont-tabs{display:flex;align-items:center;gap:4px;padding:7px 8px 6px;border-bottom:1px solid var(--border-subtle);flex-wrap:wrap}
+.ev-cont-title{font-size:11px;color:var(--ev-gray);margin-right:2px}
+.ev-ctab{height:22px;border:0;background:transparent;font-size:11px;padding:0 7px;border-radius:4px;color:var(--text-secondary);display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap}
+.ev-ctab.active{background:#fff;border:1px solid var(--ev-border);color:var(--ev-text);font-weight:600}
+.ev-cdomain{height:22px;border-radius:4px;background:#f9c6d3;color:#7a2941;font-size:11px;padding:0 7px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.ev-cdomain button{border:0;background:transparent;color:inherit;cursor:pointer;font-size:12px;line-height:1;padding:0}
+.ev-cadd{width:20px;height:20px;border-radius:50%;border:1px solid var(--ev-blue);background:transparent;color:var(--ev-blue);font-size:14px;line-height:1;display:grid;place-items:center;cursor:pointer;padding:0}
+.ev-tree-head{display:flex;align-items:center;gap:8px;padding:8px 10px 4px;font-size:11px;color:var(--text-tertiary)}
+.ev-tree-title{font-weight:600;color:var(--text-secondary);display:flex;align-items:center;gap:5px}
+.ev-expand-all{margin-left:auto;border:0;background:transparent;color:var(--ev-blue);font-size:11px;cursor:pointer;padding:0}
+.ev-tree-search{display:flex;align-items:center;gap:4px;margin:4px 8px 6px;border:1px solid var(--ev-border);border-radius:3px;padding:0 7px;height:26px;background:#fff}
+.ev-tree-search .ico{width:12px;height:12px;color:var(--ev-gray)}
+.ev-tree-search input{flex:1;border:0;outline:none;font-size:11px;min-width:0;background:transparent}
+.ev-tree{flex:1;overflow:auto;list-style:none;margin:0;padding:0 4px 6px;font-size:12px}
+.ev-tree-node{width:100%;display:flex;align-items:center;gap:6px;border:0;background:transparent;text-align:left;padding:4px 6px;border-radius:3px;cursor:pointer;color:var(--text-regular);font-size:12px;white-space:nowrap}
+.ev-tree-node:hover{background:#f1f3f6}
+.ev-tree-node.sel{background:#e8f0fe;color:var(--ev-text);font-weight:600}
+.ev-tree-domain{padding-left:14px}
+.ev-tree-plan{padding-left:28px}
+.ev-tree-root{padding-left:2px;font-weight:600}
+.ev-tree-sub{list-style:none;margin:0;padding:0}
+.ev-tree-none{padding:4px 28px;font-size:11px;color:var(--text-tertiary)}
+.ev-sq{width:9px;height:9px;border-radius:2px;display:inline-block;flex:none}
+.ev-sq.red{background:var(--ev-red)}
+.ev-sq.amber{background:var(--ev-amber)}
+.ev-sq.green{background:var(--ev-green)}
+.ev-sq.gray{background:var(--ev-gray)}
+.ev-caret{width:10px;font-size:9px;color:var(--ev-gray);display:inline-block;flex:none}
+.ev-tree-group.collapsed .ev-caret{transform:rotate(-90deg)}
+.ev-tree-foot{padding:8px 10px;border-top:1px solid var(--border-subtle);font-size:11px;color:var(--text-tertiary);display:flex;align-items:center;gap:6px;cursor:pointer;background:#fff;border-left:0;border-right:0;border-bottom:0;width:100%;text-align:left}
+.ev-tree-foot:hover{background:var(--bg-hover)}
+.ev-info{color:var(--text-tertiary)}
+.ev-main{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:auto;padding:8px 10px 10px;gap:8px;background:var(--ev-panel)}
+.ev-main-toolbar{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-secondary);padding:0 2px;flex:none}
+.ev-main-toolbar .spacer{flex:1}
+.ev-toggle{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+.ev-tbicon{width:24px;height:24px;border:0;background:transparent;color:var(--text-tertiary);border-radius:4px;display:grid;place-items:center;cursor:pointer;padding:0;font-size:12px}
+.ev-tbicon:hover{background:var(--bg-hover);color:var(--text-primary)}
+.ev-card{background:var(--ev-card);border:1px solid var(--ev-border);border-radius:4px}
+.ev-card-head{display:flex;align-items:center;padding:7px 10px 4px;font-size:11px;color:var(--text-tertiary)}
+.ev-card-head h3{font-size:11px;font-weight:600;color:var(--text-secondary)}
+.ev-timeline-row{display:flex;align-items:center;gap:8px;padding:2px 10px 6px}
+.ev-tl-label{font-size:11px;color:var(--text-secondary);white-space:nowrap;font-weight:600}
+.ev-tl{display:flex;gap:2px;align-items:center;flex:1;overflow:hidden}
+.ev-tcell{height:8px;flex:1;border-radius:1px;min-width:3px;display:block}
+.ev-tcell.red{background:#e53935}.ev-tcell.amber{background:#f5a623}.ev-tcell.green{background:#34a853}
+.ev-tile-group{padding:2px 10px 8px}
+.ev-tile-group h4{font-size:12px;font-weight:600;color:var(--ev-text);margin-bottom:4px}
+.ev-tiles-grid{display:grid;grid-template-columns:1fr 1fr;gap:2px 10px}
+.ev-tile{display:flex;align-items:center;gap:6px;border:0;background:transparent;padding:3px 4px;border-radius:3px;cursor:pointer;text-align:left;font-size:11px;color:var(--text-regular);white-space:nowrap;overflow:hidden;min-width:0}
+.ev-tile:hover{background:#f3f4f6}
+.ev-tile.sel{background:#e8f0fe;color:var(--ev-text);font-weight:600}
+.ev-tile span{overflow:hidden;text-overflow:ellipsis}
+.ev-more{border:0;background:transparent;color:var(--text-tertiary);font-size:11px;padding:5px 4px 0;display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+.ev-more:hover{color:var(--ev-blue)}
+.ev-dhead{display:flex;align-items:flex-start;gap:8px;padding:8px 10px 2px}
+.ev-dcols{display:flex;flex-wrap:wrap;gap:4px 24px;font-size:10px;color:var(--text-tertiary);flex:1;min-width:0}
+.ev-dcols b{display:block;font-size:11px;color:var(--text-regular);font-weight:500;margin-top:1px}
+.ev-dicons{display:flex;gap:2px}
+.ev-ehead{display:flex;align-items:center;gap:10px;padding:0 10px 6px;flex-wrap:wrap}
+.ev-badge{display:inline-flex;align-items:center;height:22px;padding:0 12px;border-radius:3px;background:var(--ev-red);color:#fff;font-size:11px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
+.ev-badge.ev-amber{background:var(--ev-amber);color:#3b2a05}
+.ev-badge.ev-green{background:var(--ev-green)}
+.ev-ehead h2{font-size:15px;font-weight:700;color:var(--ev-text);white-space:nowrap}
+.ev-strip{display:flex;gap:2px;margin-left:auto;flex:1;max-width:240px;min-width:120px}
+.ev-strip i{height:8px;flex:1;border-radius:1px}
+.ev-strip i.red{background:#e53935}.ev-strip i.amber{background:#f5a623}.ev-strip i.green{background:#34a853}
+.ev-dtabs{display:flex;gap:18px;padding:0 10px;border-bottom:1px solid var(--ev-border);margin-top:4px;overflow-x:auto}
+.ev-dtab{border:0;background:transparent;padding:6px 0 7px;font-size:12px;color:var(--text-tertiary);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.ev-dtab:hover{color:var(--ev-text)}
+.ev-dtab[aria-selected="true"]{color:var(--ev-text);font-weight:600;border-bottom-color:var(--ev-blue)}
+.ev-dpanels{padding:10px}
+.ev-dpanel{display:none}
+.ev-dpanel.active{display:block}
+.ev-metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ev-metric{border:1px solid var(--ev-border);border-radius:3px;padding:6px 8px;min-width:0;display:flex;gap:8px;align-items:flex-start;background:#fff}
+.ev-metric .ev-mi{width:14px;height:14px;flex:none;margin-top:1px;color:var(--text-quaternary)}
+.ev-metric .ev-ml{font-size:10px;color:var(--text-tertiary);line-height:14px}
+.ev-metric .ev-mv{font-size:12px;font-weight:600;color:var(--ev-text);line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev-metric .mono{font-size:11px}
+.ev-metric.red{border-color:#e53935}
+.ev-metric.red .ev-mi{color:#e53935}
+.ev-metric.amber{border-color:#f5a623}
+.ev-metric.amber .ev-mi{color:#c98a00}
+.ev-metric.gray .ev-mv{font-weight:500;color:var(--text-secondary)}
+.ev-note{font-size:11px;color:var(--text-tertiary);margin-bottom:6px}
+.ev-pre{margin:0;padding-left:16px;font-size:12px;line-height:19px;color:var(--text-secondary)}
+.ev-cmdbox{border:1px solid var(--ev-border);border-radius:3px;padding:8px 10px;background:var(--bg-subtle)}
+.ev-cmdhead{display:flex;justify-content:space-between;font-size:11px;color:var(--text-tertiary);margin-bottom:4px}
+.ev-steps{display:flex;flex-direction:column;gap:8px}
+.ev-step{border:1px solid var(--ev-border);border-radius:3px;padding:8px 10px}
+.ev-step-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12px;margin-bottom:6px}
+.ev-step-h b{color:var(--ev-text)}
+.ev-step-h .muted{font-size:11px}
+.ev-btn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border:1px solid var(--ev-border);border-radius:4px;background:#fff;color:var(--text-secondary);font-size:11px;cursor:pointer;white-space:nowrap}
+.ev-btn:hover{background:var(--bg-hover)}
+.ev-btn[disabled]{opacity:.5;cursor:not-allowed}
+.ev-btn-primary{background:var(--ev-blue);border-color:var(--ev-blue);color:#fff}
+.ev-btn-primary:hover{background:var(--ev-blue-dark)}
+.ev-btn-danger{border-color:var(--ev-red);color:var(--ev-red)}
+.ev-token{font-size:11px;background:var(--ev-blue-soft);color:var(--ev-blue-dark);padding:5px 8px;border-radius:3px;display:inline-flex;gap:6px;align-items:center}
+.ev-noresult{font-size:11px;color:var(--text-tertiary);padding:6px 8px;background:var(--bg-subtle);border-radius:3px}
+.ev-audit-item{padding:6px 0;border-bottom:1px solid var(--border-subtle);font-size:11px;color:var(--text-secondary)}
+.ev-audit-item:last-child{border-bottom:0}
+.ev-sre{background:#fff;border-left:1px solid var(--ev-border);display:flex;flex-direction:column;min-height:0}
+.ev-sre-head{display:flex;align-items:center;gap:6px;padding:9px 10px;border-bottom:1px solid var(--border-subtle);flex:none}
+.ev-sre-head b{font-size:12px;color:var(--ev-text);font-weight:700}
+.ev-sre-head .spacer{flex:1}
+.ev-beta{font-size:10px;background:var(--ev-blue-soft);color:var(--ev-blue);border-radius:3px;padding:1px 5px;font-weight:600}
+.ev-sre-body{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:10px;min-height:0}
+.ev-msg.user{align-self:flex-end;max-width:92%;background:var(--ev-blue);color:#fff;font-size:12px;line-height:17px;padding:7px 10px;border-radius:5px}
+.ev-msg.ai{font-size:12px;line-height:18px;color:var(--text-regular)}
+.ev-sre-h{font-size:14px;color:var(--ev-blue);font-weight:700;margin-bottom:5px}
+.ev-sre-sub{font-size:12px;font-weight:600;color:var(--text-secondary);margin:8px 0 3px}
+.ev-msg.ai ul{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:3px}
+.ev-msg.ai li{font-size:12px;line-height:17px;color:var(--text-secondary)}
+.ev-code{font-family:var(--mono);font-size:11px;background:#f1f3f5;border:1px solid #e4e7ea;border-radius:3px;padding:1px 5px;display:inline-block;margin:1px 2px 1px 0;color:var(--text-regular)}
+.ev-sre-foot{border-top:1px solid var(--ev-border);padding:8px 10px;display:flex;flex-direction:column;gap:6px;flex:none}
+.ev-chat-chip{display:inline-flex;align-items:center;gap:5px;align-self:flex-start;border:1px solid var(--ev-border);border-radius:12px;padding:2px 8px;font-size:11px;color:var(--text-secondary);background:var(--bg-subtle)}
+.ev-chat-inputwrap{display:flex;align-items:flex-end;gap:6px;border:1px solid var(--ev-border);border-radius:6px;padding:4px 6px;background:#fff}
+.ev-chat-inputwrap textarea{flex:1;border:0;resize:none;height:30px;font-size:12px;line-height:16px;outline:none;background:transparent;min-width:0;font-family:inherit}
+.ev-send{width:28px;height:28px;border-radius:5px;border:0;background:var(--ev-blue);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none;padding:0}
+.ev-send .ico{width:13px;height:13px}
+.ev-sre-ctl{display:flex;gap:10px;font-size:11px;color:var(--text-tertiary);align-items:center}
+.ev-sre-ctl select{border:0;background:transparent;font-size:11px;color:var(--text-secondary);cursor:pointer}
+@media (max-width:1400px){ .ev-body{grid-template-columns:38px 260px minmax(0,1fr) 320px} }
+@media (max-width:1160px){
+  .ev-body{grid-template-columns:38px 250px minmax(0,1fr)}
+  .ev-sre{grid-column:1 / -1;border-left:0;border-top:1px solid var(--ev-border);max-height:360px}
+}
+@media (max-width:760px){
+  #screen-repairs .ev-app{margin:-14px -12px -30px;height:auto;min-height:600px}
+  .ev-body{grid-template-columns:34px minmax(0,1fr)}
+  .ev-contents{display:none}
+  .ev-sre{grid-column:auto}
+}
 </style>
 </head>
 <body>
@@ -502,11 +841,13 @@ body.annot [data-note]{position:relative}
   <symbol id="i-pay" viewBox="0 0 16 16"><rect x="2.5" y="4" width="11" height="8" rx="1.5"/><path d="M2.5 6.8h11M5 10h2.4"/></symbol>
   <symbol id="i-log" viewBox="0 0 16 16"><path d="M3 3.5h10M3 6.5h10M3 9.5h6.5M3 12.5h6.5"/></symbol>
   <symbol id="i-flow" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4" height="3.5" rx="1"/><rect x="9.5" y="2.5" width="4" height="3.5" rx="1"/><rect x="6" y="10" width="4" height="3.5" rx="1"/><path d="M4.5 6v2h7V6M8 8v2"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></symbol>
   <symbol id="i-grid" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/></symbol>
   <symbol id="i-trend-up" viewBox="0 0 16 16"><path d="M2.5 11.5 6 7.8l2.6 2.2 4.7-5.4"/><path d="M9.6 4.6h3.8v3.8"/></symbol>
   <symbol id="i-more" viewBox="0 0 16 16"><path d="M8 3.2v.01M8 8v.01M8 12.8v.01" stroke-width="2.6"/></symbol>
   <symbol id="i-pulse" viewBox="0 0 16 16"><path d="M1.5 8.5h3l1.8-4.5 2.6 8 1.8-3.5h3.8"/></symbol>
   <symbol id="i-trend-down" viewBox="0 0 16 16"><path d="M2.5 4.6 6 8.2l2.6-2.2 4.7 5.4"/><path d="M9.6 11.4h3.8V7.6"/></symbol>
+  <symbol id="i-send" viewBox="0 0 16 16"><path d="M1.8 7.2 14 2 9.6 14.2l-2.1-5.3z"/><path d="M7.5 8.9 14 2"/></symbol>
 </svg>
 
 <div class="app" id="app" data-state="ok">
@@ -716,169 +1057,131 @@ body.annot [data-note]{position:relative}
       </section>
 
       <!-- ============================================================
-           屏 2 · Agent 诊断工作台
+           屏 2 · Agent 诊断工作台（对齐目标图 3：深色三栏追踪台）
            ============================================================ -->
       <section class="screen" id="screen-diagnosis" aria-labelledby="h-diagnosis">
         <div class="notes" data-notes>
-          <h3>设计注解 · Agent 诊断工作台（只回答：为什么发生、Agent 查了什么、证据在哪）</h3>
+          <h3>设计注解 · Agent 诊断工作台（按目标图 3 复刻；数据映射如下）</h3>
           <ol>
-            <li><b>放</b>：当前事件摘要、运行列表、Agent 协作图、步骤时间线、结论与证据、排查手册、关联日志（后三者是页内页签，不再是一级菜单）。</li>
-            <li><b>不放</b>：模型推理原文、完整日志表、链路瀑布、动作目录、直接执行修复的按钮。</li>
-            <li><b>图不造假</b>：节点和连线只来自接口返回；后端没有工具调用拓扑字段时，图上只画「入口 → 各域 Agent → 工具 → 结论」这一层，并标「明细待后端字段」。</li>
-            <li><b>诊断必须挂在事件上</b>：不选事件不能开始诊断；顶部始终显示当前事件，防止看错对象。</li>
-            <li><b>手册只当背景知识</b>：排查手册面板上写明不能代替实时订单事实。</li>
-            <li><b>流式三态明示</b>：实时推送 / 定时重读 / 演示数据，明确写在工具栏，不伪造进度。</li>
+            <li><b>版式</b>：左 RUNS（诊断运行）｜中 拓扑 / 运行轨迹 / 本次运行｜右 TIMELINE（步骤卡），深色工作台嵌在浅色后台里，外壳仍是 MallOps。</li>
+            <li><b>CHAIN 节点</b>：真实内部节点 load_incident / coordinate / analyze / plan_draft（来自 SSE 的 node_started / node_completed）。</li>
+            <li><b>AGENT 节点</b>：域调查 Agent A–E（来自 /ops/diagnoses/{runId}/agents，字段 tool_calls / duration_ms）。</li>
+            <li><b>TOOL 节点与 Tools by source</b>：step_trace 的 tool + dependency 分组（db / portal-payments / portal-trade-events / es）；不是 MCP，是只读查询与内部读口。</li>
+            <li><b>MODEL 节点</b>：只有 run 级 model_version；后端不采集逐次 LLM 调用（prompt / 响应 / token / 费用 / 单次耗时），所以节点标「逐次未采集」，⛔ 不造 token 与费用。</li>
+            <li><b>TIMELINE</b>：对应 SSE 事件流 + step_trace 的步骤卡（RUN / CHAIN / AGENT / TOOL / EVIDENCE / HYPOTHESIS）；点节点高亮相关步骤，Open 展开原始字段。</li>
+            <li><b>后端缺口</b>：没有全局 runs 列表（只按事件 GET /ops/incidents/{incidentNo}/diagnoses）；没有运行导出 / 删除接口；事件重放帧的 ts 是读取时刻，不是事件发生时间。</li>
           </ol>
         </div>
 
-        <div class="page-head">
-          <div>
-            <h1 id="h-diagnosis">Agent 诊断工作台</h1>
-            <p>看清多 Agent 怎么查：调了哪些只读工具、每步拿到什么证据、结论是什么。</p>
-            <div class="meta-line" style="margin-top:6px">
-              <span>当前事件 <b class="mono">INC-20261215-3K7Q9W2M</b></span><span>·</span>
-              <span>订单 <b class="mono">202612150100000031</b></span><span>·</span>
-              <span>业务域 <span class="tag danger">支付资金</span></span>
-            </div>
+        <div class="tr-app" id="trApp">
+          <div class="tr-top">
+            <span class="tr-brand"><span class="tr-mark" aria-hidden="true"><svg class="ico" style="width:12px;height:12px"><use href="#i-flow"/></svg></span>MallOps Trace</span>
+            <span class="tr-stat" title="当前运行的步骤/事件数"><i class="dot on"></i><b id="trEvts">20</b> EVTS</span>
+            <span class="tr-stat" title="运行中的诊断运行数"><i class="dot"></i><b id="trRunning">0</b> RUNNING</span>
+            <span class="tr-stat" title="后端暂无丢帧计数（演示占位）；接入后按 SSE seq 缺口判断"><i class="dot"></i><b>0</b> DROPPED</span>
+            <span class="tr-stat"><i class="dot on"></i>CONNECTED</span>
+            <span class="tr-spacer"></span>
+            <label class="tr-search"><svg class="ico"><use href="#i-search"/></svg><input id="trSearch" placeholder="搜索运行、事件号… (按 /)" aria-label="搜索运行或步骤"></label>
+            <button class="tr-icobtn" data-act="diag-help" aria-label="复刻说明" title="目标图 3 复刻说明">?</button>
+            <button class="tr-icobtn" data-act="diag-settings" aria-label="设置" title="设置（演示占位）"><svg class="ico"><use href="#i-gear"/></svg></button>
+            <span class="demo-badge" title="全部数字与编号为演示数据">演示数据</span>
           </div>
-          <div class="actions">
-            <span class="tag link" id="diagFeed"><i class="dot"></i>实时推送</span>
-            <button class="btn" data-act="diag-reload"><svg class="ico"><use href="#i-refresh"/></svg>重新读取</button>
-            <button class="btn btn-danger" data-act="diag-stop"><svg class="ico"><use href="#i-stop"/></svg>停止</button>
-            <button class="btn btn-primary" data-act="diag-start"><svg class="ico"><use href="#i-play"/></svg>开始多智能体诊断</button>
-          </div>
-        </div>
 
-        <div class="banner info" style="margin-bottom:16px" data-note="1">
-          <svg class="ico"><use href="#i-info"/></svg>
-          <span><b>运行 #R-2041 · 进行中</b>（已用 00:38）· 诊断只读：Agent 只能查库、查支付、查时间线、查手册，<b>不能写库、不能执行修复</b>。</span>
-          <span class="spacer"></span>
-          <button class="btn btn-text" data-act="diag-to-incident">回事件详情</button>
-          <button class="btn btn-text" data-act="diag-draft">起草修复计划 →</button>
-        </div>
-
-        <div class="grid g-list-detail" style="align-items:start">
-          <!-- 左：运行列表 -->
-          <div class="card" data-note="2">
-            <div class="card-h"><div><h3>诊断运行</h3><p>点击切换，右侧整页跟着换</p></div></div>
-            <div class="card-b tight">
-              <div style="padding:10px 14px;border-bottom:1px solid var(--border-subtle)">
-                <input class="input input-sm" style="width:100%" id="runFilter" placeholder="按事件号 / 状态筛选">
+          <div class="tr-body">
+            <aside class="tr-runs" id="trRuns" aria-label="诊断运行列表">
+              <div class="tr-runs-head">
+                <span>RUNS</span>
+                <select class="tr-sel" id="trRunStatus" aria-label="按运行状态筛选">
+                  <option value="">all</option><option>已完成</option><option>运行中</option><option>证据不足</option><option>失败</option><option>已取消</option>
+                </select>
               </div>
-              <ul id="runList" style="list-style:none;margin:0;padding:6px"></ul>
-            </div>
-          </div>
+              <div class="tr-run-list" id="trRunList" role="list"></div>
+              <div class="tr-runs-foot"><span id="trRunCount">2 runs</span></div>
+              <button class="tr-collapse" data-act="tr-collapse" aria-label="折叠或展开运行列表"><span>COLLAPSE</span></button>
+            </aside>
 
-          <!-- 右：图 + 时间线 + 页签 -->
-          <div class="stack">
-            <div class="card">
-              <div class="card-h">
-                <div><h3>Agent 协作图</h3><p>节点与连线来自诊断运行接口；点节点看该步输入输出</p></div>
-                <div class="spacer"></div>
-                <span class="tag outline">工具调用明细待后端字段</span>
-              </div>
-              <div class="card-b tight">
-                <div class="canvas" id="agentCanvas">
-                  <div class="canvas-toolbar">
-                    <span class="legend"><i style="background:var(--canvas-entry)"></i>入口</span>
-                    <span class="legend"><i style="background:var(--canvas-agent)"></i>业务域 Agent</span>
-                    <span class="legend"><i style="background:var(--canvas-tool)"></i>只读工具</span>
-                    <span class="legend"><i style="background:var(--canvas-model)"></i>模型 / 检索</span>
-                    <span class="legend"><i style="background:var(--canvas-evidence)"></i>证据</span>
-                    <span class="spacer"></span>
-                    <span class="cbtn" style="border-style:dashed;color:var(--warning)">演示数据</span>
-                    <button class="cbtn" data-act="c-zoom-in" aria-label="放大"><svg class="ico"><use href="#i-zoom-in"/></svg></button>
-                    <button class="cbtn" data-act="c-zoom-out" aria-label="缩小"><svg class="ico"><use href="#i-zoom-out"/></svg></button>
-                    <button class="cbtn" data-act="c-reset">重置视图</button>
-                  </div>
-                  <div class="canvas-viewport" id="agentViewport"><div class="canvas-sizer" id="agentSizer"><div class="canvas-stage" id="agentStage">
-                    <svg class="edges" id="agentEdges"></svg>
-                  </div></div></div>
-                  <div class="canvas-note">实线＝调用关系；红色虚线＝该步失败或超时。节点上的横条是这一步已用时间占比。</div>
+            <main class="tr-center">
+              <div class="tr-tabsbar">
+                <div class="tr-tabs" role="tablist" aria-label="诊断视图">
+                  <button class="tr-tab" role="tab" aria-selected="true" data-dtab="topo">Topology</button>
+                  <button class="tr-tab" role="tab" aria-selected="false" data-dtab="trace">Run trace</button>
+                  <button class="tr-tab" role="tab" aria-selected="false" data-dtab="run">This run</button>
+                </div>
+                <div class="tr-zoom">
+                  <button class="tr-icobtn" data-act="c-zoom-in" aria-label="放大" title="放大">+</button>
+                  <button class="tr-icobtn" data-act="c-zoom-out" aria-label="缩小" title="缩小">−</button>
+                  <button class="tr-icobtn" data-act="c-reset" aria-label="重置视图" title="重置视图"><svg class="ico"><use href="#i-target"/></svg></button>
                 </div>
               </div>
-            </div>
 
-            <div class="grid g-diag" style="align-items:start">
-              <!-- 步骤时间线 -->
-              <div class="card" data-note="3">
-                <div class="card-h"><div><h3>步骤时间线</h3><p>按时间顺序；默认只显示摘要，点开看输入输出</p></div><div class="spacer"></div>
-                  <button class="btn btn-text" data-act="diag-export">复制运行号</button></div>
-                <div class="card-b"><div class="steps" id="diagSteps"></div></div>
-              </div>
-
-              <!-- 页签：结论与证据 / 排查手册 / 关联日志 -->
-              <div class="card" data-note="4">
-                <div class="card-h" style="padding-bottom:0;border-bottom:0">
-                  <div class="tabs" style="margin:0;border-bottom:0" role="tablist">
-                    <button class="tab" role="tab" aria-selected="true" data-dtab="hyp">结论与证据</button>
-                    <button class="tab" role="tab" aria-selected="false" data-dtab="book">排查手册</button>
-                    <button class="tab" role="tab" aria-selected="false" data-dtab="log">关联日志</button>
-                  </div>
-                </div>
-                <div class="card-b">
-                  <div class="tabpanel active" data-dpanel="hyp">
-                    <div class="hyp">
-                      <div class="h-head"><span class="tag success"><i class="dot"></i>成立</span><b>H1 支付回调丢失，订单停在待付款</b></div>
-                      <div class="ev"><svg class="ico"><use href="#i-check"/></svg><span>通道查单返回「交易成功」，金额与订单实付逐分一致（订单 202612150100000031，应付 199.00）</span><span class="src">active_pay_query · 12s 前</span></div>
-                      <div class="ev"><svg class="ico"><use href="#i-check"/></svg><span>订单快照 status=0、payment_time 为空；订单历史里没有支付入账记录</span><span class="src">db_readonly:order_snapshot</span></div>
-                      <div class="ev"><svg class="ico"><use href="#i-check"/></svg><span>消息尝试里没有支付回调消息；订单消息 2 次投递均成功消费</span><span class="src">trade_events</span></div>
+              <div class="tr-panel active" data-dpanel="topo">
+                <div class="tr-canvas-box">
+                  <div class="tr-canvas" id="trCanvas">
+                    <div class="tr-cols" aria-hidden="true">
+                      <div class="tr-col" style="left:9%"><b>CHAIN</b><span>Pipelines &amp; orchestration</span></div>
+                      <div class="tr-col" style="left:33%"><b>AGENT</b><span>Workers (your nodes)</span></div>
+                      <div class="tr-col" style="left:61%"><b>TOOL</b><span>Tool sources</span></div>
+                      <div class="tr-col" style="left:87%"><b>MODEL</b><span>run.model_version</span></div>
                     </div>
-                    <div class="hyp">
-                      <div class="h-head"><span class="tag"><i class="dot"></i>未确认</span><b>H2 回调到达但被幂等键误拒</b></div>
-                      <div class="ev missing"><svg class="ico"><use href="#i-info"/></svg><span>缺证据：支付回调的原始接收记录（当前采集面没有），无法证实也无法否定</span><span class="src">missing_evidence</span></div>
+                    <div class="tr-stage-wrap" id="trStageWrap"><div class="tr-stage" id="trStage">
+                      <svg class="tr-edges" id="trEdges"></svg>
+                    </div></div>
+                    <aside class="tr-src" id="trSrc" aria-label="Tools by source">
+                      <div class="tr-src-head"><span>Tools by source</span><button class="tr-icobtn" data-act="tr-src-toggle" aria-label="展开或收起工具来源" aria-expanded="true" style="width:20px;height:20px">+</button></div>
+                      <div class="tr-src-body" id="trSrcBody"></div>
+                    </aside>
+                    <div class="tr-legend">
+                      <span><i class="lg-ico ag"></i>Agent</span>
+                      <span><i class="lg-ico tl"></i>工具</span>
+                      <span><i class="lg-ico md"></i>模型</span>
+                      <span><i class="lg-ico ch"></i>编排节点</span>
+                      <span><i class="lg-ico ev"></i>证据</span>
                     </div>
-                    <div class="hyp">
-                      <div class="h-head"><span class="tag danger"><i class="dot"></i>被否定</span><b>H3 金额不符导致入账失败</b></div>
-                      <div class="ev"><svg class="ico"><use href="#i-x"/></svg><span>通道金额与订单实付一致，不成立</span><span class="src">自动补判</span></div>
-                    </div>
-                    <div class="banner warn" style="margin-top:12px">
-                      <svg class="ico"><use href="#i-info"/></svg>
-                      <span>结论是「假设 + 证据」，不是已执行修复。修复要走「修复审批与执行中心」。</span>
-                    </div>
-                  </div>
-
-                  <div class="tabpanel" data-dpanel="book">
-                    <div class="banner" style="margin-bottom:12px">
-                      <svg class="ico"><use href="#i-book"/></svg>
-                      <span>手册只作背景知识，<b>不能代替实时订单事实</b>；命中分数是 BM25 排序值，不是置信度。</span>
-                    </div>
-                    <div class="row" style="margin-bottom:10px">
-                      <input class="input input-sm" style="flex:1" id="bookKw" value="支付回调丢失 对账" aria-label="手册检索词">
-                      <button class="btn btn-sm" data-act="book-search">检索</button>
-                    </div>
-                    <div class="section">
-                      <h4>命中 2 条 <span class="spacer"></span><span class="muted">来源：已审核手册 v2026.12</span></h4>
-                      <div class="ev"><svg class="ico"><use href="#i-file"/></svg><span>《支付入账异常处置》：先查通道再查本地；通道已扣款而本地未入账时，走支付对账动作，不得手工改状态。</span><span class="src">score 7.42</span></div>
-                      <div class="ev" style="margin-top:6px"><svg class="ico"><use href="#i-file"/></svg><span>《回调丢失排查》：确认回调消息是否进入死信；订单消息与支付回调是两条通道，不要混看。</span><span class="src">score 5.10</span></div>
-                    </div>
-                  </div>
-
-                  <div class="tabpanel" data-dpanel="log">
-                    <div class="row wrap" style="margin-bottom:10px;gap:8px">
-                      <span class="tag">orderId=202612150100000031</span>
-                      <span class="tag">runId=R-2041</span>
-                      <span class="tag outline">traceId 未提供</span>
-                    </div>
-                    <div class="banner" style="margin-bottom:10px">
-                      <svg class="ico"><use href="#i-log"/></svg>
-                      <span>已按订单号 + 运行号查询；正文为脱敏内容。<b>缺关联键时不发查询</b>。</span>
-                    </div>
-                    <div class="section" style="padding:0;overflow:hidden">
-                      <div class="row" style="padding:8px 12px;border-bottom:1px solid var(--border-subtle);gap:10px">
-                        <span class="tag success">已读取</span><span class="muted">命中 4 条 · 服务 mall-portal / mall-ai</span>
-                      </div>
-                      <div class="mono" style="padding:10px 12px;display:grid;gap:6px">
-                        <div><span class="dim">22:40:51</span> <span class="tag danger" style="height:16px">ERROR</span> payCallback: 幂等键已存在，跳过入账</div>
-                        <div><span class="dim">22:40:52</span> <span class="tag warning" style="height:16px">WARN</span> payCallback: 订单状态仍为待付款</div>
-                        <div><span class="dim">22:40:58</span> <span class="tag" style="height:16px">INFO</span> ops-diagnosis: active_pay_query 返回 TRADE_SUCCESS</div>
-                        <div><span class="dim">22:41:02</span> <span class="tag" style="height:16px">INFO</span> ops-diagnosis: 写入证据 E-7712</div>
-                      </div>
-                    </div>
+                    <div class="tr-canvas-note" id="trCanvasNote">节点 / 边来自诊断运行事件、/agents 与 step_trace；点节点高亮右侧步骤。LLM 逐次调用（prompt / token / 费用 / 单次耗时）后端未采集。</div>
                   </div>
                 </div>
               </div>
-            </div>
+
+              <div class="tr-panel" data-dpanel="trace">
+                <div class="tr-table-wrap">
+                  <table class="tr-table">
+                    <thead><tr><th style="width:44px">seq</th><th style="width:92px">type</th><th style="width:86px">time</th><th style="width:180px">name</th><th>summary</th></tr></thead>
+                    <tbody id="trEventBody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="tr-panel" data-dpanel="run">
+                <div class="tr-run-summary">
+                  <div class="tr-rs-head">
+                    <div><h3 id="trRunTitle">运行 #R-2041</h3><p id="trRunSub">事件 INC-20261215-3K7Q9W2M · 状态 已完成</p></div>
+                    <div class="spacer"></div>
+                    <button class="btn btn-sm" data-act="diag-reload">重新读取</button>
+                    <button class="btn btn-sm btn-danger" data-act="diag-stop">停止</button>
+                    <button class="btn btn-sm btn-primary" data-act="diag-start">开始诊断</button>
+                  </div>
+                  <div class="grid g-2" style="gap:14px">
+                    <div class="tr-sum-card"><h4>运行信息</h4><dl class="kv" id="trRunInfo"></dl></div>
+                    <div class="tr-sum-card"><h4>结论与证据（假设）</h4><div id="trHypList"></div></div>
+                  </div>
+                  <div class="grid g-2" style="gap:14px;margin-top:14px">
+                    <div class="tr-sum-card"><h4>缺失证据</h4><ul id="trMissing" class="tr-list"></ul></div>
+                    <div class="tr-sum-card"><h4>下一步（只读建议）</h4><div id="trNext"></div></div>
+                  </div>
+                  <div class="row wrap" style="margin-top:14px;gap:8px">
+                    <button class="btn btn-sm" data-act="diag-to-incident">回事件详情</button>
+                    <button class="btn btn-sm" data-act="diag-draft">起草修复计划 →</button>
+                    <span class="muted" style="font-size:11px">关联日志与排查手册沿用既有只读接口（本页不再单独做一级菜单）</span>
+                  </div>
+                </div>
+              </div>
+            </main>
+
+            <aside class="tr-timeline" aria-label="诊断步骤时间线">
+              <div class="tr-tl-head"><b>TIMELINE</b><span id="trRunTag">(INC-20261215-3K7Q9W2M · run 2041)</span></div>
+              <div class="tr-tl-filter"><input id="trStepFilter" placeholder="过滤步骤…（工具 / Agent / 文本 / 类型）" aria-label="过滤步骤"></div>
+              <div class="tr-tl-list" id="trSteps"></div>
+            </aside>
           </div>
         </div>
       </section>
@@ -1083,206 +1386,179 @@ body.annot [data-note]{position:relative}
       </section>
 
       <!-- ============================================================
-           屏 3 · 修复审批与执行中心
+           屏 3 · 修复审批与执行中心（对齐目标图 4 · Entity Viewer 版式）
            ============================================================ -->
       <section class="screen" id="screen-repairs" aria-labelledby="h-repairs">
         <div class="notes" data-notes>
-          <h3>设计注解 · 修复审批与执行中心（只回答：怎么安全地处置、现在卡在哪一步）</h3>
+          <h3>设计注解 · 修复审批与执行中心（对齐目标图 4 版式，后端能力一一对上）</h3>
           <ol>
-            <li><b>放</b>：四个页签（审批队列 / 动作目录 / 执行与审计 / 策略与工作流）；审批队列内三栏＝计划队列、计划详情、审批与执行护栏。</li>
-            <li><b>不放</b>：前端确认框冒充审批、绕过前置核验的执行按钮、修改阈值与风险档位的写口、写死的动作清单。</li>
-            <li><b>审批是两步且由服务端裁决</b>：先领「审批回执」拿到命令摘要与有效期，再带口令提交批准；409 表示命令已变化，必须重新核对。</li>
-            <li><b>202 不是成功</b>：提交执行只代表已受理，终态只看后端的验证结果与结果码。</li>
-            <li><b>动作名单单点</b>：只来自注册表接口；未启用的动作照样可见并显示原因。</li>
-            <li><b>Agent 建议只读</b>：建议步骤只能预填草稿，不能直接执行；没有依据就写「暂无匹配动作」。</li>
+            <li><b>版式一比一还原目标图 4</b>：深色顶栏 → 左侧图标栏 → 左「目录 / 状态树」→ 中「总览 Tiles + 计划详情（页签）」→ 右「Agentic SRE 对话栏」。</li>
+            <li><b>左树</b>＝修复计划状态树：业务域 → 计划；色块＝状态（红 待审批 / 已升级，橙 已批准 / 执行中，绿 已解决）。点计划节点会同步中栏详情与右栏对话上下文。</li>
+            <li><b>中栏 Tiles</b>＝修复计划队列 + 状态时间线色带；点 tile 切换计划。详情五个页签：概览 / 前置条件 / 差异预览 / 审批与执行 / 审计记录，字段全部来自后端已有读面。</li>
+            <li><b>右栏对话</b>＝Agentic SRE 只读问答（原型内为演示回复；真实实现要接后端只读诊断对话接口，当前为演示占位，⛔ 不冒充已接入）。对话不能直接执行修复。</li>
+            <li><b>审批口径不变</b>：先领审批回执再带口令批准、前置重验、202 不是成功、动作名单只来自注册表。动作目录 / 执行与审计 / 策略与工作流从左侧底栏与顶栏入口打开弹窗。</li>
+            <li><b>演示数据</b>：所有事件号、计划号、动作名、等待时长均为演示数据；后端没有的负责人等字段不造假。</li>
           </ol>
         </div>
-
-        <div class="page-head">
-          <div>
-            <h1 id="h-repairs">修复审批与执行中心</h1>
-            <p>把诊断结论变成受审批约束的动作：前置核验 → 两步审批 → 执行 → 独立验证，全程留痕。</p>
-          </div>
-          <div class="actions">
-            <button class="btn" data-act="rep-refresh"><svg class="ico"><use href="#i-refresh"/></svg>重新读取</button>
-            <button class="btn" data-act="rep-new"><svg class="ico"><use href="#i-plus"/></svg>人工起草计划</button>
-          </div>
-        </div>
-
-        <div class="tabs" role="tablist" aria-label="修复中心页签" data-note="1">
-          <button class="tab" role="tab" aria-selected="true" data-rtab="plans">审批队列 <span class="count">4</span></button>
-          <button class="tab" role="tab" aria-selected="false" data-rtab="actions">动作目录 <span class="count">20</span></button>
-          <button class="tab" role="tab" aria-selected="false" data-rtab="execs">执行与审计</button>
-          <button class="tab" role="tab" aria-selected="false" data-rtab="policy">策略与工作流</button>
-        </div>
-
-        <!-- 页签 1：审批队列 -->
-        <div class="tabpanel active" data-rpanel="plans">
-          <div class="grid g-4" style="margin-bottom:16px">
-            <div class="card kpi"><div class="label">待审批</div><div class="value num">2</div><div class="foot">最长已等待 00:47</div></div>
-            <div class="card kpi"><div class="label">已批准待执行</div><div class="value num">1</div><div class="foot">需先完成前置重验</div></div>
-            <div class="card kpi"><div class="label">执行中 / 验证中</div><div class="value num">1</div><div class="foot">终态由验证器裁决</div></div>
-            <div class="card kpi"><div class="label">失败 / 已升级</div><div class="value num">1</div><div class="foot">需人工介入</div></div>
-          </div>
-
-          <div class="grid g-work" style="align-items:start">
-            <!-- 左：计划队列 -->
-            <div class="card" data-note="2">
-              <div class="card-h"><div><h3>计划队列</h3><p>按状态与风险档位筛选</p></div></div>
-              <div class="card-b tight">
-                <div style="padding:10px 14px;border-bottom:1px solid var(--border-subtle);display:flex;gap:8px">
-                  <select class="select select-sm" id="planStatusSel" aria-label="计划状态" style="flex:1">
-                    <option value="">全部状态</option><option>待审批</option><option>已批准</option><option>执行中</option><option>已解决</option><option>已升级</option>
-                  </select>
-                  <select class="select select-sm" id="planRiskSel" aria-label="风险档位" style="flex:1">
-                    <option value="">全部档位</option><option>只读</option><option>低风险</option><option>需审批</option><option>永不自主</option>
-                  </select>
-                </div>
-                <ul id="planList" style="list-style:none;margin:0;padding:6px"></ul>
-              </div>
+        <div class="ev-app" id="repRoot">
+          <header class="ev-top">
+            <span class="ev-logo" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="11" fill="#2563eb"/><path d="M7 12a5 5 0 0 1 8.5-3.5M17 12a5 5 0 0 1-8.5 3.5" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="12" r="1.7" fill="#fff"/></svg></span>
+            <button class="ev-hamb" type="button" aria-label="菜单"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5"/></svg></button>
+            <span class="ev-title" id="h-repairs">修复审批与执行中心</span>
+            <div class="ev-top-search">
+              <svg class="ico"><use href="#i-search"/></svg>
+              <input id="repTopSearch" placeholder="搜索计划、动作、订单号…" aria-label="搜索计划、动作、订单号">
+              <kbd>⌘K</kbd>
             </div>
-
-            <!-- 中：计划详情 -->
-            <div class="stack" data-note="3">
-              <div id="planDetailBox"></div>
-
-              <div class="card">
-                <div class="card-h"><div><h3>审批与执行记录</h3><p>时间线只显示后端回传的事实</p></div></div>
-                <div class="card-b">
-                  <div class="tl">
-                    <div class="tl-item ok"><div class="t-head"><b>计划创建</b><span class="muted mono">22:41:10</span></div><div class="t-body">由诊断 #R-2041 起草草稿，人工确认后提交</div></div>
-                    <div class="tl-item warn"><div class="t-head"><b>等待审批</b><span class="muted mono">至今 00:47</span></div><div class="t-body">尚未领取审批回执</div></div>
-                    <div class="tl-item na"><div class="t-head"><b>前置重验</b><span class="muted">未执行</span></div><div class="t-body">批准后执行前必须重验</div></div>
-                    <div class="tl-item na"><div class="t-head"><b>执行</b><span class="muted">未执行</span></div><div class="t-body">提交后返回受理号，终态由验证器裁决</div></div>
-                    <div class="tl-item na"><div class="t-head"><b>独立验证</b><span class="muted">未执行</span></div><div class="t-body">重读订单状态、支付时间、金额、库存实扣</div></div>
-                  </div>
-                </div>
-              </div>
+            <div class="ev-top-right">
+              <button class="ev-top-add" type="button" data-act="rep-new" title="人工起草计划" aria-label="人工起草计划">+</button>
+              <button class="ev-top-bell" type="button" title="通知" aria-label="通知"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 6.5a4 4 0 0 1 8 0V10l1.2 1.5H2.8L4 10z"/><path d="M6.5 13a1.6 1.6 0 0 0 3 0"/></svg></button>
+              <button class="ev-top-views" type="button" data-act="rep-policy-open">视图 <span aria-hidden="true">▾</span></button>
+              <span class="ev-top-pill"><svg class="ico"><use href="#i-clock"/></svg>最近 24 小时</span>
             </div>
-
-            <!-- 右：审批与执行护栏 -->
-            <div class="stack" data-note="4">
-              <div class="card">
-                <div class="card-h"><div><h3>审批与执行</h3><p>门槛由服务端裁决，前端不替代</p></div></div>
-                <div class="card-b stack" style="gap:14px">
-                  <div class="section">
-                    <h4>第 1 步 · 领取审批回执</h4>
-                    <p class="muted" style="font-size:12px;margin-bottom:8px">回执里是服务端算出的命令摘要与有效期；命令变了回执就作废。</p>
-                    <button class="btn btn-sm" data-act="rep-challenge"><svg class="ico"><use href="#i-shield"/></svg>领取审批回执</button>
-                    <div id="challengeBox" style="margin-top:10px" hidden>
-                      <div class="ev" style="background:var(--link-bg);color:#1d4ed8"><svg class="ico"><use href="#i-info"/></svg><span>口令 <b class="mono" id="challengeToken">7K3M-9Q2X</b> · 有效期 <b class="num" id="challengeTtl">120</b> 秒</span></div>
-                    </div>
-                  </div>
-                  <div class="section">
-                    <h4>第 2 步 · 带口令提交批准</h4>
-                    <div class="row" style="margin-bottom:8px">
-                      <input class="input input-sm" style="flex:1" id="approveToken" placeholder="粘贴回执口令" aria-label="审批口令">
-                    </div>
-                    <div class="row">
-                      <button class="btn btn-primary btn-sm" data-act="rep-approve" disabled>带口令提交批准</button>
-                      <button class="btn btn-danger btn-sm" data-act="rep-reject">驳回</button>
-                    </div>
-                    <p class="muted" style="font-size:11px;margin-top:8px">驳回必须填原因，写进审计。</p>
-                  </div>
-                  <div class="section">
-                    <h4>第 3 步 · 前置重验与执行</h4>
-                    <div class="row wrap">
-                      <button class="btn btn-sm" data-act="rep-precheck" disabled title="批准后才能重验">请求前置重验</button>
-                      <button class="btn btn-sm" data-act="rep-dryrun" disabled title="批准后才能预览影响">读取影响预览</button>
-                      <button class="btn btn-primary btn-sm" data-act="rep-execute" disabled title="未批准、未重验">提交执行</button>
-                    </div>
-                    <p class="muted" style="font-size:11px;margin-top:8px">按钮置灰不是权限：423 锁定、审批有效性、幂等键、预算上限都由后端裁决。</p>
-                  </div>
-                  <div class="section">
-                    <h4>执行结果</h4>
-                    <div class="state" style="padding:16px 8px"><svg><use href="#i-clock"/></svg><b>尚无执行结果</b><p>提交执行后这里显示受理号与验证进度；终态只看验证结果与结果码。</p></div>
+          </header>
+          <div class="ev-body">
+            <nav class="ev-rail" aria-label="快捷导航">
+              <button type="button" title="运维总览" aria-label="运维总览"><svg class="ico"><use href="#i-home"/></svg></button>
+              <button type="button" title="异常事件" aria-label="异常事件" data-act="rep-open-incidents"><svg class="ico"><use href="#i-warn"/></svg></button>
+              <button type="button" title="诊断" aria-label="诊断" data-act="rep-open-diag"><svg class="ico"><use href="#i-cpu"/></svg></button>
+              <button type="button" title="修复计划" aria-label="修复计划" class="active"><svg class="ico"><use href="#i-shield"/></svg></button>
+              <button type="button" title="动作目录" aria-label="动作目录" data-act="rep-actions-open"><svg class="ico"><use href="#i-list"/></svg></button>
+              <button type="button" title="执行与审计" aria-label="执行与审计" data-act="rep-policy-open"><svg class="ico"><use href="#i-log"/></svg></button>
+              <button type="button" title="交易链路" aria-label="交易链路" data-act="rep-open-trace"><svg class="ico"><use href="#i-link"/></svg></button>
+              <span class="spacer"></span>
+              <button type="button" title="当前账号" aria-label="当前账号"><svg class="ico"><use href="#i-user"/></svg></button>
+            </nav>
+            <aside class="ev-contents" aria-label="计划目录">
+              <div class="ev-cont-tabs">
+                <span class="ev-cont-title">目录</span>
+                <button class="ev-ctab active" type="button">修复计划</button>
+                <button class="ev-ctab" type="button" data-act="rep-domain-all"><span class="ev-sq green"></span>生产（默认）</button>
+                <span class="ev-cdomain" id="repDomainChip">全部域</span>
+                <button class="ev-cadd" type="button" title="新增上下文" aria-label="新增上下文">+</button>
+              </div>
+              <div class="ev-tree-head">
+                <span class="ev-tree-title"><svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 2h8M2 5h8M2 8h8M2 11h8"/></svg>状态树（物理）</span>
+                <button class="ev-expand-all" type="button" data-act="rep-expand-all">展开全部</button>
+              </div>
+              <div class="ev-tree-search">
+                <svg class="ico"><use href="#i-search"/></svg>
+                <input id="repTreeSearch" placeholder="搜索计划树" aria-label="搜索计划树">
+              </div>
+              <ul class="ev-tree" id="repTree"></ul>
+              <button class="ev-tree-foot" type="button" data-act="rep-actions-open"><span class="ev-sq green"></span>全部业务域 <span class="ev-muted">· 其他 14 个动作</span> <span class="ev-info" aria-hidden="true">ⓘ</span></button>
+            </aside>
+            <main class="ev-main">
+              <div class="ev-main-toolbar">
+                <label class="ev-toggle"><input type="checkbox" id="repOnlyTriggered"> 只看需审批</label>
+                <span class="spacer"></span>
+                <button class="ev-tbicon" type="button" title="分享" aria-label="分享"><svg class="ico"><use href="#i-arrow"/></svg></button>
+                <button class="ev-tbicon" type="button" title="策略与工作流" aria-label="策略与工作流" data-act="rep-policy-open"><svg class="ico"><use href="#i-shield"/></svg></button>
+                <button class="ev-tbicon" type="button" title="更多" aria-label="更多">···</button>
+              </div>
+              <section class="ev-card ev-tiles" aria-label="修复总览">
+                <div class="ev-card-head"><h3>总览</h3></div>
+                <div class="ev-timeline-row"><span class="ev-tl-label">时间线</span><div class="ev-tl" id="repTimeline" aria-hidden="true"></div></div>
+                <div class="ev-tile-group">
+                  <h4 id="repTileTitle">修复计划</h4>
+                  <div class="ev-tiles-grid" id="repTiles"></div>
+                  <button class="ev-more" type="button" data-act="rep-actions-open">另 13 个动作 · 打开动作目录 <span class="ev-info" aria-hidden="true">ⓘ</span></button>
+                </div>
+              </section>
+              <section class="ev-card ev-details" aria-label="计划详情">
+                <div class="ev-dhead">
+                  <div class="ev-dcols" id="repMetaCols"></div>
+                  <div class="ev-dicons">
+                    <button class="ev-tbicon" type="button" title="打开关联事件" aria-label="打开关联事件" data-act="rep-open-incident"><svg class="ico"><use href="#i-arrow"/></svg></button>
+                    <button class="ev-tbicon" type="button" title="收起" aria-label="收起">×</button>
                   </div>
                 </div>
-              </div>
-
-              <div class="card" data-note="5">
-                <div class="card-h"><div><h3>Agent 建议（只读）</h3><p>来自诊断结论，不能直接执行</p></div></div>
-                <div class="card-b">
-                  <ol style="margin:0;padding-left:18px;font-size:12px;line-height:20px;color:var(--text-secondary)">
-                    <li>先确认通道查单结果为交易成功且金额逐分一致</li>
-                    <li>核对订单仍为待付款且未被软删</li>
-                    <li>对账动作按条件写，幂等键按订单固定</li>
-                    <li>执行后重读订单状态与支付时间</li>
-                  </ol>
-                  <div class="row" style="margin-top:10px">
-                    <button class="btn btn-sm" data-act="rep-prefill">填入计划参数</button>
-                    <button class="btn btn-text" data-act="goto-diag">看诊断依据</button>
+                <div class="ev-ehead">
+                  <span class="ev-badge ev-red" id="repBadge">待审批</span>
+                  <h2 id="repTitle">P-1187 · 支付对账</h2>
+                  <div class="ev-strip" id="repStrip" aria-label="计划状态时间线"></div>
+                </div>
+                <div class="ev-dtabs" role="tablist" aria-label="计划详情页签">
+                  <button class="ev-dtab" role="tab" aria-selected="true" data-etab="overview">概览</button>
+                  <button class="ev-dtab" role="tab" aria-selected="false" data-etab="pre">前置条件</button>
+                  <button class="ev-dtab" role="tab" aria-selected="false" data-etab="diff">差异预览</button>
+                  <button class="ev-dtab" role="tab" aria-selected="false" data-etab="approve">审批与执行</button>
+                  <button class="ev-dtab" role="tab" aria-selected="false" data-etab="audit">审计记录</button>
+                </div>
+                <div class="ev-dpanels">
+                  <div class="ev-dpanel active" data-epanel="overview"><div class="ev-metrics" id="repMetrics"></div></div>
+                  <div class="ev-dpanel" data-epanel="pre">
+                    <p class="ev-note">前置条件为「计划快照」；执行凭服务端前置重验结果，不凭这里的快照。</p>
+                    <ul class="ev-pre" id="repPreList"></ul>
+                    <div class="row" style="margin-top:10px;gap:8px">
+                      <button class="ev-btn" type="button" data-act="rep-precheck" disabled><svg class="ico"><use href="#i-shield"/></svg>请求前置重验</button>
+                      <span class="muted" style="font-size:11px" id="repPreResult">未执行</span>
+                    </div>
                   </div>
-                  <p class="muted" style="font-size:11px;margin-top:8px">建议只预填草稿；动作名只能来自注册表，没有匹配时显示「暂无匹配动作」。</p>
+                  <div class="ev-dpanel" data-epanel="diff">
+                    <div class="ev-cmdbox">
+                      <div class="ev-cmdhead"><span>命令摘要（服务端算出，只读）</span><span>指纹 <b class="mono" id="repDigest">9f2c41ab</b></span></div>
+                      <div class="mono" id="repCmd"></div>
+                    </div>
+                    <div class="table-wrap" style="margin-top:10px"><table class="t"><thead><tr><th>字段</th><th>当前值</th><th>执行后</th></tr></thead><tbody id="repDiffBody"></tbody></table></div>
+                    <div class="row" style="margin-top:10px;gap:8px">
+                      <button class="ev-btn" type="button" data-act="rep-dryrun" disabled>读取影响预览</button>
+                      <span class="muted" style="font-size:11px">这是预览，不是执行结果</span>
+                    </div>
+                  </div>
+                  <div class="ev-dpanel" data-epanel="approve">
+                    <div class="ev-steps">
+                      <div class="ev-step">
+                        <div class="ev-step-h"><b>1 · 领取审批回执</b><span class="muted">命令摘要与有效期由服务端算出，命令变了回执作废</span></div>
+                        <button class="ev-btn ev-btn-primary" type="button" data-act="rep-challenge"><svg class="ico"><use href="#i-shield"/></svg>领取审批回执</button>
+                        <div id="challengeBox" hidden style="margin-top:8px"><div class="ev-token">口令 <b class="mono" id="challengeToken">7K3M-9Q2X</b> · 有效期 <b class="num" id="challengeTtl">120</b> 秒</div></div>
+                      </div>
+                      <div class="ev-step">
+                        <div class="ev-step-h"><b>2 · 带口令提交批准</b><span class="muted">勾选框 / 弹窗确认不算审批，口令由服务端签发</span></div>
+                        <div class="row" style="gap:6px">
+                          <input class="input input-sm" id="approveToken" placeholder="粘贴审批回执口令" aria-label="审批口令" style="flex:1;min-width:0">
+                          <button class="ev-btn ev-btn-primary" type="button" data-act="rep-approve" disabled>带口令提交批准</button>
+                          <button class="ev-btn ev-btn-danger" type="button" data-act="rep-reject">驳回</button>
+                        </div>
+                        <p class="muted" style="font-size:11px;margin-top:4px">驳回必须填原因并写进审计。</p>
+                      </div>
+                      <div class="ev-step">
+                        <div class="ev-step-h"><b>3 · 前置重验与执行</b><span class="muted">423 锁定 / 审批有效性 / 幂等键 / 预算上限都由后端裁决</span></div>
+                        <div class="row wrap" style="gap:6px">
+                          <button class="ev-btn" type="button" data-act="rep-precheck" disabled>请求前置重验</button>
+                          <button class="ev-btn" type="button" data-act="rep-dryrun" disabled>读取影响预览</button>
+                          <button class="ev-btn ev-btn-primary" type="button" data-act="rep-execute" disabled>提交执行</button>
+                        </div>
+                      </div>
+                      <div class="ev-step">
+                        <div class="ev-step-h"><b>执行结果</b><span class="muted">202 不是成功；终态只看验证结果与结果码</span></div>
+                        <div class="ev-noresult" id="repExecResult">尚无执行结果。提交执行后这里显示受理号与验证进度。</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="ev-dpanel" data-epanel="audit"><div id="repAudit"></div></div>
+                </div>
+              </section>
+            </main>
+            <aside class="ev-sre" aria-label="Agentic SRE 对话">
+              <div class="ev-sre-head">
+                <b>MallOps Agentic SRE</b><span class="ev-beta">Beta</span>
+                <span class="spacer"></span>
+                <button class="ev-tbicon" type="button" title="收起" aria-label="收起对话">×</button>
+              </div>
+              <div class="ev-sre-body" id="repChatBody"></div>
+              <div class="ev-sre-foot">
+                <div class="ev-chat-chip" id="repChatChip"></div>
+                <div class="ev-chat-inputwrap">
+                  <textarea id="repChatInput" rows="2" placeholder="Ask me anything..." aria-label="向 Agent 提问"></textarea>
+                  <button class="ev-send" type="button" data-act="rep-chat-send" aria-label="发送"><svg class="ico"><use href="#i-send"/></svg></button>
+                </div>
+                <div class="ev-sre-ctl">
+                  <label>Agent <select aria-label="Agent 选择"><option>SRE</option><option>诊断分析</option></select></label>
+                  <label>LLM <select aria-label="模型选择"><option>OpenCode Go</option><option>DeepSeek V4.1</option></select></label>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 页签 2：动作目录 -->
-        <div class="tabpanel" data-rpanel="actions">
-          <div class="card">
-            <div class="filters">
-              <div class="field wide"><label for="act-kw">搜索动作</label><input class="input" id="act-kw" placeholder="动作名 / 目标对象"></div>
-              <div class="field"><label for="act-domain">业务域</label><select class="select" id="act-domain"><option value="">全部</option><option>订单交易</option><option>支付资金</option><option>库存履约</option><option>售后营销</option><option>消息链路</option></select></div>
-              <div class="field"><label for="act-risk">风险档位</label><select class="select" id="act-risk"><option value="">全部</option><option>只读</option><option>低风险</option><option>需审批</option><option>永不自主</option></select></div>
-              <div class="field"><label for="act-enable">启用状态</label><select class="select" id="act-enable"><option value="">全部</option><option>已启用</option><option>未启用</option></select></div>
-              <div class="btns"><span class="muted" style="font-size:12px;align-self:center">名单只来自注册表接口 · 未启用动作照样可见</span></div>
-            </div>
-            <div class="table-wrap">
-              <table class="t"><thead><tr>
-                <th>动作</th><th style="width:92px">业务域</th><th style="width:96px">风险档位</th><th style="width:92px">成熟度</th>
-                <th style="width:92px">启用</th><th>目标对象</th><th style="width:92px">需审批</th><th style="width:120px">操作</th>
-              </tr></thead><tbody id="actBody"></tbody></table>
-            </div>
-          </div>
-        </div>
-
-        <!-- 页签 3：执行与审计 -->
-        <div class="tabpanel" data-rpanel="execs">
-          <div class="grid g-2" style="align-items:start">
-            <div class="card">
-              <div class="card-h"><div><h3>执行记录</h3><p>只读；状态不等于结论</p></div><div class="spacer"></div>
-                <select class="select select-sm" aria-label="执行状态"><option>全部状态</option><option>执行中</option><option>验证中</option><option>已验证</option><option>失败</option><option>已升级</option></select></div>
-              <div class="table-wrap"><table class="t"><thead><tr>
-                <th>执行号</th><th>动作</th><th style="width:92px">状态</th><th style="width:96px">验证结果</th><th style="width:110px">结果码</th><th style="width:120px">开始时间</th><th style="width:96px">操作</th>
-              </tr></thead><tbody id="execBody"></tbody></table></div>
-            </div>
-            <div class="card">
-              <div class="card-h"><div><h3>操作审计</h3><p>人工轨与服务轨分开显示</p></div><div class="spacer"></div>
-                <select class="select select-sm" aria-label="审计轨道"><option>全部</option><option>人工轨</option><option>服务轨</option></select></div>
-              <div class="card-b tight"><ul id="auditList" style="list-style:none;margin:0;padding:0"></ul></div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 页签 4：策略与工作流 -->
-        <div class="tabpanel" data-rpanel="policy">
-          <div class="grid g-2" style="align-items:start">
-            <div class="card">
-              <div class="card-h"><div><h3>风险档位与执行边界</h3><p>只读回显；改阈值与改档位不在前端</p></div></div>
-              <div class="card-b stack" style="gap:12px">
-                <div class="table-wrap"><table class="t"><thead><tr><th style="width:110px">档位</th><th>含义</th><th style="width:120px">授权门槛</th></tr></thead>
-                  <tbody>
-                    <tr><td><span class="tag">只读</span></td><td>只检测与诊断，不提供执行档</td><td>无需审批</td></tr>
-                    <tr><td><span class="tag link">低风险</span></td><td>可自动执行，但有幂等与预算上限</td><td>免审批</td></tr>
-                    <tr><td><span class="tag warning">需审批</span></td><td>必须人工两步审批后执行</td><td>两步审批</td></tr>
-                    <tr><td><span class="tag danger">永不自主</span></td><td>资金等价操作，永不自动执行</td><td>禁止自动</td></tr>
-                  </tbody></table></div>
-                <dl class="kv">
-                  <dt>审批有效期</dt><dd class="num">300 秒</dd>
-                  <dt>单计划预算上限</dt><dd class="num">1 次执行</dd>
-                  <dt>执行锁</dt><dd>按目标对象加锁，重复提交返回 423</dd>
-                </dl>
-                <div class="banner"><svg class="ico"><use href="#i-info"/></svg><span>以上为演示读数；真实阈值以服务端下发为准，前端不提供写口。</span></div>
-              </div>
-            </div>
-            <div class="card">
-              <div class="card-h"><div><h3>跨域工作流</h3><p>每一步仍走审批；票只放内存</p></div><div class="spacer"></div>
-                <button class="btn btn-sm" data-act="wf-new"><svg class="ico"><use href="#i-plus"/></svg>新建工作流</button></div>
-              <div class="card-b tight"><ul id="wfList" style="list-style:none;margin:0;padding:0"></ul></div>
-            </div>
+            </aside>
           </div>
         </div>
       </section>
@@ -1350,48 +1626,14 @@ body.annot [data-note]{position:relative}
     '12h': { label: '最近 12 小时', labels: ['12:00', '14:00', '16:00', '18:00', '20:00', '22:00', '00:00'], critical: [3, 3, 3, 5, 4, 14, 7], high: [5, 5, 5, 8, 6, 20, 12], medium: [8, 8, 8, 12, 10, 18, 13] }
   };
 
-  var runs = [
-    { id: '#R-2041', inc: 'INC-20261215-3K7Q9W2M', status: '进行中', tone: 'link', start: '22:40:23', dur: '00:38', steps: 6 },
-    { id: '#R-2038', inc: 'INC-20261215-7H2M4C8D', status: '已完成', tone: 'success', start: '22:19:02', dur: '01:12', steps: 9 },
-    { id: '#R-2031', inc: 'INC-20261215-2W8X3Z7K', status: '已完成', tone: 'success', start: '21:46:10', dur: '00:54', steps: 7 },
-    { id: '#R-2019', inc: 'INC-20261215-8L4B6N1J', status: '证据不足', tone: 'warning', start: '19:10:44', dur: '02:05', steps: 5 },
-    { id: '#R-2012', inc: 'INC-20261215-1C7V5M9S', status: '已取消', tone: '', start: '18:33:00', dur: '00:21', steps: 2 }
-  ];
-  var graphNodes = [
-    { id: 'entry', kind: 'entry', kindText: '入口', title: '诊断任务', meta: ['事件 INC-…9W2M', '5 域派单'], x: 80, y: 220, pct: 100 },
-    { id: 'a', kind: 'agent', kindText: 'Agent', title: '订单交易', meta: ['3 工具', '00:21'], x: 270, y: 60, pct: 60 },
-    { id: 'b', kind: 'agent', kindText: 'Agent', title: '支付资金', meta: ['3 工具', '00:38'], x: 270, y: 140, pct: 100 },
-    { id: 'c', kind: 'agent', kindText: 'Agent', title: '库存履约', meta: ['3 工具', '00:14'], x: 270, y: 220, pct: 40 },
-    { id: 'd', kind: 'agent', kindText: 'Agent', title: '售后营销', meta: ['5 工具', '—'], x: 270, y: 300, pct: 0 },
-    { id: 'e', kind: 'agent', kindText: 'Agent', title: '消息链路', meta: ['4 工具', '00:09'], x: 270, y: 380, pct: 25 },
-    { id: 't1', kind: 'tool', kindText: '工具', title: 'order_snapshot', meta: ['db_readonly', '12ms'], x: 520, y: 60, pct: 30 },
-    { id: 't2', kind: 'tool', kindText: '工具', title: 'active_pay_query', meta: ['portal-payments', '1.1s'], x: 520, y: 140, pct: 90 },
-    { id: 't3', kind: 'tool', kindText: '工具', title: 'stock_snapshot', meta: ['db_readonly', '8ms'], x: 520, y: 220, pct: 20 },
-    { id: 't4', kind: 'tool', kindText: '工具', title: 'trade_events', meta: ['portal-trade-events', '320ms'], x: 520, y: 380, pct: 45 },
-    { id: 'm1', kind: 'model', kindText: '模型', title: '协调器', meta: ['派单 + 补查', '2 次调用'], x: 760, y: 120, pct: 70 },
-    { id: 'm2', kind: 'model', kindText: '检索', title: 'search_runbook', meta: ['es', '命中 2 条'], x: 760, y: 320, pct: 50 },
-    { id: 'ev', kind: 'evidence', kindText: '证据', title: '证据账', meta: ['已写 4 条', '缺 1 条'], x: 940, y: 220, pct: 80 }
-  ];
-  var graphEdges = [
-    ['entry', 'a'], ['entry', 'b'], ['entry', 'c'], ['entry', 'd'], ['entry', 'e'],
-    ['a', 't1'], ['b', 't2'], ['c', 't3'], ['e', 't4'],
-    ['b', 'm1'], ['a', 'm1'], ['d', 'm2'], ['t1', 'ev'], ['t2', 'ev'], ['t3', 'ev'], ['t4', 'ev'], ['m1', 'ev']
-  ];
-  var steps = [
-    { id: 's1', node: 'entry', role: '协调器', what: '解析事件类型 → 命中场景「支付与订单金额不符」', dur: '00:02', st: 'ok', io: [['输入', '事件类型 PAY_ORDER_MISMATCH · 订单 202612150100000031'], ['输出', '必派域：支付资金；允许扩派：订单交易、消息链路']] },
-    { id: 's2', node: 'b', role: '支付资金', what: '调用 active_pay_query 查通道', dur: '01:06', st: 'ok', io: [['输入', 'order_id=9000031'], ['输出', 'TRADE_SUCCESS · 金额 199.00 · 交易时间 22:31:38']] },
-    { id: 's3', node: 't1', role: '工具', what: '调用 order_snapshot 读订单快照', dur: '00:01', st: 'ok', io: [['输入', 'order_id=9000031'], ['输出', 'status=0 · payment_time=NULL · pay_amount=199.00']] },
-    { id: 's4', node: 'e', role: '消息链路', what: '调用 trade_events 查消息尝试', dur: '00:09', st: 'ok', io: [['输入', 'order_id=9000031'], ['输出', '无支付回调消息；订单消息 2 次投递均成功']] },
-    { id: 's5', node: 'm2', role: '检索', what: 'search_runbook 查处置手册', dur: '00:04', st: 'ok', io: [['输入', '支付回调丢失 对账'], ['输出', '命中 2 条（BM25 排序值 7.42 / 5.10）']] },
-    { id: 's6', node: 'd', role: '售后营销', what: '调用 coupon_state 查券状态', dur: '—', st: 'run', io: [['输入', 'order_id=9000031'], ['输出', '进行中…']] },
-    { id: 's7', node: 'c', role: '库存履约', what: '调用 stock_snapshot 超时', dur: '05:00', st: 'fail', io: [['输入', 'sku_id=229'], ['输出', 'tool-timeout（已按失败事实继续，不整单崩）']] }
-  ];
-
   var plans = [
-    { id: 'P-1187', action: 'reconcile_order_payment', name: '支付对账', risk: '需审批', riskTone: 'warning', status: '待审批', stTone: 'warning', target: '202612150100000031', inc: 'INC-20261215-3K7Q9W2M', run: '#R-2041', wait: '00:47', why: '通道已扣款，本地未入账', what: '按通道查单结果补一次支付入账（条件写：status=0 且未删除）', params: 'order_id=9000031 · amount=199.00', idem: 'order:9000031:reconcile_payment', cmd: 'UPDATE oms_order SET status=1, payment_time=NOW() WHERE id=9000031 AND status=0 AND delete_status=0', digest: '9f2c41ab', diff: [['订单状态 status', '0 待付款', '1 待发货'], ['支付时间 payment_time', 'NULL', '执行时刻'], ['实付金额 pay_amount', '199.00', '199.00（不变）']], pre: ['订单存在且未删除', '订单状态为待付款', '通道查单返回交易成功', '通道金额与订单实付逐分一致', '事实有效期不超过 60 秒'] },
-    { id: 'P-1184', action: 'reconcile_stock_lock_ledger', name: '库存锁定对账', risk: '需审批', riskTone: 'warning', status: '已解决', stTone: 'success', target: 'SKU 229', inc: 'INC-20261215-7H2M4C8D', run: '#R-2038', wait: '—', why: '锁定账与在途订单不一致', what: '按在途订单重算锁定量并回写（目标值由写口重算，运维不指定数值）', params: 'sku_id=229', idem: 'sku:229:lock_ledger', cmd: 'UPDATE pms_sku_stock SET lock_stock = <按在途重算> WHERE sku_id=229', digest: '41ab77c2', diff: [['锁定量 lock_stock', '5', '0（按在途重算）'], ['可售库存', '不变', '不变']], pre: ['SKU 存在', '在途订单集合已取出', '证据行 98 / 102 硬跳（不净化历史脏值）'] },
-    { id: 'P-1180', action: 'return_coupon_by_order', name: '按订单退券', risk: '低风险', riskTone: 'link', status: '已批准', stTone: 'link', target: '202612140100000412', inc: 'INC-20261215-2W8X3Z7K', run: '#R-2031', wait: '—', why: '退款成功但券未归还', what: '把该订单占用的券状态改回未使用', params: 'order_id=9000412', idem: 'order:9000412:coupon_return', cmd: 'UPDATE sms_coupon_history SET use_status=0 WHERE order_id=9000412', digest: 'c0de55a1', diff: [['券状态 use_status', '1 已使用', '0 未使用'], ['券可用数量', '92', '93']], pre: ['订单存在且退款已成功', '该订单确有占用券'] },
-    { id: 'P-1172', action: 'reconcile_refund_status', name: '退款状态对账', risk: '需审批', riskTone: 'warning', status: '已升级', stTone: 'danger', target: '202612140100000388', inc: 'INC-20261215-8L4B6N1J', run: '#R-2019', wait: '—', why: '退款结果未知，通道查不到', what: '按幂等号向通道查询并回填退款状态', params: 'apply_id=388', idem: 'apply:388:refund_status', cmd: 'UPDATE oms_order_return_apply SET refund_status=1 WHERE id=388 AND refund_status=0', digest: '77d1e0b4', diff: [['退款状态 refund_status', '0 处理中', '1 已退款'], ['退款时间', 'NULL', '执行时刻']], pre: ['售后单存在', '通道查单返回成功', '幂等号在位'] }
+    { id: 'P-1187', action: 'reconcile_order_payment', name: '支付对账', domain: '订单交易', evTone: 'red', risk: '需审批', riskTone: 'warning', status: '待审批', stTone: 'warning', wait: '00:47', target: '202612150100000031', inc: 'INC-20261215-3K7Q9W2M', run: '#R-2041', why: '通道已扣款，本地未入账', what: '按通道查单结果补一次支付入账（条件写：status=0 且未删除）', params: 'order_id=9000031 · amount=199.00', idem: 'order:9000031:reconcile_payment', cmd: 'UPDATE oms_order SET status=1, payment_time=NOW() WHERE id=9000031 AND status=0 AND delete_status=0', digest: '9f2c41ab', diff: [['订单状态 status', '0 待付款', '1 待发货'], ['支付时间 payment_time', 'NULL', '执行时刻'], ['实付金额 pay_amount', '199.00', '199.00（不变）']], pre: ['订单存在且未删除', '订单状态为待付款', '通道查单返回交易成功', '通道金额与订单实付逐分一致', '事实有效期不超过 60 秒'], progress: 0 },
+    { id: 'P-1184', action: 'reconcile_stock_lock_ledger', name: '库存锁定对账', domain: '库存履约', evTone: 'green', risk: '需审批', riskTone: 'warning', status: '已解决', stTone: 'success', wait: '—', target: 'SKU 229', inc: 'INC-20261215-7H2M4C8D', run: '#R-2038', why: '锁定账与在途订单不一致', what: '按在途订单重算锁定量并回写（目标值由写口重算，运维不指定数值）', params: 'sku_id=229', idem: 'sku:229:lock_ledger', cmd: 'UPDATE pms_sku_stock SET lock_stock = <按在途重算> WHERE sku_id=229', digest: '41ab77c2', diff: [['锁定量 lock_stock', '5', '0（按在途重算）'], ['可售库存', '不变', '不变']], pre: ['SKU 存在', '在途订单集合已取出', '证据行 98 / 102 硬跳（不净化历史脏值）'], progress: 100 },
+    { id: 'P-1180', action: 'return_coupon_by_order', name: '按订单退券', domain: '售后营销', evTone: 'amber', risk: '低风险', riskTone: 'link', status: '已批准', stTone: 'link', wait: '—', target: '202612140100000412', inc: 'INC-20261215-2W8X3Z7P', run: '#R-2031', why: '退款成功但券未归还', what: '把该订单占用的券状态改回未使用', params: 'order_id=9000412', idem: 'order:9000412:coupon_return', cmd: 'UPDATE sms_coupon_history SET use_status=0 WHERE order_id=9000412', digest: 'c0de55a1', diff: [['券状态 use_status', '1 已使用', '0 未使用'], ['券可用数量', '92', '93']], pre: ['订单存在且退款已成功', '该订单确有占用券'], progress: 35 },
+    { id: 'P-1172', action: 'reconcile_refund_status', name: '退款状态对账', domain: '支付资金', evTone: 'red', risk: '需审批', riskTone: 'warning', status: '已升级', stTone: 'danger', wait: '—', target: '202612140100000388', inc: 'INC-20261215-8L4B6N1J', run: '#R-2019', why: '退款结果未知，通道查不到', what: '按幂等号向通道查询并回填退款状态', params: 'apply_id=388', idem: 'apply:388:refund_status', cmd: 'UPDATE oms_order_return_apply SET refund_status=1 WHERE id=388 AND refund_status=0', digest: '77d1e0b4', diff: [['退款状态 refund_status', '0 处理中', '1 已退款'], ['退款时间', 'NULL', '执行时刻']], pre: ['售后单存在', '通道查单返回成功', '幂等号在位'], progress: 50 },
+    { id: 'P-1168', action: 'restore_order_visibility', name: '订单可见性恢复', domain: '订单交易', evTone: 'green', risk: '需审批', riskTone: 'warning', status: '已解决', stTone: 'success', wait: '—', target: '202612150100000008', inc: 'INC-20261214-6G3H8T2Y', run: '#R-2008', why: '已支付订单被误软删', what: '恢复被误软删的进行中订单可见性', params: 'order_id=9000008', idem: 'order:9000008:restore_visibility', cmd: 'UPDATE oms_order SET delete_status=0 WHERE id=9000008 AND delete_status=1', digest: '77f0447d', diff: [['删除标记 delete_status', '1 已删除', '0 正常']], pre: ['订单存在', '订单处于进行中状态', '反向门校验通过'], progress: 100 },
+    { id: 'P-1186', action: 'reconcile_coupon_quota', name: '优惠券配额对账', domain: '售后营销', evTone: 'amber', risk: '需审批', riskTone: 'warning', status: '执行中', stTone: 'link', wait: '—', target: 'sms_coupon.code=42', inc: 'INC-20261215-2W8X3Z7P', run: '#R-2031', why: '券配额与台账不一致', what: '按台账重算券配额并回写', params: 'coupon_id=42', idem: 'coupon:42:quota', cmd: 'UPDATE sms_coupon SET count = <按台账重算> WHERE id=42', digest: '91b7c0e2', diff: [['券余量 count', '91', '92']], pre: ['券存在', '台账可读', '无进行中的券占用'], progress: 60 },
+    { id: 'P-1159', action: 'replay_es_sync_failure', name: '索引失败账重放', domain: '消息链路', evTone: 'green', risk: '低风险', riskTone: 'link', status: '已解决', stTone: 'success', wait: '—', target: 'pms_es_sync_fail_log.id=52', inc: 'INC-20261214-5Q1W7E3R', run: '#R-1996', why: '搜索索引同步失败账积压', what: '重放失败账中的商品索引同步', params: 'limit=50', idem: 'es_fail:replay', cmd: 'POST /internal/es/product/replay (limit=50)', digest: '3c9f02aa', diff: [['失败账 PENDING', '12', '0']], pre: ['失败账存在 PENDING 记录', 'ES 可写'], progress: 100 }
   ];
 
   var actions = [
@@ -1508,7 +1750,14 @@ body.annot [data-note]{position:relative}
   var TITLES = { overview: '运维总览', incidents: '异常事件中心', diagnosis: 'Agent 诊断工作台', repairs: '修复审批与执行中心', trace: '交易链路与运行记录' };
   function openTab(name, tab) {
     if (!tab) return;
-    var map = { diagnosis: 'data-dtab', repairs: 'data-rtab', trace: 'data-ttab' }[name];
+    if (name === 'repairs') {
+      if (tab === 'actions') { openActionsModal(); return; }
+      if (tab === 'policy' || tab === 'workflows') { openPolicyModal(); return; }
+      var alias = { plans: 'overview', overview: 'overview', pre: 'pre', diff: 'diff', approve: 'approve', execs: 'audit', audit: 'audit' }[tab];
+      if (alias) repApplyTab(alias);
+      return;
+    }
+    var map = { diagnosis: 'data-dtab', trace: 'data-ttab' }[name];
     if (map) { var t = $('[' + map + '="' + tab + '"]'); if (t) t.click(); return; }
     if (name === 'incidents' && tab === 'detail') incidentDrawer(incidents[0].no);
     if (name === 'incidents' && tab === 'report') reportModal();
@@ -1522,6 +1771,7 @@ body.annot [data-note]{position:relative}
     openTab(name, tab);
     if (!quiet) history.replaceState(null, '', '#' + name + (tab ? ':' + tab : ''));
     window.scrollTo(0, 0);
+    if (name === 'diagnosis') setTimeout(function () { if (typeof fitTrCanvas === 'function') fitTrCanvas(); }, 0);
   }
   var current = 'incidents';
   $$('.nav-item').forEach(function (b) { b.addEventListener('click', function () { show(b.dataset.screen); }); });
@@ -1710,176 +1960,482 @@ body.annot [data-note]{position:relative}
     $$('.kebab').forEach(function (k) { k.setAttribute('aria-expanded', 'false'); });
   });
 
-  /* ---------------- 屏 2：Agent 诊断工作台 ---------------- */
-  var activeNode = null, zoom = 1, STAGE_W = 1040, STAGE_H = 420;
-  function fitCanvas() {
-    var vp = $('#agentViewport'); if (!vp) return;
-    var base = Math.min(1, vp.clientWidth / STAGE_W); if (!base || !isFinite(base)) base = 1;
-    var s = base * zoom;
-    $('#agentSizer').style.width = Math.round(STAGE_W * s) + 'px';
-    $('#agentSizer').style.height = Math.round(STAGE_H * s) + 'px';
-    $('#agentStage').style.transform = 'scale(' + s + ')';
-    $('#agentCanvas').style.height = Math.max(300, Math.round(STAGE_H * base) + 72) + 'px';
-  }
-  window.addEventListener('resize', fitCanvas);
-  function renderRuns() {
-    var kw = ($('#runFilter').value || '').trim().toLowerCase();
-    var rows = runs.filter(function (r) { return !kw || r.inc.toLowerCase().indexOf(kw) >= 0 || r.status.indexOf(kw) >= 0; });
-    $('#runList').innerHTML = rows.map(function (r, idx) {
-      return '<li><button class="nav-item" data-run="' + h(r.id) + '"' + (idx === 0 ? ' aria-current="page"' : '') + ' style="align-items:flex-start">' +
-        ico('cpu') + '<span style="min-width:0"><b class="mono" style="font-weight:600">' + h(r.id) + '</b> <span class="tag ' + r.tone + '" style="height:18px">' + h(r.status) + '</span>' +
-        '<span style="display:block;font-size:11px;color:var(--text-tertiary)" class="mono">' + h(r.inc) + '</span>' +
-        '<span style="display:block;font-size:11px;color:var(--text-tertiary)">' + h(r.start) + ' · 用时 ' + h(r.dur) + ' · ' + r.steps + ' 步</span></span></button></li>';
-    }).join('') || '<li><div class="state" style="padding:20px">' + ico('search') + '<b>没有匹配的运行</b><p>换个事件号或状态再试。</p></div></li>';
-  }
-  $('#runFilter').addEventListener('input', renderRuns);
-  $('#runList').addEventListener('click', function (e) {
-    var b = e.target.closest('[data-run]'); if (!b) return;
-    $$('#runList [data-run]').forEach(function (x) { x.removeAttribute('aria-current'); });
-    b.setAttribute('aria-current', 'page');
-    toast('已切换到运行 ' + b.dataset.run + '（演示：右侧整页会换成这次运行的图与步骤）');
-  });
+  /* ---------------- 屏 2：Agent 诊断工作台（对齐目标图 3：深色三栏追踪台） ---------------- */
+  var trActiveRun = '2041', trActiveNode = null, trZoom = 1, TR_W = 610, TR_H = 430;
+  var trRuns = [
+    { id: '2041', inc: 'INC-20261215-3K7Q9W2M', status: '已完成', steps: 20, age: '刚刚', model: 'deepseek-v4.1-flash', start: '22:40:23', finish: '22:40:27', dur: '4.4s' },
+    { id: '2038', inc: 'INC-20261215-7H2M4C8D', status: '已完成', steps: 67, age: '5 小时前', model: 'deepseek-v4.1-flash', start: '17:45:10', finish: '17:46:22', dur: '72s' }
+  ];
+  var trNodes = [
+    { id: 'load', kind: 'chain', label: 'load_incident', x: 58, y: 72, w: 116, cnt: 1 },
+    { id: 'coord', kind: 'chain', label: 'coordinate', x: 58, y: 172, w: 116, cnt: 1 },
+    { id: 'analyze', kind: 'chain', label: 'analyze', x: 58, y: 272, w: 116, cnt: 1 },
+    { id: 'plan', kind: 'chain', label: 'plan_draft', x: 58, y: 366, w: 116, cnt: 1 },
+    { id: 'agB', kind: 'agent', label: '支付资金 B', x: 198, y: 96, w: 84, cnt: 3 },
+    { id: 'agA', kind: 'agent', label: '订单交易 A', x: 198, y: 206, w: 84, cnt: 1 },
+    { id: 'agE', kind: 'agent', label: '消息链路 E', x: 198, y: 316, w: 84, cnt: 1 },
+    { id: 'tPay', kind: 'tool', label: 'active_pay_query', x: 372, y: 62, w: 140, cnt: 1 },
+    { id: 'tPF', kind: 'tool', label: 'payment_facts', x: 372, y: 136, w: 140, cnt: 1 },
+    { id: 'tOS', kind: 'tool', label: 'order_snapshot', x: 372, y: 210, w: 140, cnt: 2 },
+    { id: 'tTE', kind: 'tool', label: 'trade_events', x: 372, y: 284, w: 140, cnt: 1 },
+    { id: 'tRB', kind: 'tool', label: 'search_runbook', x: 372, y: 358, w: 140, cnt: 1 },
+    { id: 'model', kind: 'model', label: 'deepseek-v4.1-flash', x: 528, y: 314, w: 140, cnt: null }
+  ];
+  var trEdges = [
+    { a: 'load', b: 'coord', label: '×1' },
+    { a: 'coord', b: 'analyze', label: '×1' },
+    { a: 'analyze', b: 'plan', label: '×1' },
+    { a: 'coord', b: 'agB', label: '×1' },
+    { a: 'coord', b: 'agA', label: '×1' },
+    { a: 'coord', b: 'agE', label: '×1' },
+    { a: 'agB', b: 'tPay', label: '×1' },
+    { a: 'agB', b: 'tPF', label: '×1' },
+    { a: 'agB', b: 'tOS', label: '×1' },
+    { a: 'agA', b: 'tOS', label: '×1' },
+    { a: 'agE', b: 'tTE', label: '×1' },
+    { a: 'analyze', b: 'tRB', label: '×1' },
+    { a: 'analyze', b: 'model', dashed: true },
+    { a: 'plan', b: 'model', dashed: true }
+  ];
+  var trSteps = [
+    { id: 'st1', type: 'RUN', tcls: 'run', time: '22:40:23.120', name: 'run_queued', line: 'run_queued: 运行已入队 · run_id=2041 · 等待 worker 领取', sub: 'RUN_START · event=run_queued', detail: '{"event":"run_queued","runId":2041,"seq":1}', node: '' },
+    { id: 'st2', type: 'CHAIN', tcls: 'chain', time: '22:40:23.612', name: 'load_incident', line: 'node_started → node_completed: 加载事件 INC-20261215-3K7Q9W2M', sub: 'NODE · 0.36s · load_incident', detail: 'node=load_incident · status=completed', node: 'load' },
+    { id: 'st3', type: 'CHAIN', tcls: 'chain', time: '22:40:24.008', name: 'coordinate', line: '场景 PAY_ORDER_MISMATCH · 必派域 B · 允许扩派 A / E', sub: 'NODE · 0.40s · 产出 3 个调查任务', detail: 'node=coordinate · task_plan.kind=dispatch · tasks=b-1,a-1,e-1', node: 'coord' },
+    { id: 'st4', type: 'AGENT', tcls: 'agent', time: '22:40:24.210', name: 'coordinator → 支付资金 B', line: '派单：支付域核验（场景必派）· task=b-1', sub: 'DISPATCH · kind=dispatch · agent.started role=INVESTIGATOR', detail: 'agent.handoff from=coordinator to=B objective=支付域核验（场景必派）', node: 'agB' },
+    { id: 'st5', type: 'TOOL', tcls: 'tool', time: '22:40:24.900', name: 'active_pay_query', line: 'tool.completed: TRADE_SUCCESS · 金额 199.00', sub: '640ms · portal-payments · 证据 E-7712', detail: 'tool=active_pay_query params={"order_id":9000031} ok=true attempts=1 dependency=portal-payments evidence_id=7712', node: 'tPay' },
+    { id: 'st6', type: 'TOOL', tcls: 'tool', time: '22:40:25.080', name: 'db_readonly:payment_facts', line: '2 行支付事实（订单 9000031）', sub: '45ms · db · 证据 E-7713', detail: 'tool=db_readonly:payment_facts params={"order_id":9000031} ok=true ms=45 dependency=db evidence_id=7713', node: 'tPF' },
+    { id: 'st7', type: 'TOOL', tcls: 'tool', time: '22:40:25.340', name: 'db_readonly:order_snapshot', line: 'status=0 · payment_time=NULL · pay_amount=199.00', sub: '12ms · db · 证据 E-7714', detail: 'tool=db_readonly:order_snapshot params={"order_id":9000031} ok=true ms=12 dependency=db evidence_id=7714', node: 'tOS' },
+    { id: 'st8', type: 'EVIDENCE', tcls: 'evidence', time: '22:40:25.490', name: 'evidence.added #E-7712', line: '证据 E-7712 · PAY_CHANNEL · AUTHORITATIVE', sub: 'summary: 通道查单返回 TRADE_SUCCESS', detail: 'evidenceId=7712 sourceType=PAY_CHANNEL trustLevel=AUTHORITATIVE', node: 'agB' },
+    { id: 'st9', type: 'AGENT', tcls: 'agent', time: '22:40:25.650', name: '支付资金 B 完成', line: 'agent.completed: DONE · 核验完成', sub: 'duration_ms=1440 · tool_calls=3 · evidence=3', detail: 'agent_id=B status=DONE summary=核验完成', node: 'agB' },
+    { id: 'st10', type: 'AGENT', tcls: 'agent', time: '22:40:25.700', name: 'coordinator → 订单交易 A', line: '派单：订单域核验（扩派）· task=a-1', sub: 'DISPATCH · kind=dispatch', detail: 'agent.handoff from=coordinator to=A objective=订单域核验（扩派）', node: 'agA' },
+    { id: 'st11', type: 'TOOL', tcls: 'tool', time: '22:40:25.930', name: 'db_readonly:order_snapshot', line: 'status=0 · create_time=22:31:02 · source_type=00', sub: '10ms · db · 证据 E-7715', detail: 'tool=db_readonly:order_snapshot params={"order_id":9000031} ok=true ms=10 dependency=db evidence_id=7715', node: 'tOS' },
+    { id: 'st12', type: 'AGENT', tcls: 'agent', time: '22:40:26.020', name: '订单交易 A 完成', line: 'agent.completed: DONE · 核验完成', sub: 'duration_ms=320 · tool_calls=1', detail: 'agent_id=A status=DONE', node: 'agA' },
+    { id: 'st13', type: 'AGENT', tcls: 'agent', time: '22:40:26.050', name: 'coordinator → 消息链路 E', line: '派单：消息域核验（扩派）· task=e-1', sub: 'DISPATCH · kind=dispatch', detail: 'agent.handoff from=coordinator to=E objective=消息域核验（扩派）', node: 'agE' },
+    { id: 'st14', type: 'TOOL', tcls: 'tool', time: '22:40:26.280', name: 'trade_events', line: '订单消息 2 次投递均成功；无支付回调消息', sub: '320ms · portal-trade-events · 证据 E-7716', detail: 'tool=trade_events params={"order_id":9000031} ok=true ms=320 dependency=portal-trade-events evidence_id=7716', node: 'tTE' },
+    { id: 'st15', type: 'AGENT', tcls: 'agent', time: '22:40:26.420', name: '消息链路 E 完成', line: 'agent.completed: DONE · 核验完成', sub: 'duration_ms=370 · tool_calls=1', detail: 'agent_id=E status=DONE', node: 'agE' },
+    { id: 'st16', type: 'CHAIN', tcls: 'chain', time: '22:40:26.700', name: 'analyze', line: 'analyst: hypothesis_updated H1 supported · 通道已扣款本地未入账', sub: 'NODE · evidence E-7712 / E-7714', detail: 'node=analyze · hypotheses=3 · missing_evidence=1', node: 'analyze' },
+    { id: 'st17', type: 'HYP', tcls: 'hyp', time: '22:40:26.880', name: 'hypothesis_updated H1', line: 'H1 → supported：通道已扣款，本地未入账', sub: 'H2 unknown · H3 refuted', detail: 'hypothesis_updated id=H1 state=supported', node: 'analyze' },
+    { id: 'st18', type: 'CHAIN', tcls: 'chain', time: '22:40:27.200', name: 'plan_draft', line: 'planner: 推荐动作 reconcile_order_payment（风险 L2 需审批）', sub: 'NODE · repair_plan_created', detail: 'node=plan_draft · recommended_action=reconcile_order_payment · risk_hint=L2', node: 'plan' },
+    { id: 'st19', type: 'TOOL', tcls: 'tool', time: '22:40:27.420', name: 'search_runbook', line: '命中 2 条（BM25 排序值 7.42 / 5.10）', sub: '88ms · es · 手册只作背景知识', detail: 'tool=search_runbook params={"query":"支付回调丢失 对账"} ok=true ms=88 dependency=es', node: 'tRB' },
+    { id: 'st20', type: 'RUN', tcls: 'run', time: '22:40:27.560', name: 'run_completed', line: 'run_completed: status=DONE · model_version=deepseek-v4.1-flash', sub: 'RUN_END · 总耗时 4.4s · 逐次 LLM 调用未采集', detail: '{"event":"run_completed","runId":2041,"status":"DONE","modelVersion":"deepseek-v4.1-flash"}', node: '' }
+  ];
 
-  function nodeById(id) { return graphNodes.filter(function (n) { return n.id === id; })[0]; }
-  function renderGraph() {
-    var stage = $('#agentStage'), edges = $('#agentEdges');
-    $$('.node', stage).forEach(function (n) { n.remove(); });
-    var W = STAGE_W, Hh = STAGE_H;
-    edges.setAttribute('viewBox', '0 0 ' + W + ' ' + Hh);
-    edges.innerHTML = graphEdges.map(function (e) {
-      var a = nodeById(e[0]), b = nodeById(e[1]); if (!a || !b) return '';
-      var mx = (a.x + b.x) / 2;
-      var cls = 'edge' + (activeNode && (e[0] === activeNode || e[1] === activeNode) ? ' hot' : '') + (e[0] === 'c' || e[1] === 'c' ? ' err' : '');
-      return '<path class="' + cls + '" d="M' + (a.x + 52) + ' ' + a.y + ' C ' + mx + ' ' + a.y + ', ' + mx + ' ' + b.y + ', ' + (b.x - 52) + ' ' + b.y + '"/>';
+  function trNode(id) { for (var i = 0; i < trNodes.length; i++) if (trNodes[i].id === id) return trNodes[i]; return null; }
+  function trRun() { for (var i = 0; i < trRuns.length; i++) if (trRuns[i].id === trActiveRun) return trRuns[i]; return trRuns[0]; }
+  function fitTrCanvas() {
+    var wrap = $('#trStageWrap'), stage = $('#trStage'); if (!wrap || !stage) return;
+    var bw = wrap.clientWidth - 6, bh = wrap.clientHeight - 4;
+    var base = Math.min(bw / TR_W, bh / TR_H, 1);
+    if (!base || !isFinite(base) || base <= 0) base = 0.8;
+    var s = base * trZoom;
+    var dx = Math.max(0, (bw - TR_W * s) / 2), dy = Math.max(0, (bh - TR_H * s) / 2);
+    stage.style.transform = 'scale(' + s + ')';
+    stage.style.left = dx + 'px'; stage.style.top = dy + 'px';
+  }
+  function renderTrRuns() {
+    var toneMap = { '已完成': 'ok', '运行中': 'run', '证据不足': 'warn', '失败': 'err', '已取消': '' };
+    var st = ($('#trRunStatus') && $('#trRunStatus').value) || '';
+    var kw = (($('#trSearch') && $('#trSearch').value) || '').trim().toLowerCase();
+    var rows = trRuns.filter(function (r) {
+      return (!st || r.status === st) && (!kw || r.id.indexOf(kw) >= 0 || r.inc.toLowerCase().indexOf(kw) >= 0 || r.status.indexOf(kw) >= 0);
+    });
+    var list = $('#trRunList'); if (!list) return;
+    list.innerHTML = rows.map(function (r) {
+      var cur = r.id === trActiveRun;
+      return '<div class="tr-run" role="button" tabindex="0" data-run="' + h(r.id) + '" aria-current="' + (cur ? 'true' : 'false') + '">' +
+        '<span class="tr-run-top"><i class="tr-run-dot ' + (toneMap[r.status] || '') + '"></i><span class="tr-run-id">#' + h(r.id) + '</span></span>' +
+        '<span class="tr-run-meta">' + r.steps + ' steps · ' + h(r.age) + '</span>' +
+        (cur ? '<span class="tr-run-acts"><button class="tr-mini" data-act="tr-copy" title="复制运行号">复制</button><button class="tr-mini" data-act="tr-export" title="后端未提供运行导出接口（演示占位）">导出</button><button class="tr-mini" disabled title="后端未提供删除运行接口">删除</button></span>' : '') +
+        '</div>';
+    }).join('') || '<div class="tr-empty">没有匹配的运行</div>';
+    $('#trRunCount').textContent = rows.length + ' runs';
+    var r0 = trRun();
+    if ($('#trRunTag')) $('#trRunTag').textContent = '(' + r0.inc + ' · run ' + r0.id + ')';
+    if ($('#trEvts')) $('#trEvts').textContent = r0.steps;
+    if ($('#trRunning')) $('#trRunning').textContent = trRuns.filter(function (x) { return x.status === '运行中'; }).length;
+  }
+  function renderTrTopology() {
+    var stage = $('#trStage'), svg = $('#trEdges'); if (!stage || !svg) return;
+    $$('.tr-node', stage).forEach(function (n) { n.remove(); });
+    $$('.tr-edge-tag', stage).forEach(function (n) { n.remove(); });
+    $$('.tr-empty', stage).forEach(function (n) { n.remove(); });
+    if (trActiveRun !== '2041') {
+      svg.innerHTML = '';
+      var msg = document.createElement('div');
+      msg.className = 'tr-empty';
+      msg.style.cssText = 'position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);width:80%';
+      msg.textContent = '演示原型只为运行 #2041 铺了完整拓扑；真实实现切换到该 run 时按它的事件流重建节点与边。';
+      stage.appendChild(msg);
+      return;
+    }
+    svg.setAttribute('viewBox', '0 0 ' + TR_W + ' ' + TR_H);
+    svg.innerHTML = trEdges.map(function (e) {
+      var a = trNode(e.a), b = trNode(e.b); if (!a || !b) return '';
+      var hot = trActiveNode && (e.a === trActiveNode || e.b === trActiveNode);
+      var cls = 'tr-edge' + (hot ? ' hot' : '') + (e.dashed ? ' dashed' : '');
+      if (Math.abs(a.x - b.x) < 12) {
+        var vy1 = a.y + 17, vy2 = b.y - 17;
+        return '<path class="' + cls + '" d="M' + a.x + ' ' + vy1 + ' L ' + a.x + ' ' + vy2 + '"/>';
+      }
+      var x1 = a.x + a.w / 2, y1 = a.y, x2 = b.x - b.w / 2, y2 = b.y, mx = (x1 + x2) / 2;
+      return '<path class="' + cls + '" d="M' + x1 + ' ' + y1 + ' C ' + mx + ' ' + y1 + ', ' + mx + ' ' + y2 + ', ' + x2 + ' ' + y2 + '"/>';
     }).join('');
-    graphNodes.forEach(function (n) {
+    trNodes.forEach(function (n) {
       var b = document.createElement('button');
-      b.className = 'node kind-' + n.kind + (n.id === 'c' || n.id === 't4' ? '' : '');
-      if (n.id === 's7' || n.id === 'c') { /* 失败节点用描边表示 */ }
+      b.type = 'button';
+      b.className = 'tr-node ' + n.kind;
       b.dataset.node = n.id;
-      b.setAttribute('aria-pressed', String(activeNode === n.id));
+      b.setAttribute('aria-pressed', String(trActiveNode === n.id));
       b.style.left = n.x + 'px'; b.style.top = n.y + 'px';
-      b.innerHTML = '<div class="n-kind">' + h(n.kindText) + '</div><div class="n-title">' + h(n.title) + '</div>' +
-        '<div class="n-meta">' + n.meta.map(function (m) { return '<span>' + h(m) + '</span>'; }).join('') + '</div>' +
-        '<div class="n-bar"><i style="width:' + n.pct + '%"></i></div>';
+      b.title = n.kind === 'model' ? 'run.model_version（逐次 LLM 调用 / token / 费用未采集）' : n.label;
+      b.innerHTML = '<span class="tr-shape">' + h(n.label) + '</span>' +
+        (n.cnt != null ? '<span class="tr-count">×' + n.cnt + '</span>' : '<span class="tr-count" style="color:var(--tr-amber);border-color:rgba(245,158,11,.4)">逐次未采集</span>');
       stage.appendChild(b);
     });
+    trEdges.forEach(function (e) {
+      if (!e.label) return;
+      var a = trNode(e.a), b = trNode(e.b); if (!a || !b) return;
+      var t = document.createElement('span');
+      t.className = 'tr-edge-tag';
+      if (Math.abs(a.x - b.x) < 12) { t.style.left = (a.x + 22) + 'px'; t.style.top = (((a.y + b.y) / 2)) + 'px'; }
+      else { t.style.left = ((a.x + b.x) / 2) + 'px'; t.style.top = (((a.y + b.y) / 2) - 8) + 'px'; }
+      t.textContent = e.label; stage.appendChild(t);
+    });
   }
-  $('#agentStage').addEventListener('click', function (e) {
-    var b = e.target.closest('.node'); if (!b) return;
-    activeNode = activeNode === b.dataset.node ? null : b.dataset.node;
-    renderGraph(); renderSteps();
-    var st = steps.filter(function (s) { return s.node === activeNode; })[0];
-    if (st) { var el = $('[data-step="' + st.id + '"]'); if (el) { el.classList.add('open'); el.scrollIntoView({ block: 'nearest' }); } }
-  });
-  function setZoom(v) { zoom = Math.max(0.6, Math.min(1.6, v)); fitCanvas(); }
-  function renderSteps() {
-    $('#diagSteps').innerHTML = steps.map(function (s) {
-      var tone = s.st === 'ok' ? 'success' : s.st === 'fail' ? 'danger' : 'link';
-      var label = s.st === 'ok' ? '成功' : s.st === 'fail' ? '失败' : '进行中';
-      return '<div class="step' + (activeNode === s.node ? ' hot' : '') + '" data-step="' + s.id + '">' +
-        '<button class="step-h" aria-expanded="false">' + ico('caret', 'caret') + '<span class="role">' + h(s.role) + '</span>' +
-        '<span class="what">' + h(s.what) + '</span><span class="tag ' + tone + '" style="height:18px">' + label + '</span><span class="dur">' + h(s.dur) + '</span></button>' +
-        '<div class="step-b"><dl class="io">' + s.io.map(function (p) { return '<dt>' + h(p[0]) + '</dt><dd class="mono">' + h(p[1]) + '</dd>'; }).join('') + '</dl></div></div>';
+  function renderTrSources() {
+    var groups = [
+      { src: 'db', tag: 'DB', label: '只读库（db）', tools: [['db_readonly:payment_facts', 1], ['db_readonly:order_snapshot', 2]] },
+      { src: 'portal-payments', tag: 'PAY', label: 'portal-payments', tools: [['active_pay_query', 1]] },
+      { src: 'portal-trade-events', tag: 'EVT', label: 'portal-trade-events', tools: [['trade_events', 1]] },
+      { src: 'es', tag: 'ES', label: '手册检索（es）', tools: [['search_runbook', 1]] }
+    ];
+    var body = $('#trSrcBody'); if (!body) return;
+    body.innerHTML = groups.map(function (g) {
+      return '<div class="tr-src-group" data-src="' + g.src + '"><div class="tr-src-gt"><span class="st">' + g.tag + '</span><span>' + h(g.label) + '</span></div>' +
+        g.tools.map(function (t) { return '<div class="tr-src-row"><span><i></i>' + h(t[0]) + '</span><b>' + t[1] + '</b></div>'; }).join('') + '</div>';
     }).join('');
   }
-  $('#diagSteps').addEventListener('click', function (e) {
-    var hd = e.target.closest('.step-h'); if (!hd) return;
-    var st = hd.closest('.step'); var open = st.classList.toggle('open');
-    hd.setAttribute('aria-expanded', String(open));
+  function renderTrSteps() {
+    var box = $('#trSteps'); if (!box) return;
+    if (trActiveRun !== '2041') {
+      box.innerHTML = '<div class="tr-empty">该运行（#' + h(trActiveRun) + '）演示原型未铺步骤；真实实现切到它时重放它的 SSE 事件流（' + trRun().steps + ' 步）。</div>';
+      var tb0 = $('#trEventBody'); if (tb0) tb0.innerHTML = '';
+      return;
+    }
+    var kw = ($('#trStepFilter') && $('#trStepFilter').value || '').trim().toLowerCase();
+    var rows = trSteps.filter(function (s) {
+      return !kw || (s.type + ' ' + s.name + ' ' + s.line + ' ' + s.sub).toLowerCase().indexOf(kw) >= 0;
+    });
+    box.innerHTML = rows.map(function (s) {
+      var hot = trActiveNode && s.node === trActiveNode;
+      return '<article class="tr-card' + (hot ? ' hot' : '') + '" data-step="' + h(s.id) + '">' +
+        '<div class="tr-card-head"><span class="tr-type ' + s.tcls + '">' + h(s.type) + '</span><span class="tr-time">' + h(s.time) + '</span>' +
+        '<span class="tr-name">' + h(s.name) + '</span><button class="tr-open" data-act="tr-open" aria-expanded="false">Open</button></div>' +
+        '<div class="tr-line">' + h(s.line) + '</div><div class="tr-sub">' + h(s.sub) + '</div>' +
+        '<div class="tr-detail">' + h(s.detail) + '</div></article>';
+    }).join('') || '<div class="tr-empty">没有匹配的步骤（过滤词：' + h(kw) + '）</div>';
+    var tb = $('#trEventBody');
+    if (tb) tb.innerHTML = trSteps.map(function (s, idx) {
+      return '<tr><td class="mono">' + (idx + 1) + '</td><td><span class="tr-type ' + s.tcls + '">' + h(s.type) + '</span></td><td class="mono">' + h(s.time) + '</td><td class="mono">' + h(s.name) + '</td><td class="sum">' + h(s.line) + '</td></tr>';
+    }).join('');
+  }
+  function renderTrSummary() {
+    var r = trRun();
+    if ($('#trRunTitle')) $('#trRunTitle').textContent = '运行 #R-' + r.id;
+    if ($('#trRunSub')) $('#trRunSub').textContent = '事件 ' + r.inc + ' · 状态 ' + r.status + ' · 模型 ' + r.model;
+    if ($('#trRunInfo')) $('#trRunInfo').innerHTML =
+      '<dt>运行号</dt><dd class="mono">#R-' + h(r.id) + '</dd><dt>事件</dt><dd class="mono">' + h(r.inc) + '</dd>' +
+      '<dt>状态</dt><dd>' + h(r.status) + '（DONE）</dd><dt>模型</dt><dd class="mono">' + h(r.model) + '</dd>' +
+      '<dt>开始 → 结束</dt><dd class="num">' + h(r.start) + ' → ' + h(r.finish || '—') + '</dd><dt>用时 / 事件数</dt><dd class="num">' + h(r.dur) + ' · ' + r.steps + ' 条</dd>';
+    if ($('#trHypList')) $('#trHypList').innerHTML = trActiveRun === '2041' ?
+      '<div class="hyp"><div class="h-head"><span class="tag success"><i class="dot"></i>supported</span><b>H1 支付回调丢失，订单停在待付款</b></div>' +
+      '<div class="ev">' + ico('check') + '<span>通道查单 TRADE_SUCCESS · 金额 199.00 逐分一致（证据 E-7712）</span></div>' +
+      '<div class="ev">' + ico('check') + '<span>订单快照 status=0 · payment_time 为空</span></div></div>' +
+      '<div class="hyp"><div class="h-head"><span class="tag"><i class="dot"></i>unknown</span><b>H2 回调到达但被幂等键误拒</b></div>' +
+      '<div class="ev missing">' + ico('info') + '<span>缺证据：支付回调原始接收记录（当前采集面没有）</span></div></div>' +
+      '<div class="hyp"><div class="h-head"><span class="tag danger"><i class="dot"></i>refuted</span><b>H3 金额不符导致入账失败</b></div>' +
+      '<div class="ev">' + ico('x') + '<span>通道金额与订单实付一致，不成立</span></div></div>'
+      : '<div class="tr-empty">演示原型只为运行 #2041 铺了结论；真实实现按该 run 的 hypotheses / diagnosis 回显。</div>';
+    if ($('#trMissing')) $('#trMissing').innerHTML = trActiveRun === '2041' ?
+      '<li>支付回调原始接收记录（missing_evidence）</li><li>回调消息在死信队列中的去向（待补查）</li>'
+      : '<li>演示数据未铺</li>';
+    if ($('#trNext')) $('#trNext').innerHTML = trActiveRun === '2041' ?
+      '<p style="font-size:12px;color:var(--tr-text-2);line-height:20px">推荐动作 <span class="mono">reconcile_order_payment</span>（风险 <b style="color:var(--tr-text)">L2 需审批</b>）· 置信度 <span class="num">0.78</span><br>只读结论；执行必须走修复审批与执行中心（前置核验 → 两步审批 → 执行 → 独立验证）。</p>'
+      : '<p style="font-size:12px;color:var(--tr-text-3)">演示数据未铺</p>';
+  }
+  function renderTrAll() {
+    renderTrRuns(); renderTrTopology(); renderTrSources(); renderTrSteps(); renderTrSummary(); fitTrCanvas();
+  }
+  if ($('#trRunList')) {
+    $('#trRunList').addEventListener('click', function (e) {
+      var act = e.target.closest('[data-act]');
+      if (act) { handleAct(act); return; }
+      var r = e.target.closest('[data-run]'); if (!r) return;
+      trActiveRun = r.dataset.run; trActiveNode = null; renderTrAll();
+    });
+    $('#trRunList').addEventListener('keydown', function (e) {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-run]')) { e.preventDefault(); e.target.click(); }
+    });
+  }
+  if ($('#trRunStatus')) $('#trRunStatus').addEventListener('change', renderTrRuns);
+  if ($('#trSearch')) $('#trSearch').addEventListener('input', function () { renderTrRuns(); renderTrSteps(); });
+  if ($('#trStepFilter')) $('#trStepFilter').addEventListener('input', renderTrSteps);
+  if ($('#trStage')) {
+    $('#trStage').addEventListener('click', function (e) {
+      var b = e.target.closest('.tr-node'); if (!b) return;
+      trActiveNode = trActiveNode === b.dataset.node ? null : b.dataset.node;
+      renderTrTopology(); renderTrSteps();
+      var hot = $('#trSteps .tr-card.hot'); if (hot) hot.scrollIntoView({ block: 'nearest' });
+    });
+  }
+  window.addEventListener('resize', function () { if ($('#screen-diagnosis') && $('#screen-diagnosis').classList.contains('active')) fitTrCanvas(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === '/' && current === 'diagnosis' && !/INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || '')) {
+      e.preventDefault(); if ($('#trSearch')) $('#trSearch').focus();
+    }
   });
   $$('[data-dtab]').forEach(function (t) {
     t.addEventListener('click', function () {
       $$('[data-dtab]').forEach(function (x) { x.setAttribute('aria-selected', String(x === t)); });
       $$('[data-dpanel]').forEach(function (p) { p.classList.toggle('active', p.dataset.dpanel === t.dataset.dtab); });
+      if (t.dataset.dtab === 'topo') fitTrCanvas();
     });
   });
 
-  /* ---------------- 屏 3：修复审批与执行中心 ---------------- */
-  var activePlan = plans[0].id, challengeTaken = false;
-  function renderPlans() {
-    var st = $('#planStatusSel').value, rk = $('#planRiskSel').value;
-    var rows = plans.filter(function (p) { return (!st || p.status === st) && (!rk || p.risk === rk); });
-    $('#planList').innerHTML = rows.map(function (p) {
-      return '<li><button class="nav-item" data-plan="' + h(p.id) + '"' + (p.id === activePlan ? ' aria-current="page"' : '') + ' style="align-items:flex-start">' +
-        ico('lock') + '<span style="min-width:0"><b class="mono" style="font-weight:600">' + h(p.id) + '</b> <span class="tag ' + p.stTone + '" style="height:18px">' + h(p.status) + '</span> ' +
-        '<span class="tag ' + p.riskTone + '" style="height:18px">' + h(p.risk) + '</span>' +
-        '<span style="display:block;font-size:12px;color:var(--text-regular);margin-top:2px">' + h(p.name) + ' · <span class="mono">' + h(p.target) + '</span></span>' +
-        '<span style="display:block;font-size:11px;color:var(--text-tertiary)">事件 ' + h(p.inc) + (p.wait !== '—' ? ' · 已等待 ' + h(p.wait) : '') + '</span></span></button></li>';
-    }).join('') || '<li><div class="state" style="padding:20px">' + ico('search') + '<b>当前筛选下没有计划</b><p>这是查过且为空，不是读取失败。</p></div></li>';
-  }
-  $('#planList').addEventListener('click', function (e) {
-    var b = e.target.closest('[data-plan]'); if (!b) return;
-    activePlan = b.dataset.plan; challengeTaken = false;
-    $('#challengeBox').hidden = true; $('#approveToken').value = '';
-    renderPlans(); renderPlanDetail();
-    toast('已切换到计划 ' + activePlan + '（演示：详情与护栏随之切换）');
-  });
-  $('#planStatusSel').addEventListener('change', renderPlans);
-  $('#planRiskSel').addEventListener('change', renderPlans);
-  function renderPlanDetail() {
-    var p = plans.filter(function (x) { return x.id === activePlan; })[0]; if (!p) return;
-    var box = $('#planDetailBox'); if (!box) return;
-    box.innerHTML =
-      '<div class="card"><div class="card-h"><div><h3>计划 ' + h(p.id) + ' · ' + h(p.name) + '</h3><p>动作 <span class="mono">' + h(p.action) + '</span> · 目标 <span class="mono">' + h(p.target) + '</span></p></div>' +
-      '<div class="spacer"></div><span class="tag ' + p.stTone + '"><i class="dot"></i>' + h(p.status) + '</span><span class="tag ' + p.riskTone + '"><i class="dot"></i>' + h(p.risk) + '</span></div>' +
-      '<div class="card-b stack" style="gap:14px">' +
-      '<dl class="kv"><dt>为什么修</dt><dd>事件 <a href="#" data-act="goto-incident" class="mono">' + h(p.inc) + '</a> · 诊断 <a href="#" data-act="goto-diag" class="mono">' + h(p.run) + '</a>：' + h(p.why) + '</dd>' +
-      '<dt>要做什么</dt><dd>' + h(p.what) + '</dd><dt>参数</dt><dd class="mono">' + h(p.params) + '</dd><dt>幂等键</dt><dd class="mono">' + h(p.idem) + '</dd></dl>' +
-      '<div class="section"><h4>命令摘要（服务端算出，只读）<span class="spacer"></span><span class="muted">指纹 <span class="mono">' + h(p.digest) + '</span></span></h4><div class="mono">' + h(p.cmd) + '</div></div>' +
-      '<div class="section"><h4>审批差异预览<span class="spacer"></span><span class="tag outline">这是预览，不是执行结果</span></h4><div class="table-wrap"><table class="t"><thead><tr><th>字段</th><th>当前值</th><th>执行后</th></tr></thead><tbody>' +
-      p.diff.map(function (d) { return '<tr><td>' + h(d[0]) + '</td><td class="mono">' + h(d[1]) + '</td><td class="mono" style="color:var(--success-text)">' + h(d[2]) + '</td></tr>'; }).join('') +
-      '</tbody></table></div></div>' +
-      '<div class="section"><h4>前置条件（计划快照）<span class="spacer"></span><span class="muted">执行凭前置重验结果，不凭这里的快照</span></h4><ul style="margin:0;padding-left:18px;font-size:12px;line-height:20px;color:var(--text-secondary)">' +
-      p.pre.map(function (x) { return '<li>' + h(x) + '</li>'; }).join('') + '</ul></div></div></div>';
-  }
-  function renderActions() {
-    var kw = ($('#act-kw').value || '').trim().toLowerCase(), dm = $('#act-domain').value, rk = $('#act-risk').value, en = $('#act-enable').value;
-    var rows = actions.filter(function (a) {
-      return (!kw || a[0].toLowerCase().indexOf(kw) >= 0 || a[5].toLowerCase().indexOf(kw) >= 0) && (!dm || a[1] === dm) && (!rk || a[2] === rk) &&
-        (!en || (en === '已启用' ? a[4] : !a[4]));
+  /* ---------------- 屏 3：修复审批与执行中心（对齐目标图 4 版式） ---------------- */
+  var activePlan = plans[0].id, challengeTaken = false, repApproved = false, repDomainFilter = '';
+  var repTreeCollapsed = {}, repKw = '';
+  var DOMAIN_ORDER = ['订单交易', '支付资金', '库存履约', '售后营销', '消息链路'];
+  function planById(id) { return plans.filter(function (p) { return p.id === id; })[0]; }
+  function planTone(p) { return p.evTone || (p.status === '已解决' ? 'green' : (p.status === '待审批' || p.status === '已升级') ? 'red' : 'amber'); }
+  function repFilteredPlans() {
+    var only = $('#repOnlyTriggered') && $('#repOnlyTriggered').checked;
+    var kw = (repKw || '').trim().toLowerCase();
+    return plans.filter(function (p) {
+      if (repDomainFilter && p.domain !== repDomainFilter) return false;
+      if (only && !(p.status === '待审批' || p.status === '已升级')) return false;
+      if (kw && (p.id + ' ' + p.name + ' ' + p.action + ' ' + p.target + ' ' + p.domain).toLowerCase().indexOf(kw) < 0) return false;
+      return true;
     });
+  }
+  function renderRepTree() {
+    var list = repFilteredPlans();
+    var out = '<li><button class="ev-tree-node ev-tree-root" type="button" data-act="rep-domain-all"><span class="ev-caret" aria-hidden="true">▾</span><span class="ev-sq red"></span><span>全部修复计划</span></button></li>';
+    DOMAIN_ORDER.forEach(function (dm) {
+      var inDm = list.filter(function (p) { return p.domain === dm; });
+      if (!inDm.length) return;
+      var collapsed = !!repTreeCollapsed[dm];
+      var dtone = inDm.some(function (p) { return planTone(p) === 'red'; }) ? 'red' : inDm.some(function (p) { return planTone(p) === 'amber'; }) ? 'amber' : 'green';
+      out += '<li class="ev-tree-group' + (collapsed ? ' collapsed' : '') + '">' +
+        '<button class="ev-tree-node ev-tree-domain" type="button" data-act="rep-domain-toggle" data-domain="' + h(dm) + '" aria-expanded="' + (!collapsed) + '"><span class="ev-caret" aria-hidden="true">▾</span><span class="ev-sq ' + dtone + '"></span><span>' + h(dm) + '</span></button>';
+      if (!collapsed) {
+        out += '<ul class="ev-tree-sub">' + inDm.map(function (p) {
+          return '<li><button class="ev-tree-node ev-tree-plan' + (p.id === activePlan ? ' sel' : '') + '" type="button" data-plan="' + h(p.id) + '"><span class="ev-sq ' + planTone(p) + '"></span><span>' + h(p.id + ' · ' + p.name) + '</span></button></li>';
+        }).join('') + '</ul>';
+      }
+      out += '</li>';
+    });
+    if (list.length === 0) out += '<li class="ev-tree-none">没有匹配的计划</li>';
+    $('#repTree').innerHTML = out;
+    var chip = $('#repDomainChip');
+    if (chip) chip.innerHTML = h(repDomainFilter || '全部域') + (repDomainFilter ? ' <button type="button" data-act="rep-domain-clear" aria-label="清除业务域筛选">×</button>' : '');
+  }
+  function renderRepTiles() {
+    var list = repFilteredPlans();
+    var pattern = 'gggggaaarrrrrggggaaarrrgg';
+    var tl = '';
+    for (var i = 0; i < 24; i++) { var ch = pattern.charAt(i) || 'g'; tl += '<i class="ev-tcell ' + ({ g: 'green', a: 'amber', r: 'red' }[ch] || 'green') + '"></i>'; }
+    $('#repTimeline').innerHTML = tl;
+    $('#repTileTitle').textContent = (repDomainFilter ? repDomainFilter + ' · ' : '') + '修复计划（' + list.length + '）';
+    $('#repTiles').innerHTML = list.map(function (p) {
+      return '<button class="ev-tile' + (p.id === activePlan ? ' sel' : '') + '" type="button" data-plan="' + h(p.id) + '" title="' + h(p.id + ' · ' + p.name + ' · ' + p.status) + '"><i class="ev-sq ' + planTone(p) + '"></i><span>' + h(p.name + ' · ' + p.id) + '</span></button>';
+    }).join('') || '<div class="muted" style="font-size:11px;grid-column:1/-1;padding:4px">没有匹配的计划</div>';
+  }
+  function renderRepDetail() {
+    var p = planById(activePlan); if (!p) return;
+    var tone = planTone(p);
+    var badge = $('#repBadge');
+    badge.textContent = p.status;
+    badge.className = 'ev-badge ev-' + (tone === 'green' ? 'green' : tone === 'amber' ? 'amber' : 'red');
+    $('#repTitle').textContent = p.id + ' · ' + p.name;
+    $('#repMetaCols').innerHTML =
+      '<div><span>业务域</span><b>' + h(p.domain) + '</b></div>' +
+      '<div><span>事件号</span><b class="mono">' + h(p.inc) + '</b></div>' +
+      '<div><span>诊断运行</span><b class="mono">' + h(p.run) + '</b></div>' +
+      '<div><span>风险档位</span><b>' + h(p.risk) + '</b></div>';
+    var cells = '';
+    for (var i = 0; i < 24; i++) {
+      var c = p.progress >= 100 ? 'green' : i < Math.round((p.progress || 0) / 100 * 10) ? 'green' : i < 13 ? 'amber' : (i < 21 ? 'red' : 'amber');
+      cells += '<i class="' + c + '"></i>';
+    }
+    $('#repStrip').innerHTML = cells;
+    var metrics = [
+      { tone: 'red', icon: 'clock', label: '等待时长', value: p.wait === '—' ? '—' : p.wait },
+      { tone: 'amber', icon: 'warn', label: '风险档位', value: p.risk },
+      { tone: 'amber', icon: 'info', label: '计划状态', value: p.status },
+      { tone: 'amber', icon: 'warn', label: '产生原因', value: p.why },
+      { tone: 'gray', icon: 'file', label: '计划编号', value: p.id, mono: true },
+      { tone: 'gray', icon: 'target', label: '目标对象', value: p.target, mono: true },
+      { tone: 'gray', icon: 'shield', label: '幂等键', value: p.idem, mono: true },
+      { tone: 'gray', icon: 'pulse', label: '执行进度', value: (p.progress || 0) + '%' }
+    ];
+    $('#repMetrics').innerHTML = metrics.map(function (m) {
+      return '<div class="ev-metric ' + m.tone + '"><svg class="ico ev-mi"><use href="#i-' + m.icon + '"/></svg><div style="min-width:0;flex:1"><div class="ev-ml">' + h(m.label) + '</div><div class="ev-mv' + (m.mono ? ' mono' : '') + '" title="' + h(m.value) + '">' + h(m.value) + '</div></div></div>';
+    }).join('');
+    $('#repPreList').innerHTML = p.pre.map(function (x) { return '<li>' + h(x) + '</li>'; }).join('');
+    $('#repPreResult').textContent = '未执行';
+    $('#repDigest').textContent = p.digest;
+    $('#repCmd').textContent = p.cmd;
+    $('#repDiffBody').innerHTML = p.diff.map(function (d) {
+      return '<tr><td>' + h(d[0]) + '</td><td class="mono">' + h(d[1]) + '</td><td class="mono" style="color:var(--success-text)">' + h(d[2]) + '</td></tr>';
+    }).join('');
+    $('#repAudit').innerHTML =
+      '<div class="ev-sre-sub">近期审计</div>' + audits.map(function (a) {
+        return '<div class="ev-audit-item"><span class="tag ' + (a.track === '人工轨' ? 'link' : '') + '">' + h(a.track) + '</span> <b>' + h(a.what) + '</b> <span class="muted num">' + a.t + '</span><div class="mono muted" style="font-size:11px;margin-top:2px">' + h(a.who) + ' · ' + h(a.detail) + '</div></div>';
+      }).join('') +
+      '<div class="ev-sre-sub" style="margin-top:12px">执行记录</div>' + execs.map(function (x) {
+        return '<div class="ev-audit-item"><b class="mono">' + h(x.id) + '</b> ' + h(x.action) + ' · <span class="tag ' + x.stTone + '">' + h(x.status) + '</span> · ' + h(x.code) + ' <button class="btn btn-text" type="button" data-act="exec-detail" data-id="' + h(x.id) + '">验证明细</button></div>';
+      }).join('');
+  }
+  function repApplyTab(name) {
+    $$('[data-etab]').forEach(function (t) { t.setAttribute('aria-selected', String(t.dataset.etab === name)); });
+    $$('[data-epanel]').forEach(function (p) { p.classList.toggle('active', p.dataset.epanel === name); });
+  }
+  function repResetChallenge() {
+    challengeTaken = false; repApproved = false;
+    if ($('#challengeBox')) $('#challengeBox').hidden = true;
+    if ($('#approveToken')) $('#approveToken').value = '';
+    var btn = $('[data-act="rep-approve"]'); if (btn) btn.disabled = true;
+    ['rep-precheck', 'rep-dryrun', 'rep-execute'].forEach(function (act) {
+      $$('[data-act="' + act + '"]').forEach(function (b) { b.disabled = true; });
+    });
+    if ($('#repExecResult')) $('#repExecResult').textContent = '尚无执行结果。提交执行后这里显示受理号与验证进度。';
+    if ($('#repPreResult')) $('#repPreResult').textContent = '未执行';
+  }
+  function selectRepPlan(id, quiet) {
+    if (!planById(id)) return;
+    activePlan = id;
+    repResetChallenge();
+    renderRepTree(); renderRepTiles(); renderRepDetail(); renderRepChat();
+    if (!quiet) toast('已切换到计划 ' + id + '（演示：中栏详情与右栏对话同步切换）');
+  }
+  function repChatUser(text) { return '<div class="ev-msg user">' + h(text) + '</div>'; }
+  function repChatAi(html) { return '<div class="ev-msg ai">' + html + '</div>'; }
+  function repSuggestionHtml(p) {
+    var extra = { '订单交易': '订单与库存锁定账：确认没有重复扣减 / 重复入账',
+                  '支付资金': '支付回调链路：通道 → 网关 → 本地入账',
+                  '库存履约': '库存锁定账与在途订单集合',
+                  '售后营销': '售后单与退款链路 / 优惠券台账',
+                  '消息链路': '消息发布与消费尝试 / 失败账重放' }[p.domain] || '关联服务';
+    return '<h4 class="ev-sre-h">建议修复步骤</h4>' +
+      '<div class="ev-sre-sub">立即处置（事件期间）</div><ul>' +
+      '<li>核对为什么修：' + h(p.why) + '</li>' +
+      '<li>确认前置条件：' + h(p.pre.slice(0, 2).join('；')) + '</li></ul>' +
+      '<div class="ev-sre-sub">检查关联对象与数据健康（示例：按环境调整）</div><ul>' +
+      '<li>事件 <span class="ev-code">' + h(p.inc) + '</span> · 诊断 <span class="ev-code">' + h(p.run) + '</span></li>' +
+      '<li>目标对象 <span class="ev-code">' + h(p.target) + '</span> · 参数 <span class="ev-code">' + h(p.params) + '</span></li>' +
+      '<li>幂等键 <span class="ev-code">' + h(p.idem) + '</span>（重复提交不会重复生效）</li></ul>' +
+      '<div class="ev-sre-sub">需要复核的服务（可能受影响）</div><ul>' +
+      '<li>' + h(extra) + '</li>' +
+      '<li>动作 <span class="ev-code">' + h(p.action) + '</span> 的独立验证项（重读状态 / 金额 / 库存实扣）</li></ul>' +
+      '<div class="ev-sre-sub">示例纠正指令 / 动作</div><ul>' +
+      '<li><span class="ev-code">' + h(p.action) + '</span>（' + h(p.risk) + ' · 需审批）</li>' +
+      '<li>顺序：<span class="ev-code">领取审批回执</span> → <span class="ev-code">带口令批准</span> → <span class="ev-code">前置重验</span> → <span class="ev-code">提交执行</span> → <span class="ev-code">独立验证</span></li></ul>';
+  }
+  function repChatQuestion(p) { return '分析一下 ' + p.id + '（' + p.name + '）为什么还没走完审批，有哪些风险？'; }
+  function renderRepChat() {
+    var p = planById(activePlan); if (!p || !$('#repChatBody')) return;
+    $('#repChatChip').innerHTML = '<span aria-hidden="true">ⓘ</span> ' + h(p.id + ' ' + p.name) + ' <button class="btn-text" type="button" data-act="rep-chat-clear" aria-label="重置对话" style="padding:0 2px;color:var(--text-tertiary)">×</button>';
+    if (!p.chat) p.chat = [{ who: 'user', text: repChatQuestion(p) }, { who: 'ai', text: repSuggestionHtml(p) }];
+    repDrawChat();
+  }
+  function repDrawChat() {
+    var p = planById(activePlan); if (!p) return;
+    $('#repChatBody').innerHTML = (p.chat || []).map(function (m) { return m.who === 'user' ? repChatUser(m.text) : repChatAi(m.text); }).join('');
+    $('#repChatBody').scrollTop = $('#repChatBody').scrollHeight;
+  }
+  function repAnswer(q, p) {
+    if (/审批|为什么|卡|等待|状态/.test(q)) {
+      return '<h4 class="ev-sre-h">建议修复步骤</h4>' +
+        '<div class="ev-sre-sub">当前状态</div><ul><li>' + h(p.id) + ' 当前为「' + h(p.status) + '」，风险档位「' + h(p.risk) + '」</li>' +
+        '<li>卡点：' + (p.status === '待审批' ? '需先领取审批回执，再由有权限的人在「审批与执行」页签带口令提交批准' : p.status === '已解决' ? '流程已走完（已验证）' : '需按当前状态推进审批或执行') + '</li></ul>' +
+        '<div class="ev-sre-sub">下一步</div><ul><li>打开 <span class="ev-code">审批与执行</span> 页签 → 领取审批回执 → 带口令提交批准</li></ul>';
+    }
+    if (/风险|安全|档位/.test(q)) {
+      return '<h4 class="ev-sre-h">风险与边界</h4><ul>' +
+        '<li>该动作风险档位为「' + h(p.risk) + '」：' + (p.risk === '需审批' ? '必须人工两步审批，不能自动执行' : p.risk === '低风险' ? '可按规则自动执行，但仍受幂等与预算上限约束' : '只读或受限制动作') + '</li>' +
+        '<li>幂等键：<span class="ev-code">' + h(p.idem) + '</span>；重复提交不会重复生效</li>' +
+        '<li>前置条件：' + h(p.pre.length) + ' 条，执行前必须由服务端重新核验</li></ul>';
+    }
+    if (/执行|重验|预览|dry/.test(q)) {
+      return '<h4 class="ev-sre-h">执行前检查</h4><ul>' +
+        '<li>1. 读取影响预览（dry-run）确认真实影响行</li>' +
+        '<li>2. 请求前置重验，全部通过才可提交执行</li>' +
+        '<li>3. 提交执行返回受理号并不等于成功，终态看验证结果与结果码</li></ul>' +
+        '<div class="ev-sre-sub">命令摘要</div><p class="mono" style="font-size:11px;background:var(--bg-subtle);padding:6px 8px;border-radius:4px;word-break:break-all">' + h(p.cmd) + '</p>';
+    }
+    if (/动作|参数|schema|表单/.test(q)) {
+      return '<h4 class="ev-sre-h">动作信息</h4><ul>' +
+        '<li>动作：<span class="ev-code">' + h(p.action) + '</span>（业务域 ' + h(p.domain) + '）</li>' +
+        '<li>参数：<span class="ev-code">' + h(p.params) + '</span></li>' +
+        '<li>动作名单只来自注册表接口，未启用动作会显示原因</li></ul>';
+    }
+    return '<h4 class="ev-sre-h">建议修复步骤</h4><ul>' +
+      '<li>（演示回复）已收到问题：「' + h(q) + '」</li>' +
+      '<li>当前选中计划 <span class="ev-code">' + h(p.id) + '</span>，状态「' + h(p.status) + '」</li>' +
+      '<li>未接后端对话接口前，这里只演示对话形态；真实实现只读、不能直接执行修复</li></ul>';
+  }
+  function repSendChat() {
+    var input = $('#repChatInput'), q = input && input.value.trim(); if (!q) { toast('先输入问题'); return; }
+    var p = planById(activePlan); if (!p.chat) p.chat = [];
+    p.chat.push({ who: 'user', text: q });
+    p.chat.push({ who: 'ai', text: repAnswer(q, p) });
+    input.value = ''; repDrawChat();
+  }
+  function openActionsModal() {
     var riskTone = { '只读': '', '低风险': 'link', '需审批': 'warning', '永不自主': 'danger' };
-    $('#actBody').innerHTML = rows.map(function (a) {
-      return '<tr><td><div class="title mono">' + h(a[0]) + '</div></td><td>' + h(a[1]) + '</td>' +
-        '<td><span class="tag ' + (riskTone[a[2]] || '') + '">' + h(a[2]) + '</span></td>' +
-        '<td><span class="tag ' + (a[3] === '禁用' ? 'danger' : a[3] === '已启用' ? 'success' : '') + '">' + h(a[3]) + '</span></td>' +
-        '<td>' + (a[4] ? '<span class="tag success"><i class="dot"></i>已启用</span>' : '<span class="tag danger"><i class="dot"></i>未启用</span>') + '</td>' +
-        '<td>' + h(a[5]) + '<div class="sub">' + h(a[7]) + '</div></td>' +
-        '<td>' + (a[6] ? '是' : '否') + '</td>' +
-        '<td><div class="cell-actions"><button class="btn btn-text" data-act="act-schema" data-name="' + h(a[0]) + '">参数表单</button></div></td></tr>';
-    }).join('') || '<tr><td colspan="8"><div class="state" style="padding:24px">' + ico('search') + '<b>没有匹配的动作</b><p>动作名单只来自注册表接口，前端不自己维护一份。</p></div></td></tr>';
+    var rows = actions.map(function (a) {
+      return '<tr><td class="mono">' + h(a[0]) + '</td><td>' + h(a[1]) + '</td><td><span class="tag ' + (riskTone[a[2]] || '') + '">' + h(a[2]) + '</span></td>' +
+        '<td>' + h(a[3]) + '</td><td>' + (a[4] ? '<span class="tag success">已启用</span>' : '<span class="tag danger">未启用</span>') + '</td>' +
+        '<td><button class="btn btn-text" type="button" data-act="act-schema" data-name="' + h(a[0]) + '">参数表单</button></td></tr>';
+    }).join('');
+    openModal('动作目录 · 注册表 20 条', '名单只来自 GET /ops/actions；未启用动作照样可见并显示原因',
+      '<div class="table-wrap" style="max-height:56vh;overflow:auto"><table class="t"><thead><tr><th>动作</th><th style="width:84px">业务域</th><th style="width:84px">风险档位</th><th style="width:70px">成熟度</th><th style="width:70px">启用</th><th style="width:90px">操作</th></tr></thead><tbody>' + rows + '</tbody></table></div>',
+      '<button class="btn" type="button" data-act="modal-cancel">关闭</button>');
   }
-  ['act-kw', 'act-domain', 'act-risk', 'act-enable'].forEach(function (id) { $('#' + id).addEventListener(id === 'act-kw' ? 'input' : 'change', renderActions); });
-  function renderExecs() {
-    $('#execBody').innerHTML = execs.map(function (x) {
-      return '<tr><td class="mono">' + h(x.id) + '</td><td class="mono">' + h(x.action) + '</td>' +
-        '<td><span class="tag ' + x.stTone + '"><i class="dot"></i>' + h(x.status) + '</span></td>' +
-        '<td>' + h(x.verify) + '</td><td class="mono">' + h(x.code) + '</td><td class="num">' + h(x.start) + '</td>' +
-        '<td><button class="btn btn-text" data-act="exec-detail" data-id="' + h(x.id) + '">验证明细</button></td></tr>';
+  function openPolicyModal() {
+    var wf = workflows.map(function (w) {
+      return '<li style="padding:8px 0;border-bottom:1px solid var(--border-subtle)"><div class="row" style="gap:8px"><b class="mono">' + h(w.id) + '</b><span>' + h(w.name) + '</span><span class="tag ' + w.tone + '" style="margin-left:auto">' + h(w.status) + '</span></div>' +
+        '<div class="row" style="margin-top:4px;gap:8px"><span class="sub muted">事件 ' + h(w.inc) + ' · 步骤 ' + h(w.step) + '</span><span class="spacer"></span><button class="btn btn-sm" type="button" data-act="wf-tick" data-id="' + h(w.id) + '">推进一步</button><button class="btn btn-sm" type="button" data-act="wf-skip" data-id="' + h(w.id) + '">跳过</button></div></li>';
     }).join('');
-    $('#auditList').innerHTML = audits.map(function (a) {
-      return '<li style="padding:10px 16px;border-bottom:1px solid var(--border-subtle)"><div class="row" style="gap:8px">' +
-        '<span class="tag ' + (a.track === '人工轨' ? 'link' : '') + '">' + h(a.track) + '</span><b style="font-weight:600;color:var(--text-primary)">' + h(a.what) + '</b>' +
-        '<span class="spacer"></span><span class="muted num" style="font-size:11px">' + a.t + '</span></div>' +
-        '<div class="sub" style="margin-top:2px">' + h(a.who) + ' · <span class="mono">' + h(a.detail) + '</span></div></li>';
-    }).join('');
-    $('#wfList').innerHTML = workflows.map(function (w) {
-      return '<li style="padding:12px 16px;border-bottom:1px solid var(--border-subtle)"><div class="row" style="gap:8px">' +
-        '<b class="mono" style="font-weight:600;color:var(--text-primary)">' + h(w.id) + '</b><span>' + h(w.name) + '</span>' +
-        '<span class="tag ' + w.tone + '" style="margin-left:auto">' + h(w.status) + '</span></div>' +
-        '<div class="row" style="margin-top:6px;gap:8px"><span class="sub">事件 <span class="mono">' + h(w.inc) + '</span> · 步骤 ' + h(w.step) + '</span><span class="spacer"></span>' +
-        '<button class="btn btn-sm" data-act="wf-tick" data-id="' + h(w.id) + '">推进一步</button><button class="btn btn-sm" data-act="wf-skip" data-id="' + h(w.id) + '">跳过</button></div></li>';
-    }).join('');
+    openModal('策略与工作流', '只读回显；改阈值与改档位不在前端，工作流票只放内存',
+      '<div class="stack" style="gap:12px">' +
+      '<div class="section"><h4>风险档位与执行边界</h4><table class="t"><thead><tr><th style="width:92px">档位</th><th>含义</th><th style="width:92px">授权门槛</th></tr></thead><tbody>' +
+      '<tr><td><span class="tag">只读</span></td><td>只检测与诊断，不提供执行档</td><td>无需审批</td></tr>' +
+      '<tr><td><span class="tag link">低风险</span></td><td>可自动执行，但有幂等与预算上限</td><td>免审批</td></tr>' +
+      '<tr><td><span class="tag warning">需审批</span></td><td>必须人工两步审批后执行</td><td>两步审批</td></tr>' +
+      '<tr><td><span class="tag danger">永不自主</span></td><td>资金等价操作，永不自动执行</td><td>禁止自动</td></tr></tbody></table></div>' +
+      '<div class="section"><h4>跨域工作流</h4><ul style="list-style:none;margin:0;padding:0">' + wf + '</ul></div></div>',
+      '<button class="btn" type="button" data-act="modal-cancel">关闭</button>');
   }
-  $$('[data-rtab]').forEach(function (t) {
-    t.addEventListener('click', function () {
-      $$('[data-rtab]').forEach(function (x) { x.setAttribute('aria-selected', String(x === t)); });
-      $$('[data-rpanel]').forEach(function (p) { p.classList.toggle('active', p.dataset.rpanel === t.dataset.rtab); });
-    });
+  $$('[data-etab]').forEach(function (t) {
+    t.addEventListener('click', function () { repApplyTab(t.dataset.etab); });
+  });
+  $('#repTreeSearch').addEventListener('input', function () { repKw = this.value; renderRepTree(); renderRepTiles(); });
+  $('#repTopSearch').addEventListener('input', function () { repKw = this.value; if ($('#repTreeSearch')) $('#repTreeSearch').value = this.value; renderRepTree(); renderRepTiles(); });
+  $('#repOnlyTriggered').addEventListener('change', function () { renderRepTree(); renderRepTiles(); });
+  document.addEventListener('click', function (e) {
+    var p = e.target.closest('#repTree [data-plan], #repTiles [data-plan]');
+    if (p) { selectRepPlan(p.dataset.plan); }
+  });
+  $('#repChatInput').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); repSendChat(); }
   });
   function approveReady() { return challengeTaken && $('#approveToken').value.trim().length > 0; }
   $('#approveToken').addEventListener('input', function () { $('[data-act="rep-approve"]').disabled = !approveReady(); });
+  function renderRepAll() {
+    renderRepTree(); renderRepTiles(); renderRepDetail(); renderRepChat(); repApplyTab('overview');
+  }
 
   /* ---------------- 屏 4：交易链路与运行记录 ---------------- */
   function renderStages() {
@@ -2009,29 +2565,36 @@ body.annot [data-note]{position:relative}
       case 'inc-diagnose': if (selectedIncident) { closeAll(); show('diagnosis'); } else toast('先在列表里选中一条事件'); break;
       case 'inc-note': toast('备注由后端写入（演示：这里只演示入口）'); break;
       case 'inc-close': toast('关闭事件由后端裁决：只有已解决 / 误报可关（演示）'); break;
-      case 'inc-audit-all': show('repairs'); $('[data-rtab="execs"]').click(); toast('审计在修复中心 · 执行与审计页签'); break;
+      case 'inc-audit-all': show('repairs'); repApplyTab('audit'); toast('审计在修复中心 · 审计记录页签'); break;
       case 'rp-submit': if (!$('#rp-title').value.trim()) { toast('标题必填'); return; } closeAll(); toast('报障已提交，由后端生成事件号（演示）'); break;
       case 'modal-cancel': closeAll(); break;
       case 'act-schema': actSchemaModal(d.name); break;
       case 'exec-detail': execDetailModal(d.id); break;
-      case 'diag-start': $('#diagFeed').innerHTML = '<i class="dot"></i>实时推送'; toast('开始多智能体诊断（演示：需要先选定事件）'); break;
+      case 'diag-start': toast('开始多智能体诊断（演示：需要先选定事件）'); break;
       case 'diag-stop': toast('停止诊断（演示）'); break;
       case 'diag-reload': toast('已重新读取运行快照（演示）'); break;
-      case 'diag-export': copy('R-2041', '运行号'); break;
+      case 'diag-export': copy('R-' + trActiveRun, '运行号'); break;
+      case 'tr-copy': copy('R-' + trActiveRun, '运行号'); break;
+      case 'tr-export': toast('后端当前未提供运行导出接口（原型占位）'); break;
+      case 'tr-open': { var card = el.closest('.tr-card'); if (card) { var open = card.classList.toggle('open'); el.setAttribute('aria-expanded', String(open)); el.textContent = open ? 'Close' : 'Open'; } break; }
+      case 'tr-collapse': { var app = $('#trApp'); if (app) app.classList.toggle('runs-collapsed'); setTimeout(fitTrCanvas, 60); break; }
+      case 'tr-src-toggle': { var src = $('#trSrc'); if (src) { var c = src.classList.toggle('collapsed'); el.setAttribute('aria-expanded', String(!c)); } break; }
+      case 'diag-help': toast('复刻目标图 3：拓扑 + 工具来源 + 时间线；LLM 逐次调用（token/费用）后端未采集'); break;
+      case 'diag-settings': toast('设置（演示占位）'); break;
       case 'diag-to-incident': show('incidents'); break;
-      case 'diag-draft': show('repairs'); $('[data-rtab="plans"]').click(); toast('已带诊断运行号进入修复中心草稿（演示）'); break;
+      case 'diag-draft': show('repairs'); toast('已带诊断运行号进入修复中心草稿（演示）'); break;
       case 'book-search': toast('手册检索（演示：真实实现走知识库只读接口）'); break;
-      case 'c-zoom-in': setZoom(zoom + 0.15); break;
-      case 'c-zoom-out': setZoom(zoom - 0.15); break;
-      case 'c-reset': setZoom(1); activeNode = null; renderGraph(); renderSteps(); break;
+      case 'c-zoom-in': trZoom = Math.min(1.5, trZoom + 0.1); fitTrCanvas(); break;
+      case 'c-zoom-out': trZoom = Math.max(0.65, trZoom - 0.1); fitTrCanvas(); break;
+      case 'c-reset': trZoom = 1; trActiveNode = null; renderTrTopology(); renderTrSteps(); fitTrCanvas(); break;
       case 'rep-refresh': toast('已重新读取（演示）'); break;
       case 'rep-new': toast('人工起草计划（演示：真实实现走计划草稿接口）'); break;
-      case 'rep-challenge': challengeTaken = true; $('#challengeBox').hidden = false; $('#challengeToken').textContent = '7K3M-9Q2X'; $('#approveToken').value = '7K3M-9Q2X'; $('[data-act="rep-approve"]').disabled = false; toast('已领取审批回执；口令有效期 120 秒'); break;
-      case 'rep-approve': if (!approveReady()) { toast('先领取回执并填口令'); return; } toast('批准已提交（演示：真实实现必须带服务端令牌）'); break;
+      case 'rep-challenge': challengeTaken = true; if ($('#challengeBox')) $('#challengeBox').hidden = false; if ($('#challengeToken')) $('#challengeToken').textContent = '7K3M-9Q2X'; if ($('#approveToken')) $('#approveToken').value = '7K3M-9Q2X'; if ($('[data-act="rep-approve"]')) $('[data-act="rep-approve"]').disabled = false; toast('已领取审批回执；口令有效期 120 秒'); break;
+      case 'rep-approve': if (!approveReady()) { toast('先领取回执并填口令'); return; } repApproved = true; ['rep-precheck', 'rep-dryrun', 'rep-execute'].forEach(function (a) { $$('[data-act="' + a + '"]').forEach(function (b) { b.disabled = false; }); }); toast('批准已提交（演示）；可继续前置重验与执行'); break;
       case 'rep-reject': toast('驳回必须填原因并写进审计（演示）'); break;
-      case 'rep-precheck': toast('前置重验（演示）'); break;
+      case 'rep-precheck': if ($('#repPreResult')) $('#repPreResult').textContent = '已重验：全部通过（演示）'; toast('前置重验（演示）'); break;
       case 'rep-dryrun': toast('影响预览只读（演示）'); break;
-      case 'rep-execute': toast('提交执行返回受理号，终态由验证器裁决（演示）'); break;
+      case 'rep-execute': if ($('#repExecResult')) $('#repExecResult').textContent = '已受理 · 执行号 #X-3392（演示：202 不是成功，终态看验证结果）'; toast('提交执行返回受理号（演示）'); break;
       case 'rep-prefill': toast('已把建议预填进草稿参数（演示：仍需审批）'); break;
       case 'wf-new': toast('新建工作流（演示）'); break;
       case 'wf-tick': toast('推进一步 ' + d.id + '（演示：每步仍走审批）'); break;
@@ -2043,9 +2606,21 @@ body.annot [data-note]{position:relative}
       case 'log-query': toast('日志查询（演示：缺关联键时不发请求）'); break;
       case 'goto-incident': closeAll(); show('incidents'); break;
       case 'goto-diag': closeAll(); show('diagnosis'); break;
-      case 'goto-repair': closeAll(); show('repairs'); $('[data-rtab="plans"]').click(); break;
+      case 'goto-repair': closeAll(); show('repairs'); break;
       case 'state-retry': $('#stateSel').value = 'ok'; applyState('ok'); toast('已重试，恢复正常读取（演示）'); break;
       case 'state-reset': $('#stateSel').value = 'ok'; applyState('ok'); break;
+      case 'rep-domain-toggle': { var dm = d.domain; repTreeCollapsed[dm] = !repTreeCollapsed[dm]; renderRepTree(); break; }
+      case 'rep-domain-all': repDomainFilter = ''; repKw = ''; if ($('#repTreeSearch')) $('#repTreeSearch').value = ''; if ($('#repTopSearch')) $('#repTopSearch').value = ''; renderRepTree(); renderRepTiles(); break;
+      case 'rep-domain-clear': repDomainFilter = ''; renderRepTree(); renderRepTiles(); break;
+      case 'rep-expand-all': repTreeCollapsed = {}; renderRepTree(); toast('已展开全部业务域'); break;
+      case 'rep-actions-open': openActionsModal(); break;
+      case 'rep-policy-open': openPolicyModal(); break;
+      case 'rep-chat-send': repSendChat(); break;
+      case 'rep-chat-clear': { var pp = planById(activePlan); if (pp) { pp.chat = null; renderRepChat(); } break; }
+      case 'rep-open-incident': closeAll(); show('incidents'); break;
+      case 'rep-open-incidents': closeAll(); show('incidents'); break;
+      case 'rep-open-diag': closeAll(); show('diagnosis'); break;
+      case 'rep-open-trace': closeAll(); show('trace'); break;
       default: break;
     }
   }
@@ -2061,8 +2636,8 @@ body.annot [data-note]{position:relative}
 
   /* ---------------- 初始化 ---------------- */
   renderIncidents(); renderDist('6h'); renderActivity();
-  renderRuns(); renderGraph(); renderSteps(); fitCanvas();
-  renderPlans(); renderPlanDetail(); renderActions(); renderExecs();
+  renderTrAll();
+  renderRepAll(); repResetChallenge();
   renderStages(); renderWaterfall(); renderLogs(); renderPays();
   setAnnot(false);
   var hash = (location.hash || '').replace('#', '').split(':');
