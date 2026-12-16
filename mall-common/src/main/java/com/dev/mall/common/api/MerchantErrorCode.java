@@ -15,7 +15,11 @@ public enum MerchantErrorCode implements IErrorCode {
 
     /** 商品仍有有效购物车或在途订单（父单 0/1/2），禁止更换商家。 */
     PMS_PRODUCT_MERCHANT_CHANGE_BLOCKED(409,
-            "PMS_PRODUCT_MERCHANT_CHANGE_BLOCKED: 商品仍有有效购物车或在途订单，禁止更换商家");
+            "PMS_PRODUCT_MERCHANT_CHANGE_BLOCKED: 商品仍有有效购物车或在途订单，禁止更换商家"),
+
+    /** 结算时商品当前归属商家与购物车快照不一致，要求刷新购物车。 */
+    ORDER_MERCHANT_CHANGED(409,
+            "ORDER_MERCHANT_CHANGED: 购物车中商品归属商家已变化，请刷新购物车后重试");
 
     private final long code;
     private final String message;

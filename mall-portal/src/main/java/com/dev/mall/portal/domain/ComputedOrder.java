@@ -11,5 +11,6 @@ import java.util.List;
  * <p>这里的 {@code OmsOrder} <b>只带金额与券/积分字段</b>，收货人、订单号、状态、时间戳等都还没填
  * ——那些字段只有下单路径才会填，试算阶段不需要。因此该订单对象只能用来读金额，不能直接写入数据库。
  */
-public record ComputedOrder(List<OmsOrderItem> orderItemList, OmsOrder order) {
+public record ComputedOrder(List<OmsOrderItem> orderItemList, OmsOrder order,
+                            List<SettlementMerchantGroup> merchantGroups) {
 }

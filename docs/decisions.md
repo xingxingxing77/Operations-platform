@@ -2105,3 +2105,9 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **换商家保护**：平台修改 `pms_product.merchant_id` 前检查有效购物车（未删除且 quantity>0）与在途订单（父单 delete_status=0 且 status ∈ {0,1,2}），命中返回 409 `PMS_PRODUCT_MERCHANT_CHANGE_BLOCKED` 且不改库；完成/关闭订单不阻断。
 - **展示与搜索**：门户 `PmsProduct` 返回 `merchantId/merchantName`（merchant_id=0 显示「平台自营」）；搜索 `EsProduct` 加 `merchantId/merchantName`，`EsProductDao.xml` 左连接 `ums_merchant` 取店名。
 - **验证**：MerchantProductIT 6/6、PortalProductMerchantIT 2/2、SearchEsChainIT 店名用例 1/1 与既有导入用例 1/1；回归 AdminAuthGuardIT 9/9、ProductDeletePaidOrderGateIT 6/6、ProductUpdateGuardIT 4/4、SkuDeleteGuardIT 3/3、SkuStockLockGuardIT 7/7、PortalSearchFaceIT 5/5；变异摘掉 `listOwnedProductIds` 的 merchant_id 条件 ⇒ 越权用例红、逐字还原后 6/6 绿；门禁 952 持平；`mall-ai` pytest 1376 照引。
+
+## D128(B-MT3 购物车与结算按商家分组：购物车行存商品归属快照 + 结算前重校验归属 + 分组小计券前口径) 2026-12-16 B-MT3 落码
+
+- **拍板**：① `oms_cart_item.merchant_id` 只作加购时从 `pms_product.merchant_id` 取的服务端快照，客户端提交的 `merchantId` 无条件覆盖（延续 P-25 服务端快照口径）；② 购物车分组 `GET /cart/grouped` 返回 `groups[{merchantId,merchantName,items,subtotal}]` + `totalSubtotal`，`subtotal` 统一为「券前小计 = 商品额 − 活动优惠」，结算确认与试算同口径（组内再给 coupon/integration/payAmount，明细给行合计 couponAmount，承接 MT4 子单分摊）；③ 结算入口（`generateConfirmOrder` / `calcAmount` / `generateOrder`）在算钱前重新读取商品当前 `merchant_id` 与购物车快照比对，不一致抛 `ORDER_MERCHANT_CHANGED`（body code 409）并整单拒绝，不沿用旧快照下单；④ 旧 `/cart/list`、`/cart/list/promotion` 与 `generateConfirmOrder` 既有顶层形状保留，只新增字段。
+- **代价/边界**：分组依据是快照，商品被改归属后购物车页仍显示旧组，直到结算被拒并提示刷新；正常换商家路径仍由 MT2 的「有有效购物车禁止换商家」先挡；店铺名按分组缓存查询 `ums_merchant`，查不到展示「未知商家」。
+- **落地**：`mall-mbg` `OmsCartItem.merchantId` + `OmsCartItemMapper.xml` 全语句列；`mall-portal` `OmsCartItemServiceImpl.applyServerSnapshot:183` / `listGrouped:212`、`OmsPortalOrderServiceImpl.assertMerchantUnchanged:1495` / `buildSettlementGroups:1519`、`OmsCartItemController:59`；`mall-common` `MerchantErrorCode.ORDER_MERCHANT_CHANGED:21`；DDL `document/sql/upgrade-merchant-mt3.sql`（schema-changes #45）。

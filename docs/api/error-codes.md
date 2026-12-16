@@ -100,3 +100,4 @@
 | `MERCHANT_RESOURCE_NOT_FOUND` | 资源不存在或不属于当前商家（B-MT2 商品/SKU 等） | 404（`MerchantHttpStatusAdvice` 落 HTTP 404；商家面单条/批量统一） |
 | `MERCHANT_FORBIDDEN` | 商家面越权操作（如试图修改商品归属商家） | 403（`MerchantProductServiceImpl` / `MerchantHttpStatusAdvice`） |
 | `PMS_PRODUCT_MERCHANT_CHANGE_BLOCKED` | 商品仍有有效购物车或在途订单，禁止更换商家 | 409（`PmsProductServiceImpl.update`；平台/商家面同守卫） |
+| `ORDER_MERCHANT_CHANGED` | 结算时商品当前归属商家与购物车快照不一致（加购后换商家/脏数据/并发） | 409（`OmsPortalOrderServiceImpl.assertMerchantUnchanged`；门户面 body code，HTTP 仍 200；要求刷新购物车） |

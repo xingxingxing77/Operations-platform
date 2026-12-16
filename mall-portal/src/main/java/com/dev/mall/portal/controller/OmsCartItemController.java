@@ -2,6 +2,7 @@ package com.dev.mall.portal.controller;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.model.OmsCartItem;
+import com.dev.mall.portal.domain.CartGroupResult;
 import com.dev.mall.portal.domain.CartProduct;
 import com.dev.mall.portal.domain.CartPromotionItem;
 import com.dev.mall.portal.service.OmsCartItemService;
@@ -52,6 +53,15 @@ public class OmsCartItemController {
     public CommonResult<List<OmsCartItem>> list() {
         List<OmsCartItem> cartItemList = cartItemService.list(memberService.getCurrentMember().getId());
         return CommonResult.success(cartItemList);
+    }
+
+    @Operation(summary = "获取某个会员的购物车列表（按商家分组）")
+    @RequestMapping(value = "/grouped", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<CartGroupResult> grouped() {
+        // 归属只取当前登录会员，query 里自报的 merchantId 不参与分组
+        CartGroupResult result = cartItemService.listGrouped(memberService.getCurrentMember().getId());
+        return CommonResult.success(result);
     }
 
     @Operation(summary = "获取某个会员的购物车列表,包括促销信息")

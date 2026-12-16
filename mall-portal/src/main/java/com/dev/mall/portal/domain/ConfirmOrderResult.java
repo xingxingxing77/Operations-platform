@@ -22,6 +22,8 @@ public class ConfirmOrderResult {
     private Integer memberIntegration;
     //计算的金额
     private CalcAmount calcAmount;
+    //按商家分组的结算预览（B-MT3）
+    private List<SettlementMerchantGroup> merchantGroups;
 
     public List<CartPromotionItem> getCartPromotionItemList() {
         return cartPromotionItemList;
@@ -69,6 +71,14 @@ public class ConfirmOrderResult {
 
     public void setCalcAmount(CalcAmount calcAmount) {
         this.calcAmount = calcAmount;
+    }
+
+    public List<SettlementMerchantGroup> getMerchantGroups() {
+        return merchantGroups;
+    }
+
+    public void setMerchantGroups(List<SettlementMerchantGroup> merchantGroups) {
+        this.merchantGroups = merchantGroups;
     }
 
     public static class CalcAmount{

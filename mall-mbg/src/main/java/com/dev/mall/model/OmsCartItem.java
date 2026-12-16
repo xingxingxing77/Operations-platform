@@ -54,6 +54,9 @@ public class OmsCartItem implements Serializable {
     @Schema(title = "商品销售属性:[{'key':'颜色','value':'颜色'},{'key':'容量','value':'4G'}]")
     private String productAttr;
 
+    @Schema(title = "商家 id：0=平台自营（加购时的商品归属快照）")
+    private Long merchantId;
+
     private static final long serialVersionUID = 1L;
 
     public Long getId() {
@@ -200,6 +203,14 @@ public class OmsCartItem implements Serializable {
         this.productAttr = productAttr;
     }
 
+    public Long getMerchantId() {
+        return merchantId;
+    }
+
+    public void setMerchantId(Long merchantId) {
+        this.merchantId = merchantId;
+    }
+
     @Override
     public String toString() {
         StringBuilder sb = new StringBuilder();
@@ -224,6 +235,7 @@ public class OmsCartItem implements Serializable {
         sb.append(", productBrand=").append(productBrand);
         sb.append(", productSn=").append(productSn);
         sb.append(", productAttr=").append(productAttr);
+        sb.append(", merchantId=").append(merchantId);
         sb.append(", serialVersionUID=").append(serialVersionUID);
         sb.append("]");
         return sb.toString();

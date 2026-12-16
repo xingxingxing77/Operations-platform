@@ -1,16 +1,21 @@
 package com.dev.mall.portal.service.impl;
 
 import cn.hutool.core.collection.CollUtil;
+import com.dev.mall.common.constant.MerchantConstant;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.mapper.OmsCartItemMapper;
 import com.dev.mall.mapper.PmsProductMapper;
 import com.dev.mall.mapper.PmsSkuStockMapper;
+import com.dev.mall.mapper.UmsMerchantMapper;
 import com.dev.mall.model.OmsCartItem;
 import com.dev.mall.model.OmsCartItemExample;
 import com.dev.mall.model.PmsProduct;
 import com.dev.mall.model.PmsSkuStock;
 import com.dev.mall.model.UmsMember;
+import com.dev.mall.model.UmsMerchant;
 import com.dev.mall.portal.dao.PortalProductDao;
+import com.dev.mall.portal.domain.CartGroupResult;
+import com.dev.mall.portal.domain.CartMerchantGroup;
 import com.dev.mall.portal.domain.CartProduct;
 import com.dev.mall.portal.domain.CartPromotionItem;
 import com.dev.mall.portal.service.OmsCartItemService;
@@ -22,8 +27,12 @@ import org.springframework.util.CollectionUtils;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -47,6 +56,8 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
     private OmsPromotionService promotionService;
     @Autowired
     private UmsMemberService memberService;
+    @Autowired
+    private UmsMerchantMapper umsMerchantMapper;
 
     /** 加购：数量校验与服务端快照回填之后，同商品同规格的已有行做数量合并。 */
     @Override
@@ -168,6 +179,8 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
         if (sku != null) {
             cartItem.setProductSkuCode(sku.getSkuCode());
         }
+        // 归属快照只取商品当前归属，客户端在 body 里自报的 merchantId 被无条件覆盖
+        cartItem.setMerchantId(normalizeMerchantId(product.getMerchantId()));
     }
 
     /** 这次加购能用到的服务端事实：商品行必在，规格行只在入参带了 {@code productSkuId} 时才有 */
@@ -189,6 +202,65 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
             return cartItemList.get(0);
         }
         return null;
+    }
+
+    /**
+     * 按商家分组返回购物车：先取当前会员带促销的行，再按行上的归属快照分组。
+     * 组按 merchantId 升序、组内按购物车行 id 升序，保证同一份购物车每次返回顺序稳定。
+     */
+    @Override
+    public CartGroupResult listGrouped(Long memberId) {
+        List<CartPromotionItem> cartItemList = listPromotion(memberId, null);
+        Map<Long, List<CartPromotionItem>> byMerchant = new TreeMap<>();
+        for (CartPromotionItem item : cartItemList) {
+            byMerchant.computeIfAbsent(normalizeMerchantId(item.getMerchantId()), key -> new ArrayList<>()).add(item);
+        }
+        Map<Long, String> merchantNameCache = new HashMap<>();
+        List<CartMerchantGroup> groups = new ArrayList<>();
+        BigDecimal totalSubtotal = BigDecimal.ZERO;
+        for (Map.Entry<Long, List<CartPromotionItem>> entry : byMerchant.entrySet()) {
+            List<CartPromotionItem> groupItems = entry.getValue();
+            groupItems.sort(Comparator.comparing(item -> item.getId() == null ? 0L : item.getId()));
+            BigDecimal subtotal = BigDecimal.ZERO;
+            for (CartPromotionItem item : groupItems) {
+                subtotal = subtotal.add(cartItemSubtotal(item));
+            }
+            CartMerchantGroup group = new CartMerchantGroup();
+            group.setMerchantId(entry.getKey());
+            group.setMerchantName(merchantName(entry.getKey(), merchantNameCache));
+            group.setItems(groupItems);
+            group.setSubtotal(subtotal);
+            groups.add(group);
+            totalSubtotal = totalSubtotal.add(subtotal);
+        }
+        CartGroupResult result = new CartGroupResult();
+        result.setGroups(groups);
+        result.setTotalSubtotal(totalSubtotal);
+        return result;
+    }
+
+    /** 一条购物车行的券前小计：（单价 − 单件活动优惠）× 数量。 */
+    private BigDecimal cartItemSubtotal(CartPromotionItem item) {
+        BigDecimal price = item.getPrice() == null ? BigDecimal.ZERO : item.getPrice();
+        BigDecimal reduce = item.getReduceAmount() == null ? BigDecimal.ZERO : item.getReduceAmount();
+        int quantity = item.getQuantity() == null ? 0 : item.getQuantity();
+        return price.subtract(reduce).multiply(BigDecimal.valueOf(quantity));
+    }
+
+    private long normalizeMerchantId(Long merchantId) {
+        return merchantId == null ? MerchantConstant.PLATFORM_MERCHANT_ID : merchantId;
+    }
+
+    /** 与门户/搜索一致：0 展示「平台自营」，其余查 ums_merchant.name，查不到展示「未知商家」。 */
+    private String merchantName(long merchantId, Map<Long, String> cache) {
+        return cache.computeIfAbsent(merchantId, id -> {
+            if (id == MerchantConstant.PLATFORM_MERCHANT_ID) {
+                return MerchantConstant.PLATFORM_MERCHANT_NAME;
+            }
+            UmsMerchant merchant = umsMerchantMapper.selectByPrimaryKey(id);
+            return merchant != null && merchant.getName() != null && !merchant.getName().isBlank()
+                    ? merchant.getName() : "未知商家";
+        });
     }
 
     @Override

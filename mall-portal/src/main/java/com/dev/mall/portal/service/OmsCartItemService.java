@@ -1,6 +1,7 @@
 package com.dev.mall.portal.service;
 
 import com.dev.mall.model.OmsCartItem;
+import com.dev.mall.portal.domain.CartGroupResult;
 import com.dev.mall.portal.domain.CartProduct;
 import com.dev.mall.portal.domain.CartPromotionItem;
 import org.springframework.transaction.annotation.Transactional;
@@ -11,6 +12,12 @@ import java.util.List;
  * 购物车管理Service
  */
 public interface OmsCartItemService {
+    /**
+     * 按商家分组的购物车视图（含促销与可购性），只返回当前会员自己的行。
+     * 分组依据是加购时写入 oms_cart_item.merchant_id 的归属快照。
+     */
+    CartGroupResult listGrouped(Long memberId);
+
     /**
      * 查询购物车中是否包含该商品，有增加数量，无添加到购物车
      */

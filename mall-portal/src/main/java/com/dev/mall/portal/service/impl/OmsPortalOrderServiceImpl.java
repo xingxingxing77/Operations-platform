@@ -4,7 +4,10 @@ import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.collection.CollUtil;
 import com.github.pagehelper.PageHelper;
 import com.dev.mall.common.api.CommonPage;
+import com.dev.mall.common.api.MerchantErrorCode;
+import com.dev.mall.common.constant.MerchantConstant;
 import com.dev.mall.portal.constant.IntegrationChangeSource;
+import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.common.log.OpsLogMdc;
 import com.dev.mall.mapper.*;
@@ -91,6 +94,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Autowired
     private OrderSubmitIdempotentGuard submitIdempotentGuard;
     @Autowired
+    private PmsProductMapper productMapper;
+    @Autowired
+    private UmsMerchantMapper umsMerchantMapper;
+    @Autowired
     private OmsOrderSettingMapper orderSettingMapper;
     @Autowired
     private OmsOrderItemMapper orderItemMapper;
@@ -113,7 +120,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         //获取购物车信息
         UmsMember currentMember = memberService.getCurrentMember();
         List<CartPromotionItem> cartPromotionItemList = cartItemService.listPromotion(currentMember.getId(),cartIds);
+        assertMerchantUnchanged(cartPromotionItemList);
         result.setCartPromotionItemList(cartPromotionItemList);
+        // 结算确认页按商家分组（B-MT3）：组小计与 /cart/grouped 同口径（券前 = 商品额 − 活动优惠）
+        result.setMerchantGroups(buildSettlementGroups(cartPromotionItemList, null));
         //获取用户收货地址列表
         List<UmsMemberReceiveAddress> memberReceiveAddressList = memberReceiveAddressService.list();
         result.setMemberReceiveAddressList(memberReceiveAddressList);
@@ -302,6 +312,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     private ComputedOrder calcAmountOf(List<CartPromotionItem> cartPromotionItemList,
                                        OrderParam orderParam,
                                        UmsMember currentMember) {
+        // 结算重校验（B-MT3）：读取商品当前归属与购物车快照比对，不一致整单拒绝，不生成旧商家订单
+        assertMerchantUnchanged(cartPromotionItemList);
         assertAllSellable(cartPromotionItemList);
         List<OmsOrderItem> orderItemList = new ArrayList<>();
         for (CartPromotionItem cartPromotionItem : cartPromotionItemList) {
@@ -386,7 +398,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             order.setIntegrationAmount(calcIntegrationAmount(orderItemList));
         }
         order.setPayAmount(calcPayAmount(order));
-        return new ComputedOrder(orderItemList, order);
+        return new ComputedOrder(orderItemList, order, buildSettlementGroups(cartPromotionItemList, orderItemList));
     }
 
     /**
@@ -400,7 +412,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             Asserts.fail("请选择要结算的商品");
         }
         List<CartPromotionItem> cartPromotionItemList = cartItemService.listPromotion(currentMember.getId(), orderParam.getCartIds());
-        OmsOrder order = calcAmountOf(cartPromotionItemList, orderParam, currentMember).order();
+        ComputedOrder computed = calcAmountOf(cartPromotionItemList, orderParam, currentMember);
+        OmsOrder order = computed.order();
         com.dev.mall.portal.domain.OrderAmountVo vo = new com.dev.mall.portal.domain.OrderAmountVo();
         vo.setTotalAmount(order.getTotalAmount());
         vo.setFreightAmount(order.getFreightAmount());
@@ -409,6 +422,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         vo.setIntegrationAmount(order.getIntegrationAmount());
         vo.setIntegration(order.getIntegration());
         vo.setPayAmount(order.getPayAmount());
+        vo.setMerchantGroups(computed.merchantGroups());
         return vo;
     }
 
@@ -1473,9 +1487,121 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
+     * 结算重校验：读取 pms_product.merchant_id 当前值，与购物车快照 oms_cart_item.merchant_id 比对。
+     *
+     * <p>不一致说明加购后商品换了商家（或库里有脏数据/并发改了归属）；整单拒绝并提示刷新购物车，
+     * 不得沿用旧快照生成旧商家订单。商品行已不存在时留给可售状态检查给出「商品已失效」。
+     */
+    private void assertMerchantUnchanged(List<CartPromotionItem> cartPromotionItemList) {
+        for (CartPromotionItem item : cartPromotionItemList) {
+            if (item.getProductId() == null) {
+                continue;
+            }
+            PmsProduct product = productMapper.selectByPrimaryKey(item.getProductId());
+            if (product == null) {
+                continue;
+            }
+            long currentMerchantId = product.getMerchantId() == null
+                    ? MerchantConstant.PLATFORM_MERCHANT_ID : product.getMerchantId();
+            long snapshotMerchantId = item.getMerchantId() == null
+                    ? MerchantConstant.PLATFORM_MERCHANT_ID : item.getMerchantId();
+            if (currentMerchantId != snapshotMerchantId) {
+                throw new ApiException(MerchantErrorCode.ORDER_MERCHANT_CHANGED);
+            }
+        }
+    }
+
+    /**
+     * 结算预览按商家分组：购物车行与订单明细一一对应（同一循环顺序），明细的金额列一律是行合计。
+     *
+     * @param orderItems null = 确认页预览（未选券/积分，按购物车促销算）；非 null = 试算（用 calcAmountOf 算好的明细）
+     */
+    private List<SettlementMerchantGroup> buildSettlementGroups(List<CartPromotionItem> cartItems,
+                                                                 List<OmsOrderItem> orderItems) {
+        Map<Long, SettlementMerchantGroup> groupsByMerchant = new TreeMap<>();
+        Map<Long, String> merchantNameCache = new HashMap<>();
+        for (int i = 0; i < cartItems.size(); i++) {
+            CartPromotionItem cartItem = cartItems.get(i);
+            OmsOrderItem orderItem = orderItems == null ? null : orderItems.get(i);
+            long merchantId = cartItem.getMerchantId() == null
+                    ? MerchantConstant.PLATFORM_MERCHANT_ID : cartItem.getMerchantId();
+            SettlementItem item = buildSettlementItem(cartItem, orderItem);
+            SettlementMerchantGroup group = groupsByMerchant.computeIfAbsent(merchantId, id -> {
+                SettlementMerchantGroup created = new SettlementMerchantGroup();
+                created.setMerchantId(id);
+                created.setMerchantName(settlementMerchantName(id, merchantNameCache));
+                created.setTotalAmount(BigDecimal.ZERO);
+                created.setPromotionAmount(BigDecimal.ZERO);
+                created.setCouponAmount(BigDecimal.ZERO);
+                created.setIntegrationAmount(BigDecimal.ZERO);
+                created.setFreightAmount(BigDecimal.ZERO);
+                created.setSubtotal(BigDecimal.ZERO);
+                created.setPayAmount(BigDecimal.ZERO);
+                created.setItems(new ArrayList<>());
+                return created;
+            });
+            group.getItems().add(item);
+            int quantity = item.getQuantity() == null ? 0 : item.getQuantity();
+            group.setTotalAmount(group.getTotalAmount().add(amount(item.getPrice()).multiply(BigDecimal.valueOf(quantity))));
+            group.setPromotionAmount(group.getPromotionAmount().add(amount(item.getPromotionAmount())));
+            group.setCouponAmount(group.getCouponAmount().add(amount(item.getCouponAmount())));
+            group.setIntegrationAmount(group.getIntegrationAmount().add(amount(item.getIntegrationAmount())));
+            group.setPayAmount(group.getPayAmount().add(amount(item.getPayAmount())));
+            group.setSubtotal(group.getTotalAmount().subtract(group.getPromotionAmount()));
+        }
+        return new ArrayList<>(groupsByMerchant.values());
+    }
+
+    private SettlementItem buildSettlementItem(CartPromotionItem cartItem, OmsOrderItem orderItem) {
+        SettlementItem item = new SettlementItem();
+        item.setCartId(cartItem.getId());
+        item.setProductId(orderItem != null ? orderItem.getProductId() : cartItem.getProductId());
+        item.setProductSkuId(orderItem != null ? orderItem.getProductSkuId() : cartItem.getProductSkuId());
+        item.setProductName(orderItem != null ? orderItem.getProductName() : cartItem.getProductName());
+        if (orderItem == null) {
+            int quantity = cartItem.getQuantity() == null ? 0 : cartItem.getQuantity();
+            BigDecimal price = amount(cartItem.getPrice());
+            BigDecimal promotion = amount(cartItem.getReduceAmount()).multiply(BigDecimal.valueOf(quantity));
+            item.setQuantity(quantity);
+            item.setPrice(price);
+            item.setPromotionAmount(promotion);
+            item.setCouponAmount(BigDecimal.ZERO);
+            item.setIntegrationAmount(BigDecimal.ZERO);
+            item.setPayAmount(price.multiply(BigDecimal.valueOf(quantity)).subtract(promotion));
+        } else {
+            int quantity = orderItem.getProductQuantity() == null ? 0 : orderItem.getProductQuantity();
+            BigDecimal quantityValue = BigDecimal.valueOf(quantity);
+            item.setQuantity(quantity);
+            item.setPrice(amount(orderItem.getProductPrice()));
+            item.setPromotionAmount(amount(orderItem.getPromotionAmount()).multiply(quantityValue));
+            item.setCouponAmount(amount(orderItem.getCouponAmount()).multiply(quantityValue));
+            item.setIntegrationAmount(amount(orderItem.getIntegrationAmount()).multiply(quantityValue));
+            item.setPayAmount(amount(orderItem.getRealAmount()).multiply(quantityValue));
+        }
+        return item;
+    }
+
+    private static BigDecimal amount(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
+    }
+
+    private String settlementMerchantName(long merchantId, Map<Long, String> cache) {
+        return cache.computeIfAbsent(merchantId, id -> {
+            if (id == MerchantConstant.PLATFORM_MERCHANT_ID) {
+                return MerchantConstant.PLATFORM_MERCHANT_NAME;
+            }
+            UmsMerchant merchant = umsMerchantMapper.selectByPrimaryKey(id);
+            return merchant != null && merchant.getName() != null && !merchant.getName().isBlank()
+                    ? merchant.getName() : "未知商家";
+        });
+    }
+
+    /**
      * 结算确认页的金额预览：只算商品总额与活动优惠，不含优惠券和积分抵扣。
      */
     private ConfirmOrderResult.CalcAmount calcCartAmount(List<CartPromotionItem> cartPromotionItemList) {
+
+
         ConfirmOrderResult.CalcAmount calcAmount = new ConfirmOrderResult.CalcAmount();
         calcAmount.setFreightAmount(new BigDecimal(0));
         BigDecimal totalAmount = new BigDecimal("0");

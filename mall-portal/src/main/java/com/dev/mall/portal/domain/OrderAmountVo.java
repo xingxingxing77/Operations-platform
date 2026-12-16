@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 /**
  * 结算页试算结果。
@@ -40,4 +41,7 @@ public class OrderAmountVo {
 
     @Schema(title = "应付金额 = total + freight − promotion − coupon − integration")
     private BigDecimal payAmount;
+
+    @Schema(title = "按商家分组的结算预览（组小计与购物车分组一致，券额分摊到明细）")
+    private List<SettlementMerchantGroup> merchantGroups;
 }
