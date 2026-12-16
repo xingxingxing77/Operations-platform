@@ -2,7 +2,7 @@ package com.dev.mall.component;
 
 import com.dev.mall.common.api.CommonResult;
 import org.springframework.core.MethodParameter;
-import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.http.server.ServerHttpRequest;
@@ -41,7 +41,14 @@ public class MerchantHttpStatusAdvice implements ResponseBodyAdvice<Object> {
         }
         long code = result.getCode();
         if (code >= 400 && code <= 599) {
-            response.setStatusCode(HttpStatus.valueOf((int) code));
+            int httpStatus = (int) code;
+            String message = result.getMessage() == null ? "" : result.getMessage();
+            // 项目 ResultCode.VALIDATE_FAILED 的码值也是 404（历史约定）：商家面参数校验失败不能被映射成
+            // 资源不存在的 HTTP 404，只有显式 MERCHANT_RESOURCE_NOT_FOUND 才落 404，其余 404 按 400 处理。
+            if (code == 404 && !message.startsWith("MERCHANT_RESOURCE_NOT_FOUND")) {
+                httpStatus = 400;
+            }
+            response.setStatusCode(HttpStatusCode.valueOf(httpStatus));
         }
         return body;
     }

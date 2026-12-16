@@ -20,7 +20,7 @@
             p.product_category_id productCategoryId,
             p.product_category_name productCategoryName,
             p.merchant_id merchantId,
-            COALESCE(NULLIF(m.name, ''), '平台自营') merchantName,
+            CASE WHEN p.merchant_id = 0 THEN '平台自营' ELSE COALESCE(NULLIF(m.name, ''), '未知商家') END merchantName,
             p.pic pic,
             p.name name,
             p.sub_title subTitle,

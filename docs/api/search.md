@@ -399,3 +399,21 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
 🔴 **现场抓到的一个真缺陷（已修）**：三张面原先**串行且不各自兜错** ⇒ `faq` 面连不上源（例如 admin 没起）时它每趟都抛，
 排在它**后面**的 `comment` 面**永远轮不到** —— 一张面坏掉把另一张面静默拖停，日志上只留一句「某面失败」，很难归因。
 修法：`run_faces` 逐面兜错（常驻循环 `tolerate_failures=True`；一次性测量档 False ⇒ 失败要看得见、CLI 非零退出）。
+
+## 10. B-MT2 商家字段的索引迁移（mapping 更新与全量重建）
+
+`EsProduct` 新增 `merchantId`（long）与 `merchantName`（keyword）；`EsProductDao.xml` 查询左连接 `ums_merchant`，
+`merchant_id=0` 展示「平台自营」，非 0 但商家行缺失/店名为空展示「未知商家」。已有 ES 索引不会因代码合并自动获得新字段，
+上线/重建时按下面任一路径处理，并在执行后把读数记进 `方案/02-已完成项证据归档.md`：
+
+1. **在线补 mapping（不删数据）**：向现有 `pms` 索引提交 `PUT /pms/_mapping`：
+   ```json
+   {"properties":{"merchantId":{"type":"long"},"merchantName":{"type":"keyword"}}}
+   ```
+   然后调用全量重导：`POST http://<mall-search>:8081/internal/esProduct/importAll`，请求头带 `X-Mall-Internal-Token`
+   （值只在 Nacos/环境变量，⛔ 不进仓库）；重导天然覆盖旧文档并补齐两个字段。
+2. **删索引重建**：停写窗口内删除 `pms` 索引，再重启 `mall-search` 让 Spring Data Elasticsearch 按实体注解重新建
+   mapping，随后同样调用上面的 `importAll`（全量重建属于 B-MT8 的交付项；本批容器内 ES 已实测导入与字段返回）。
+
+校验：`GET /pms/_mapping` 能看到 `merchantId`/`merchantName`；搜索响应每条命中含两字段；`GET /internal/esProduct/exists?ids=...`
+抽查重导前缺字段的文档已存在；文档数与数据库已发布商品数一致。

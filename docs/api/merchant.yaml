@@ -1,9 +1,10 @@
 openapi: 3.0.3
 info:
-  title: mall-dev 商家面接口契约（B-MT1 部分）
+  title: mall-dev 商家面接口契约（B-MT1 / B-MT2 部分）
   version: 2026-12-16-mt2
   description: >-
-    覆盖 B-MT1 商家账号/菜单 + B-MT2 商家商品/库存/上传接口与平台商家管理。网关外部路径保留完整服务前缀：
+    覆盖 B-MT1 商家账号/菜单 + B-MT2 商家商品/库存/上传接口与平台商家管理；商家面 401 未登录/禁用、
+    403 跨面或越权、404 资源非本商家/不存在、409 换商家被有效购物车或在途订单阻断。网关外部路径保留完整服务前缀：
     商家面为 /mall-merchant/merchant/**，平台商家管理为 /mall-admin/merchant/**（网关改写到服务内
     /admin/merchant/**）。商家令牌与平台令牌共用 Authorization: Bearer 头但 loginType 隔离；
     未登录/禁用 401，跨面令牌 403，资源不存在或非当前商家 404。后续 B-MT2~B-MT5 接口按批次追加。

@@ -106,6 +106,17 @@
           and merchant_id = #{merchantId}
     </select>
 
+    <!-- 写路径归属锁：与 listOwnedProductIds 同条件加 FOR UPDATE；
+         商家面写操作在事务内先锁住商品行再改，平台换商家更新也要等这把锁，避免先查后写窗口。 -->
+    <select id="lockOwnedProductIds" resultType="java.lang.Long">
+        select id
+        from pms_product
+        where id in
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+          and merchant_id = #{merchantId}
+        for update
+    </select>
+
     <!-- 换商家保护：有效购物车 = 未删除且数量 > 0 的购物车行 -->
     <select id="countActiveCartItems" resultType="int">
         select count(*)

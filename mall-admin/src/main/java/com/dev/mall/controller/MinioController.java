@@ -32,7 +32,7 @@ import java.util.UUID;
  */
 @Tag(name = "MinioController", description = "MinIO对象存储管理")
 @Controller
-@RequestMapping({"/minio", "/merchant/minio"})
+@RequestMapping("/minio")
 public class MinioController {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MinioController.class);
@@ -61,6 +61,16 @@ public class MinioController {
     @RequestMapping(value = "/upload", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult upload(@RequestPart("file") MultipartFile file) {
+        return uploadInternal(file, "");
+    }
+
+    /** 商家面上传入口（由 {@code MerchantMinioController} 转发）：对象 key 固定带 merchant/{当前商家}/ 前缀。 */
+    public CommonResult uploadForMerchant(MultipartFile file) {
+        MerchantContext.Identity identity = MerchantContext.require();
+        return uploadInternal(file, "merchant/" + identity.getMerchantId() + "/");
+    }
+
+    private CommonResult uploadInternal(MultipartFile file, String keyPrefix) {
         if (file == null || file.isEmpty()) {
             return CommonResult.validateFailed("文件为空");
         }
@@ -99,10 +109,8 @@ public class MinioController {
             SimpleDateFormat sdf = new SimpleDateFormat("yyyyMMdd");
             // 对象名由服务端生成：改前直接用 file.getOriginalFilename() 拼 key，
             // 带 ../ 的文件名能写到桶内任意路径，同名即可覆盖别人已上传的对象。
-            // 商家面 /merchant/minio/upload 由 MerchantAuthInterceptor 写入 MerchantContext，
-            // 固定加 merchant/{merchantId}/ 前缀；query/body 自报的 merchantId 不参与（平台面 /minio/upload 无上下文，前缀为空）。
-            MerchantContext.Identity merchantIdentity = MerchantContext.current();
-            String keyPrefix = merchantIdentity == null ? "" : "merchant/" + merchantIdentity.getMerchantId() + "/";
+            // keyPrefix 由入口决定：平台 /minio/upload 为空串；商家面由 uploadForMerchant 传
+            // merchant/{上下文 merchantId}/（query/body 自报的 merchantId 不参与）。
             String objectName = keyPrefix + sdf.format(new Date()) + "/" + UUID.randomUUID().toString().replace("-", "")
                     + "." + realExtension;
             // 使用putObject上传一个文件到存储桶中

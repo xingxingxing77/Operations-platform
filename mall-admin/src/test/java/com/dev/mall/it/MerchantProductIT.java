@@ -134,7 +134,7 @@ class MerchantProductIT {
         try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
             s.execute("DELETE FROM oms_order_item WHERE id = " + ORDER_ITEM_ID);
             s.execute("DELETE FROM oms_order WHERE id = " + ORDER_ID);
-            s.execute("DELETE FROM oms_cart_item WHERE id = " + CART_ID);
+            s.execute("DELETE FROM oms_cart_item WHERE id IN (" + CART_ID + "," + (CART_ID + 1) + ")");
             s.execute("DELETE FROM pms_sku_stock WHERE id IN (" + SKU_A + "," + SKU_A2 + "," + SKU_B + ")");
             s.execute("DELETE FROM pms_product WHERE id IN (" + PRODUCT_A + "," + PRODUCT_A2 + "," + PRODUCT_B + "," + PRODUCT_PLATFORM + ")");
             s.execute("DELETE FROM pms_product WHERE product_sn IN ('" + CREATE_A_SN + "','" + CREATE_P_SN + "')");
@@ -347,6 +347,20 @@ class MerchantProductIT {
         String url = body.get("data").get("url").asText();
         assertThat(url).as("上传对象 key 必须带当前商家前缀，不能被 query 里的 merchantId=B 改走")
                 .contains("/mall-it-mt2/merchant/" + MERCHANT_A + "/");
+
+        // 商家面只暴露上传：/merchant/minio/delete 没有映射，商家令牌不能借此删桶内任意对象
+        MvcResult merchantDelete = mockMvc.perform(post("/merchant/minio/delete")
+                        .param("objectName", "20260101/probe.png")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(merchantDelete.getResponse().getStatus()).isEqualTo(404);
+
+        // 参数校验失败（空文件）不能被 MerchantHttpStatusAdvice 落成 404，按 400 处理
+        MvcResult emptyUpload = mockMvc.perform(multipart("/merchant/minio/upload")
+                        .file(new MockMultipartFile("file", "empty.png", "text/plain", new byte[0]))
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(emptyUpload.getResponse().getStatus()).isEqualTo(400);
     }
 
     // ---------------- 平台管理员不受限 ----------------
@@ -435,6 +449,62 @@ class MerchantProductIT {
                 .andReturn();
         assertThat(JSON.readTree(allowed.getResponse().getContentAsString()).get("code").asInt()).isEqualTo(200);
         assertThat(scalarLong("SELECT merchant_id FROM pms_product WHERE id=" + PRODUCT_B)).isEqualTo(MERCHANT_A);
+    }
+
+    @Test
+    @DisplayName("换商家保护边界：软删除或数量为 0 的购物车不算有效购物车，不阻断换商家")
+    void softDeletedOrZeroQuantityCartDoesNotBlockMerchantChange() throws Exception {
+        String adminToken = StpUtil.createLoginSession(ADMIN_ID);
+        update("INSERT INTO oms_cart_item (id, product_id, product_sku_id, member_id, quantity, delete_status) VALUES ("
+                + CART_ID + ", " + PRODUCT_B + ", " + SKU_B + ", " + MEMBER_ID + ", 3, 1)");
+        update("INSERT INTO oms_cart_item (id, product_id, product_sku_id, member_id, quantity, delete_status) VALUES ("
+                + (CART_ID + 1) + ", " + PRODUCT_B + ", " + SKU_B + ", " + MEMBER_ID + ", 0, 0)");
+        try {
+            MvcResult result = mockMvc.perform(post("/product/update/" + PRODUCT_B)
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"merchantId\":" + MERCHANT_A + "}"))
+                    .andReturn();
+            assertThat(JSON.readTree(result.getResponse().getContentAsString()).get("code").asInt()).isEqualTo(200);
+            assertThat(scalarLong("SELECT merchant_id FROM pms_product WHERE id=" + PRODUCT_B)).isEqualTo(MERCHANT_A);
+        } finally {
+            update("DELETE FROM oms_cart_item WHERE id IN (" + CART_ID + "," + (CART_ID + 1) + ")");
+        }
+    }
+
+    @Test
+    @DisplayName("换商家保护边界：待付款(0)/已发货(2)父单阻断，软删除父单不阻断")
+    void orderStatusZeroAndTwoBlockButSoftDeletedParentDoesNot() throws Exception {
+        String adminToken = StpUtil.createLoginSession(ADMIN_ID);
+        update("INSERT INTO oms_order (id, member_id, order_sn, create_time, status, delete_status, receiver_name, receiver_phone) "
+                + "VALUES (" + ORDER_ID + ", " + MEMBER_ID + ", 'IT-MT2-ORDER-995502', NOW(), 0, 0, 'IT', '19900099550')");
+        update("INSERT INTO oms_order_item (id, order_id, order_sn, product_id, product_sku_id, product_price, product_quantity) "
+                + "VALUES (" + ORDER_ITEM_ID + ", " + ORDER_ID + ", 'IT-MT2-ORDER-995502', " + PRODUCT_B + ", " + SKU_B + ", 30.00, 1)");
+        try {
+            for (int status : new int[]{0, 2}) {
+                update("UPDATE oms_order SET status=" + status + ", delete_status=0 WHERE id=" + ORDER_ID);
+                MvcResult blocked = mockMvc.perform(post("/product/update/" + PRODUCT_B)
+                                .header("Authorization", "Bearer " + adminToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"merchantId\":" + MERCHANT_A + "}"))
+                        .andReturn();
+                assertThat(JSON.readTree(blocked.getResponse().getContentAsString()).get("code").asInt())
+                        .as("父单 status=%s 必须阻断换商家", status).isEqualTo(409);
+                assertThat(scalarLong("SELECT merchant_id FROM pms_product WHERE id=" + PRODUCT_B)).isEqualTo(MERCHANT_B);
+            }
+            update("UPDATE oms_order SET status=1, delete_status=1 WHERE id=" + ORDER_ID);
+            MvcResult allowed = mockMvc.perform(post("/product/update/" + PRODUCT_B)
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"merchantId\":" + MERCHANT_A + "}"))
+                    .andReturn();
+            assertThat(JSON.readTree(allowed.getResponse().getContentAsString()).get("code").asInt()).isEqualTo(200);
+            assertThat(scalarLong("SELECT merchant_id FROM pms_product WHERE id=" + PRODUCT_B)).isEqualTo(MERCHANT_A);
+        } finally {
+            update("DELETE FROM oms_order_item WHERE id=" + ORDER_ITEM_ID);
+            update("DELETE FROM oms_order WHERE id=" + ORDER_ID);
+            update("DELETE FROM oms_cart_item WHERE id=" + (CART_ID + 1));
+        }
     }
 
     // ---------------- helpers ----------------

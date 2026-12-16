@@ -13,10 +13,10 @@ import com.dev.mall.service.PmsProductService;
 import com.dev.mall.service.PmsSkuStockService;
 import com.github.pagehelper.PageHelper;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * 商家面商品与库存服务实现：归属校验统一走 {@code PmsProductDao} 的 merchant_id 条件。
@@ -71,8 +71,9 @@ public class MerchantProductServiceImpl implements MerchantProductService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int update(Long merchantId, Long id, PmsProductParam productParam) {
-        requireOwned(merchantId, id);
+        lockOwned(merchantId, id);
         if (productParam.getMerchantId() != null && !productParam.getMerchantId().equals(merchantId)) {
             throw new ApiException(MerchantErrorCode.MERCHANT_FORBIDDEN);
         }
@@ -82,14 +83,16 @@ public class MerchantProductServiceImpl implements MerchantProductService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int updatePublishStatus(Long merchantId, List<Long> ids, Integer publishStatus) {
-        requireOwned(merchantId, ids);
+        lockOwned(merchantId, ids);
         return productService.updatePublishStatus(ids, publishStatus);
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int updateDeleteStatus(Long merchantId, List<Long> ids, Integer deleteStatus) {
-        requireOwned(merchantId, ids);
+        lockOwned(merchantId, ids);
         return productService.updateDeleteStatus(ids, deleteStatus);
     }
 
@@ -105,18 +108,20 @@ public class MerchantProductServiceImpl implements MerchantProductService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int updateSku(Long merchantId, Long pid, List<PmsSkuStock> skuStockList) {
-        requireOwned(merchantId, pid);
+        lockOwned(merchantId, pid);
         return skuStockService.update(pid, skuStockList);
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int deleteSku(Long merchantId, Long pid, Long skuId) {
-        requireOwned(merchantId, pid);
+        lockOwned(merchantId, pid);
         return skuStockService.deleteSku(pid, skuId);
     }
 
-    /** 单条归属校验：复用批量 SQL，保持只有一处 merchant_id 条件。 */
+    /** 单条读归属校验：复用批量 SQL，保持只有一处 merchant_id 条件。 */
     private void requireOwned(Long merchantId, Long id) {
         if (id == null) {
             throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
@@ -124,16 +129,36 @@ public class MerchantProductServiceImpl implements MerchantProductService {
         requireOwned(merchantId, List.of(id));
     }
 
-    /**
-     * 批量归属校验：请求里的每个 id 都必须在 {@code listOwnedProductIds} 里出现；
-     * 少任何一个（不存在或属于别人）整批按 404 拒绝，不进入后续写操作。
-     */
+    /** 读路径批量归属校验：请求里的每个 id 都必须在 listOwnedProductIds 里出现；缺一个即整批 404。 */
     private void requireOwned(Long merchantId, List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
             throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
         }
-        Set<Long> distinct = new LinkedHashSet<>(ids);
-        List<Long> owned = productDao.listOwnedProductIds(List.copyOf(distinct), merchantId);
+        List<Long> distinct = List.copyOf(new LinkedHashSet<>(ids));
+        List<Long> owned = productDao.listOwnedProductIds(distinct, merchantId);
+        if (owned == null || owned.size() != distinct.size()) {
+            throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
+        }
+    }
+
+    /** 单条写归属锁：复用批量 FOR UPDATE。 */
+    private void lockOwned(Long merchantId, Long id) {
+        if (id == null) {
+            throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
+        }
+        lockOwned(merchantId, List.of(id));
+    }
+
+    /**
+     * 写路径批量归属锁：必须在 @Transactional 内调用。按 id + merchant_id 锁住商品行后再进入写操作；
+     * 平台换商家的更新会等这把行锁，消除“先查后写”窗口。
+     */
+    private void lockOwned(Long merchantId, List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
+        }
+        List<Long> distinct = List.copyOf(new LinkedHashSet<>(ids));
+        List<Long> owned = productDao.lockOwnedProductIds(distinct, merchantId);
         if (owned == null || owned.size() != distinct.size()) {
             throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
         }

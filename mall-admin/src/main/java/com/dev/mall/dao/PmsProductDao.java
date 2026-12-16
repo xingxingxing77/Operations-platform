@@ -43,6 +43,9 @@ public interface PmsProductDao {
     /** 返回 ids 中确实属于该商家的商品 id；调用方拿它和请求 id 集合比对，缺一个即整批 404。 */
     List<Long> listOwnedProductIds(@Param("ids") List<Long> ids, @Param("merchantId") Long merchantId);
 
+    /** 写路径用：同 listOwnedProductIds 但加行锁（SELECT ... FOR UPDATE），须在事务内调用。 */
+    List<Long> lockOwnedProductIds(@Param("ids") List<Long> ids, @Param("merchantId") Long merchantId);
+
     /** 有效购物车行数：未删除且数量 > 0（换商家禁止条件之一）。 */
     int countActiveCartItems(@Param("productId") Long productId);
 

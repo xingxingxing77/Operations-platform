@@ -276,6 +276,18 @@ class SearchEsChainIT {
             JsonNode platformNode = JSON.valueToTree(esProductDao.getAllEsProductList(platformId).get(0));
             assertThat(platformNode.path("merchantId").asLong()).isEqualTo(0L);
             assertThat(platformNode.path("merchantName").asText()).isEqualTo("平台自营");
+
+            // 脏归属：merchant_id 非 0 但商家行缺失，不能用“平台自营”冒充；与门户侧「未知商家」同口径
+            final long orphanProductId = 994_402L;
+            SearchItMiddleware.update("INSERT INTO pms_product (id, product_sn, name, price, stock, delete_status, publish_status, merchant_id) "
+                    + "VALUES (" + orphanProductId + ", 'IT-MT2-S-994402', 'IT-MT2 孤儿归属商品', 9.90, 10, 0, 1, 987654)");
+            try {
+                JsonNode orphanNode = JSON.valueToTree(esProductDao.getAllEsProductList(orphanProductId).get(0));
+                assertThat(orphanNode.path("merchantId").asLong()).isEqualTo(987654L);
+                assertThat(orphanNode.path("merchantName").asText()).isEqualTo("未知商家");
+            } finally {
+                SearchItMiddleware.update("DELETE FROM pms_product WHERE id=" + orphanProductId);
+            }
         } finally {
             esProductService.delete(productId);
             SearchItMiddleware.update("DELETE FROM pms_product WHERE id=" + productId);
