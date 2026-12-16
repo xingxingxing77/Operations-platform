@@ -1,6 +1,8 @@
 package com.dev.mall.search.it;
 
 import com.dev.mall.search.dao.EsProductDao;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.dev.mall.search.domain.EsProduct;
 import com.dev.mall.search.domain.EsProductVO;
 import com.dev.mall.search.repository.EsProductRepository;
@@ -57,6 +59,8 @@ class SearchEsChainIT {
 
     @Autowired
     private EsProductDao esProductDao;
+
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private static final String PUBLISHED_WHERE = "delete_status = 0 AND publish_status = 1";
 
@@ -242,5 +246,40 @@ class SearchEsChainIT {
         assertThatThrownBy(() -> esProductService.search("手机", 101, 100))
                 .isInstanceOf(com.dev.mall.common.exception.ApiException.class)
                 .hasMessageContaining("翻页过深");
+    }
+
+    @Test
+    @DisplayName("B-MT2：搜索文档带 merchantId/merchantName（商家=店名，merchant_id=0=平台自营）")
+    void importedDocumentsCarryMerchantIdAndName() {
+        final long merchantId = 994_201L;
+        final long productId = 994_401L;
+        SearchItMiddleware.update("INSERT INTO ums_merchant (id, merchant_no, name, status, create_time, update_time) "
+                + "VALUES (" + merchantId + ", 'IT-MT2-SEARCH-A', 'IT-MT2 搜索店铺', 1, NOW(), NOW())");
+        try {
+            SearchItMiddleware.update("INSERT INTO pms_product (id, product_sn, name, price, stock, delete_status, publish_status, merchant_id) "
+                    + "VALUES (" + productId + ", 'IT-MT2-S-994401', 'IT-MT2 自动化测试耳机', 9.90, 10, 0, 1, " + merchantId + ")");
+            EsProduct doc = esProductService.create(productId);
+            assertThat(doc).as("create 把商家商品写进了 ES").isNotNull();
+            JsonNode node = JSON.valueToTree(doc);
+            assertThat(node.path("merchantId").asLong()).isEqualTo(merchantId);
+            assertThat(node.path("merchantName").asText()).isEqualTo("IT-MT2 搜索店铺");
+
+            Page<EsProduct> page = esProductService.search("耳机", null, null, 0, 50, 0, null, null);
+            EsProduct hit = page.getContent().stream()
+                    .filter(p -> Long.valueOf(productId).equals(p.getId())).findFirst().orElse(null);
+            assertThat(hit).as("阳性对照：新导入的商家商品必须被关键词搜到").isNotNull();
+            JsonNode hitNode = JSON.valueToTree(hit);
+            assertThat(hitNode.path("merchantName").asText()).isEqualTo("IT-MT2 搜索店铺");
+
+            long platformId = Long.parseLong(SearchItMiddleware.scalarString(
+                    "SELECT id FROM pms_product WHERE delete_status=0 AND publish_status=1 AND merchant_id=0 ORDER BY id LIMIT 1"));
+            JsonNode platformNode = JSON.valueToTree(esProductDao.getAllEsProductList(platformId).get(0));
+            assertThat(platformNode.path("merchantId").asLong()).isEqualTo(0L);
+            assertThat(platformNode.path("merchantName").asText()).isEqualTo("平台自营");
+        } finally {
+            esProductService.delete(productId);
+            SearchItMiddleware.update("DELETE FROM pms_product WHERE id=" + productId);
+            SearchItMiddleware.update("DELETE FROM ums_merchant WHERE id=" + merchantId);
+        }
     }
 }

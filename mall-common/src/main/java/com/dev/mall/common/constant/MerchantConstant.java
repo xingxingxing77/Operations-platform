@@ -14,6 +14,9 @@ public final class MerchantConstant {
     /** 平台自营的保留 merchant_id：不建 ums_merchant 行（D120）。 */
     public static final long PLATFORM_MERCHANT_ID = 0L;
 
+    /** 平台自营在前台/搜索的展示店名（merchant_id=0 不建 ums_merchant 行）。 */
+    public static final String PLATFORM_MERCHANT_NAME = "平台自营";
+
     /** 商家账号独立登录类型（StpMerchantUtil / Sa-Token 多账号体系）。 */
     public static final String LOGIN_TYPE = "merchantLogin";
 

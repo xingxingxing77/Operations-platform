@@ -27,6 +27,12 @@ public class EsProduct implements Serializable {
     private Long productCategoryId;
     @Field(type = FieldType.Keyword)
     private String productCategoryName;
+    /** 商家 id：0 = 平台自营（不建 ums_merchant 行） */
+    @Field(type = FieldType.Long)
+    private Long merchantId;
+    /** 店铺名：merchant_id=0 时为「平台自营」 */
+    @Field(type = FieldType.Keyword)
+    private String merchantName;
     private String pic;
     @Field(analyzer = "ik_max_word", searchAnalyzer = "ik_smart", type = FieldType.Text)
     private String name;
@@ -90,6 +96,22 @@ public class EsProduct implements Serializable {
 
     public void setProductCategoryName(String productCategoryName) {
         this.productCategoryName = productCategoryName;
+    }
+
+    public Long getMerchantId() {
+        return merchantId;
+    }
+
+    public void setMerchantId(Long merchantId) {
+        this.merchantId = merchantId;
+    }
+
+    public String getMerchantName() {
+        return merchantName;
+    }
+
+    public void setMerchantName(String merchantName) {
+        this.merchantName = merchantName;
     }
 
     public String getPic() {

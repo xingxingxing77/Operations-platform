@@ -109,6 +109,12 @@ public class PmsProduct implements Serializable {
     @Schema(title = "商品分类名称")
     private String productCategoryName;
 
+    @Schema(title = "商家 id：0=平台自营")
+    private Long merchantId;
+
+    @Schema(title = "店铺名（展示字段，不落库）")
+    private String merchantName;
+
     @Schema(title = "商品描述")
     private String description;
 
@@ -426,6 +432,22 @@ public class PmsProduct implements Serializable {
         this.productCategoryName = productCategoryName;
     }
 
+    public Long getMerchantId() {
+        return merchantId;
+    }
+
+    public void setMerchantId(Long merchantId) {
+        this.merchantId = merchantId;
+    }
+
+    public String getMerchantName() {
+        return merchantName;
+    }
+
+    public void setMerchantName(String merchantName) {
+        this.merchantName = merchantName;
+    }
+
     public String getDescription() {
         return description;
     }
@@ -502,6 +524,8 @@ public class PmsProduct implements Serializable {
         sb.append(", promotionType=").append(promotionType);
         sb.append(", brandName=").append(brandName);
         sb.append(", productCategoryName=").append(productCategoryName);
+        sb.append(", merchantId=").append(merchantId);
+        sb.append(", merchantName=").append(merchantName);
         sb.append(", description=").append(description);
         sb.append(", detailDesc=").append(detailDesc);
         sb.append(", detailHtml=").append(detailHtml);

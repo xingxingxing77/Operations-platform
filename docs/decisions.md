@@ -2097,3 +2097,11 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **跨面拒绝**：平台拦截器排除 `/merchant/**` 并用 `StpUtil` 守 `/admin/**`；商家令牌打平台面回 403 `MERCHANT_REALM_FORBIDDEN`，平台令牌打商家面回 403；网关 `SaTokenConfig` 对 `/mall-admin/**` 与 `/mall-merchant/**` 做同样跨面判定（两层一致）。
 - **路径与菜单**：服务内商家面 `/merchant/**`，网关 `/mall-merchant/**`（StripPrefix=1，登录口进白名单）；平台商家管理网关外部 `/mall-admin/merchant/**` 经独立路由 RewritePath 到服务内 `/admin/merchant/**`（避免与 `/merchant/**` 撞车）。菜单用 `ums_menu.realm`（默认 platform，商家查询固定 `realm='merchant'`，MT1 已随 `document/sql/upgrade-merchant-mt1.sql` 建列）。
 - **表**：`ums_merchant`、`ums_merchant_user` 两表与 `ums_menu.realm` 按 D92 四步执行（schema-changes 第 43 行；备份 `H:\mall-cloud-backup\daily\2026-12-15\mall-native-before-mt1-merchant-20261215-224520.sql`，1,588,307 B）。契约见 `docs/api/merchant.yaml`，拒绝码见 `docs/api/error-codes.md` §F。
+
+## D127(B-MT2 商品与库存加商家：merchant_id 归属隔离 + 换商家保护 + 门户/搜索店名) 2026-12-16 B-MT2 落码
+
+- **数据**：`pms_product` 加 `merchant_id bigint NOT NULL DEFAULT 0` + `idx_merchant_status(merchant_id,publish_status)`；`pms_sku_stock` 不加列、只加 `idx_product_id(product_id)`；`document/sql/mall.sql` 同步列、索引与 38 条种子 INSERT 的默认值 0；现有库按 D92 执行 `document/sql/upgrade-merchant-mt2.sql`（schema-changes 第 44 行，备份 1,591,386 B）。
+- **商家隔离**：`/merchant/product/**` 与 `/merchant/sku/**` 的归属统一走 `PmsProductDao.listOwnedProductIds` 的 `merchant_id = ?` SQL 条件（单条/批量混入他人 id 整批 404）；`MerchantHttpStatusAdvice` 把商家前缀的 body code 落成真 HTTP 状态（401/403/404/409）。商家创建强制取上下文 merchantId（忽略 body 自报）；商家更新不得改 merchantId（403 `MERCHANT_FORBIDDEN`）；`/merchant/minio/upload` 对象 key 固定 `merchant/{merchantId}/` 前缀。平台管理员 `/product/**`、`/sku/**` 不受限，创建可显式指定 merchantId。
+- **换商家保护**：平台修改 `pms_product.merchant_id` 前检查有效购物车（未删除且 quantity>0）与在途订单（父单 delete_status=0 且 status ∈ {0,1,2}），命中返回 409 `PMS_PRODUCT_MERCHANT_CHANGE_BLOCKED` 且不改库；完成/关闭订单不阻断。
+- **展示与搜索**：门户 `PmsProduct` 返回 `merchantId/merchantName`（merchant_id=0 显示「平台自营」）；搜索 `EsProduct` 加 `merchantId/merchantName`，`EsProductDao.xml` 左连接 `ums_merchant` 取店名。
+- **验证**：MerchantProductIT 6/6、PortalProductMerchantIT 2/2、SearchEsChainIT 店名用例 1/1 与既有导入用例 1/1；回归 AdminAuthGuardIT 9/9、ProductDeletePaidOrderGateIT 6/6、ProductUpdateGuardIT 4/4、SkuDeleteGuardIT 3/3、SkuStockLockGuardIT 7/7、PortalSearchFaceIT 5/5；变异摘掉 `listOwnedProductIds` 的 merchant_id 条件 ⇒ 越权用例红、逐字还原后 6/6 绿；门禁 952 持平；`mall-ai` pytest 1376 照引。

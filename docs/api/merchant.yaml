@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
   title: mall-dev 商家面接口契约（B-MT1 部分）
-  version: 2026-12-15-mt1
+  version: 2026-12-16-mt2
   description: >-
-    覆盖 B-MT1 已落地的商家账号/菜单与平台商家管理接口。网关外部路径保留完整服务前缀：
+    覆盖 B-MT1 商家账号/菜单 + B-MT2 商家商品/库存/上传接口与平台商家管理。网关外部路径保留完整服务前缀：
     商家面为 /mall-merchant/merchant/**，平台商家管理为 /mall-admin/merchant/**（网关改写到服务内
     /admin/merchant/**）。商家令牌与平台令牌共用 Authorization: Bearer 头但 loginType 隔离；
     未登录/禁用 401，跨面令牌 403，资源不存在或非当前商家 404。后续 B-MT2~B-MT5 接口按批次追加。
@@ -187,6 +187,118 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CommonResult'
+  /mall-merchant/merchant/product/list:
+    get:
+      summary: 商家商品列表（只返回当前商家）
+      security:
+        - MerchantBearer: []
+      parameters:
+        - { name: keyword, in: query, schema: { type: string } }
+        - { name: publishStatus, in: query, schema: { type: integer } }
+        - { name: verifyStatus, in: query, schema: { type: integer } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 5 } }
+      responses:
+        '200': { description: 分页商品列表（publish/verify/keyword/productSn/brand/category 过滤同平台） }
+        '401': { description: 未登录/禁用 }
+  /mall-merchant/merchant/product/updateInfo/{id}:
+    get:
+      summary: 商家商品编辑信息；非本商家资源 404
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 商品编辑信息（含 merchantId） }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+  /mall-merchant/merchant/product/create:
+    post:
+      summary: 商家创建商品（merchantId 强制取令牌上下文，忽略 body 自报）
+      security: [ { MerchantBearer: [] } ]
+      requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
+      responses:
+        '200': { description: 创建成功返回受影响行数 }
+  /mall-merchant/merchant/product/update/{id}:
+    post:
+      summary: 商家更新自己的商品；不得修改归属商家
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
+      responses:
+        '200': { description: 更新成功 }
+        '403': { description: MERCHANT_FORBIDDEN（试图改 merchantId） }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+  /mall-merchant/merchant/product/update/publishStatus:
+    post:
+      summary: 商家批量上下架自己的商品；混入他人 id 整批 404
+      security: [ { MerchantBearer: [] } ]
+      parameters:
+        - { name: ids, in: query, required: true, schema: { type: array, items: { type: integer, format: int64 } } }
+        - { name: publishStatus, in: query, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: 受影响行数 }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+  /mall-merchant/merchant/product/update/deleteStatus:
+    post:
+      summary: 商家批量软删除/恢复自己的商品；混入他人 id 整批 404
+      security: [ { MerchantBearer: [] } ]
+      parameters:
+        - { name: ids, in: query, required: true, schema: { type: array, items: { type: integer, format: int64 } } }
+        - { name: deleteStatus, in: query, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: 受影响行数 }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+  /mall-merchant/merchant/product/simpleList:
+    get:
+      summary: 商家商品简表（下拉用，最多 50 条）
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: keyword, in: query, schema: { type: string } } ]
+      responses:
+        '200': { description: 当前商家未删除商品列表 }
+  /mall-merchant/merchant/sku/{pid}:
+    get:
+      summary: 商家查询自己商品的 SKU；pid 非本商家 404
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: pid, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: SKU 列表 }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+  /mall-merchant/merchant/sku/update/{pid}:
+    post:
+      summary: 商家批量更新自己商品的 SKU；pid 非本商家 404
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: pid, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      requestBody: { required: true, content: { application/json: { schema: { type: array, items: { type: object } } } } }
+      responses:
+        '200': { description: 受影响行数 }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+  /mall-merchant/merchant/sku/delete/{pid}/{skuId}:
+    delete:
+      summary: 商家显式删除自己商品的单条 SKU；pid 非本商家 404
+      security: [ { MerchantBearer: [] } ]
+      parameters:
+        - { name: pid, in: path, required: true, schema: { type: integer, format: int64 } }
+        - { name: skuId, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200': { description: 删除行数 }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+  /mall-merchant/merchant/minio/upload:
+    post:
+      summary: 商家上传图片（对象 key 固定带 merchant/{merchantId}/ 前缀）
+      security: [ { MerchantBearer: [] } ]
+      requestBody: { required: true, content: { multipart/form-data: { schema: { type: object, properties: { file: { type: string, format: binary } } } } } }
+      responses:
+        '200': { description: 回显 name/url }
+        '401': { description: 未登录/禁用 }
+  /mall-portal/product/search:
+    get:
+      summary: 门户商品搜索（结果每项含 merchantId 与 merchantName；merchant_id=0 展示平台自营）
+      responses:
+        '200': { description: 商品分页列表 }
+  /mall-portal/product/detail/{id}:
+    get:
+      summary: 门户商品详情（data.product 含 merchantId 与 merchantName）
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 商品详情 }
 components:
   securitySchemes:
     MerchantBearer:

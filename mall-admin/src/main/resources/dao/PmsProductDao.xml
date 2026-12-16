@@ -55,4 +55,74 @@
         and o.status in (1, 2)
     </select>
 
+
+    <!-- B-MT2 商家商品列表：merchant_id 条件固定在 SQL 里（不是调用方可选参数）。
+         显式 resultMap 复用 PmsProductMapper.BaseResultMap，保证新增的 merchant_id 列自动映射。 -->
+    <select id="listMerchantProducts" resultMap="com.dev.mall.mapper.PmsProductMapper.BaseResultMap">
+        select p.*
+        from pms_product p
+        where p.delete_status = 0
+          and p.merchant_id = #{merchantId}
+        <if test="publishStatus != null">
+            and p.publish_status = #{publishStatus}
+        </if>
+        <if test="verifyStatus != null">
+            and p.verify_status = #{verifyStatus}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            and p.name like concat('%', #{keyword}, '%')
+        </if>
+        <if test="productSn != null and productSn != ''">
+            and p.product_sn = #{productSn}
+        </if>
+        <if test="brandId != null">
+            and p.brand_id = #{brandId}
+        </if>
+        <if test="productCategoryId != null">
+            and p.product_category_id = #{productCategoryId}
+        </if>
+        order by p.id desc
+    </select>
+
+    <select id="listMerchantSimple" resultMap="com.dev.mall.mapper.PmsProductMapper.BaseResultMap">
+        select p.*
+        from pms_product p
+        where p.delete_status = 0
+          and p.merchant_id = #{merchantId}
+        <if test="keyword != null and keyword != ''">
+            and (p.name like concat('%', #{keyword}, '%') or p.product_sn like concat('%', #{keyword}, '%'))
+        </if>
+        order by p.id desc
+        limit 50
+    </select>
+
+    <!-- 归属校验的唯一 SQL：任何商家面单条/批量操作都要先拿它核对 ids 是否全部属于当前商家。
+         去掉这里的 merchant_id 条件会让 A 改/读 B 的商品，B-MT2 的越权负向用例会当场变红。 -->
+    <select id="listOwnedProductIds" resultType="java.lang.Long">
+        select id
+        from pms_product
+        where id in
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+          and merchant_id = #{merchantId}
+    </select>
+
+    <!-- 换商家保护：有效购物车 = 未删除且数量 > 0 的购物车行 -->
+    <select id="countActiveCartItems" resultType="int">
+        select count(*)
+        from oms_cart_item
+        where product_id = #{productId}
+          and ifnull(delete_status, 0) = 0
+          and ifnull(quantity, 0) &gt; 0
+    </select>
+
+    <!-- 换商家保护：在途订单 = 未软删父单且状态 0 待付款 / 1 待发货 / 2 已发货 -->
+    <select id="countInFlightOrderItems" resultType="int">
+        select count(*)
+        from oms_order_item i
+        join oms_order o on o.id = i.order_id
+        where i.product_id = #{productId}
+          and ifnull(o.delete_status, 0) = 0
+          and o.status in (0, 1, 2)
+    </select>
+
 </mapper>

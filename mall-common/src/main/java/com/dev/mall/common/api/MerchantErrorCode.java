@@ -1,0 +1,37 @@
+package com.dev.mall.common.api;
+
+/**
+ * 商家面稳定错误码：错误码即 HTTP 状态码的语义来源（MerchantHttpStatusAdvice 按 code 落状态）。
+ *
+ * <p>码一旦下发不改字；新增按批次向 {@code docs/api/error-codes.md} §F 同步。
+ */
+public enum MerchantErrorCode implements IErrorCode {
+
+    /** 资源不存在或不属于当前商家（统一 404，不区分“存在但无权”）。 */
+    MERCHANT_RESOURCE_NOT_FOUND(404, "MERCHANT_RESOURCE_NOT_FOUND: 资源不存在或不属于当前商家"),
+
+    /** 商家面操作越界（如试图修改商品归属商家）。 */
+    MERCHANT_FORBIDDEN(403, "MERCHANT_FORBIDDEN: 当前商家无权执行此操作"),
+
+    /** 商品仍有有效购物车或在途订单（父单 0/1/2），禁止更换商家。 */
+    PMS_PRODUCT_MERCHANT_CHANGE_BLOCKED(409,
+            "PMS_PRODUCT_MERCHANT_CHANGE_BLOCKED: 商品仍有有效购物车或在途订单，禁止更换商家");
+
+    private final long code;
+    private final String message;
+
+    MerchantErrorCode(long code, String message) {
+        this.code = code;
+        this.message = message;
+    }
+
+    @Override
+    public long getCode() {
+        return code;
+    }
+
+    @Override
+    public String getMessage() {
+        return message;
+    }
+}

@@ -3,6 +3,7 @@ package com.dev.mall.controller;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.json.JSONUtil;
 import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.common.context.MerchantContext;
 import com.dev.mall.common.util.ImageThumbnails;
 import com.dev.mall.dto.BucketPolicyConfigDto;
 import com.dev.mall.dto.MinioUploadDto;
@@ -31,7 +32,7 @@ import java.util.UUID;
  */
 @Tag(name = "MinioController", description = "MinIO对象存储管理")
 @Controller
-@RequestMapping("/minio")
+@RequestMapping({"/minio", "/merchant/minio"})
 public class MinioController {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MinioController.class);
@@ -97,8 +98,12 @@ public class MinioController {
             String filename = safeName(file.getOriginalFilename());
             SimpleDateFormat sdf = new SimpleDateFormat("yyyyMMdd");
             // 对象名由服务端生成：改前直接用 file.getOriginalFilename() 拼 key，
-            // 带 ../ 的文件名能写到桶内任意路径，同名即可覆盖别人已上传的对象
-            String objectName = sdf.format(new Date()) + "/" + UUID.randomUUID().toString().replace("-", "")
+            // 带 ../ 的文件名能写到桶内任意路径，同名即可覆盖别人已上传的对象。
+            // 商家面 /merchant/minio/upload 由 MerchantAuthInterceptor 写入 MerchantContext，
+            // 固定加 merchant/{merchantId}/ 前缀；query/body 自报的 merchantId 不参与（平台面 /minio/upload 无上下文，前缀为空）。
+            MerchantContext.Identity merchantIdentity = MerchantContext.current();
+            String keyPrefix = merchantIdentity == null ? "" : "merchant/" + merchantIdentity.getMerchantId() + "/";
+            String objectName = keyPrefix + sdf.format(new Date()) + "/" + UUID.randomUUID().toString().replace("-", "")
                     + "." + realExtension;
             // 使用putObject上传一个文件到存储桶中
             byte[] content = file.getBytes();

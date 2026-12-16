@@ -1,6 +1,7 @@
 package com.dev.mall.dao;
 
 import com.dev.mall.dto.PmsProductResult;
+import com.dev.mall.model.PmsProduct;
 import org.apache.ibatis.annotations.Param;
 
 import java.util.List;
@@ -25,4 +26,26 @@ public interface PmsProductDao {
      * （条件更新：仅当商品仍满足未删除前提时才生效）。
      */
     List<Long> listIdsWithPaidUnfinishedOrder(@Param("ids") List<Long> ids);
+
+    /** 商家商品列表：固定按 merchant_id 过滤，不返回其他商家与平台自营商品。 */
+    List<PmsProduct> listMerchantProducts(@Param("merchantId") Long merchantId,
+                                         @Param("publishStatus") Integer publishStatus,
+                                         @Param("verifyStatus") Integer verifyStatus,
+                                         @Param("keyword") String keyword,
+                                         @Param("productSn") String productSn,
+                                         @Param("brandId") Long brandId,
+                                         @Param("productCategoryId") Long productCategoryId);
+
+    /** 商家商品下拉简表：最多 50 条，固定按 merchant_id 过滤。 */
+    List<PmsProduct> listMerchantSimple(@Param("merchantId") Long merchantId,
+                                        @Param("keyword") String keyword);
+
+    /** 返回 ids 中确实属于该商家的商品 id；调用方拿它和请求 id 集合比对，缺一个即整批 404。 */
+    List<Long> listOwnedProductIds(@Param("ids") List<Long> ids, @Param("merchantId") Long merchantId);
+
+    /** 有效购物车行数：未删除且数量 > 0（换商家禁止条件之一）。 */
+    int countActiveCartItems(@Param("productId") Long productId);
+
+    /** 在途订单明细行数：父单 delete_status=0 且 status ∈ {0,1,2}（换商家禁止条件之二）。 */
+    int countInFlightOrderItems(@Param("productId") Long productId);
 }

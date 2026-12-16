@@ -3,8 +3,10 @@ package com.dev.mall.portal.service.impl;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import com.github.pagehelper.PageHelper;
+import com.dev.mall.common.constant.MerchantConstant;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.mapper.*;
+import org.springframework.util.StringUtils;
 import com.dev.mall.model.*;
 import com.dev.mall.portal.dao.PortalProductDao;
 import com.dev.mall.portal.domain.PmsPortalProductDetail;
@@ -45,6 +47,8 @@ public class PmsPortalProductServiceImpl implements PmsPortalProductService {
     private PmsProductFullReductionMapper productFullReductionMapper;
     @Autowired
     private PortalProductDao portalProductDao;
+    @Autowired
+    private UmsMerchantMapper umsMerchantMapper;
 
     @Override
     public List<PmsProduct> search(String keyword, Long brandId, Long productCategoryId, Integer pageNum, Integer pageSize,
@@ -95,7 +99,32 @@ public class PmsPortalProductServiceImpl implements PmsPortalProductService {
         } else if (sort == 4) {
             example.setOrderByClause("price desc");
         }
-        return productMapper.selectByExample(example);
+        List<PmsProduct> products = productMapper.selectByExample(example);
+        fillMerchantNames(products);
+        return products;
+    }
+
+    /**
+     * 补展示用店铺名：merchant_id=0 为平台自营（不建 ums_merchant 行），其余查 ums_merchant.name；
+     * 同一页多商品按 merchantId 缓存，避免重复查库。
+     */
+    private void fillMerchantNames(List<PmsProduct> products) {
+        if (CollUtil.isEmpty(products)) {
+            return;
+        }
+        java.util.Map<Long, String> nameCache = new java.util.HashMap<>();
+        for (PmsProduct product : products) {
+            Long merchantId = product.getMerchantId() == null ? MerchantConstant.PLATFORM_MERCHANT_ID : product.getMerchantId();
+            String merchantName = nameCache.computeIfAbsent(merchantId, id -> {
+                if (id == MerchantConstant.PLATFORM_MERCHANT_ID) {
+                    return MerchantConstant.PLATFORM_MERCHANT_NAME;
+                }
+                UmsMerchant merchant = umsMerchantMapper.selectByPrimaryKey(id);
+                return merchant != null && StringUtils.hasText(merchant.getName())
+                        ? merchant.getName() : "未知商家";
+            });
+            product.setMerchantName(merchantName);
+        }
     }
 
     @Override
@@ -119,6 +148,7 @@ public class PmsPortalProductServiceImpl implements PmsPortalProductService {
         if (product == null || Integer.valueOf(1).equals(product.getDeleteStatus())) {
             Asserts.fail("商品不存在或已删除");
         }
+        fillMerchantNames(java.util.Collections.singletonList(product));
         result.setProduct(product);
         //获取品牌信息
         PmsBrand brand = brandMapper.selectByPrimaryKey(product.getBrandId());

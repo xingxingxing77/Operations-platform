@@ -2,6 +2,8 @@ package com.dev.mall.service.impl;
 
 import cn.hutool.core.collection.CollUtil;
 import com.github.pagehelper.PageHelper;
+import com.dev.mall.common.api.MerchantErrorCode;
+import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.dao.*;
 import com.dev.mall.dto.PmsProductParam;
@@ -176,6 +178,14 @@ public class PmsProductServiceImpl implements PmsProductService {
         if (dbProduct == null || Integer.valueOf(1).equals(dbProduct.getDeleteStatus())) {
             Asserts.fail("商品不存在或已删除");
         }
+        // 换商家保护（B-MT2）：有有效购物车或未完成父单（0/1/2）时禁止改归属。
+        // 检查放在任何写入之前；商家面改归属已在 MerchantProductServiceImpl 拒绝，平台面走这里。
+        long currentMerchantId = dbProduct.getMerchantId() == null ? 0L : dbProduct.getMerchantId();
+        if (productParam.getMerchantId() != null && !productParam.getMerchantId().equals(currentMerchantId)) {
+            if (productDao.countActiveCartItems(id) > 0 || productDao.countInFlightOrderItems(id) > 0) {
+                throw new ApiException(MerchantErrorCode.PMS_PRODUCT_MERCHANT_CHANGE_BLOCKED);
+            }
+        }
         // 空提交直接拒绝：MyBatis Generator 的 updateByPrimaryKeySelective 在所有列都为 null 时
         // 会生成没有 SET 子句的 UPDATE，MySQL 报语法错。只带 id 或只带关联列表都算“没有列要写”。
         if (!hasProductColumnToUpdate(productParam)) {
@@ -261,7 +271,8 @@ public class PmsProductServiceImpl implements PmsProductService {
      */
     static boolean hasProductColumnToUpdate(PmsProduct product) {
         for (java.lang.reflect.Field f : PmsProduct.class.getDeclaredFields()) {
-            if ("id".equals(f.getName()) || java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+            if ("id".equals(f.getName()) || "merchantName".equals(f.getName())
+                    || java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
                 continue;
             }
             try {

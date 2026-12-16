@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟢 B-MT1 完成（商家主数据与账号）；下一项 B-MT2 商品与库存加商家
-last_run: 2026-12-15 B-MT1（D92 建 ums_merchant/ums_merchant_user + ums_menu.realm；商家登录/拦截器/跨面 403/平台审核禁用；MerchantAuthIT 8/8 + 变异）
-last_result: ✅ D92 四步执行（备份 1,588,307 B、对象 106→108、存量零变化）；MerchantAuthIT 8/8、AdminAuthGuardIT 9/9、GatewayAuthFilterTest 11/11 + MerchantRouteConfigTest 1/1；变异摘状态校验红后还原 8/8；门禁 949→952（gateway +3），pytest 1376 照引
-next_run_hint: B-MT2 商品与库存加商家：pms_product.merchant_id / pms_sku_stock 索引（D92）、商家商品/库存 CRUD 归属过滤、平台看全部、换商家限制、ES merchantId/merchantName、种子同步与逐接口负向测试；开工先读 方案/商家维度与多租户/specs/接口清单与测试矩阵.md §2.2 与 01-实施流程与批次.md MT2。
+cursor: 🟢 B-MT2 完成（商品与库存加商家）；下一项 B-MT3 购物车与结算分组
+last_run: 2026-12-16 B-MT2（D92 pms_product.merchant_id + 2 索引；商家商品/SKU 隔离、换商家保护、上传前缀、门户/搜索店名）
+last_result: ✅ D92 四步执行（备份 1,591,386 B、存量 38/97 行零变化）；MerchantProductIT 6/6、PortalProductMerchantIT 2/2、SearchEsChainIT 店名 1/1、回归 29/29+5/5；变异摘 merchant_id 条件红后还原 6/6；门禁 952 持平，pytest 1376 照引
+next_run_hint: B-MT3 购物车与结算分组：oms_cart_item.merchant_id（D92）、加购快照归属、购物车/结算按商家分组、结算重校验商品当前归属（不一致拒绝）、平台券分摊留 MT4；先读 方案/商家维度与多租户/01-实施流程与批次.md MT3 与 specs/接口清单与测试矩阵.md §2.5
 baseline_gate: 952  # 2026-12-15 B-MT1 现跑 952（common 90 + admin 433 + search 48 + portal 355 + gateway 26，F=E=skip=0，BUILD SUCCESS / 52.337 s，EXIT_CODE=0，日志 .qoder-tmp/mt1/gate.log）；+3 = gateway GatewayAuthFilterTest 2 个跨面用例 + MerchantRouteConfigTest 1
-baseline_it_combined: 650  # 三模块合跑未重跑（照引）；本批单类 MerchantAuthIT 8/8（EXIT_CODE=0，1:39，.qoder-tmp/mt1/merchant-auth-it-restored.log）、回归 AdminAuthGuardIT 9/9（.qoder-tmp/mt1/admin-auth-guard-it.log）
+baseline_it_combined: 650  # 三模块合跑未重跑（照引）；本批单类 MerchantProductIT 6/6、PortalProductMerchantIT 2/2、SearchEsChainIT 相关 2/2、回归 29/29+5/5（日志 .qoder-tmp/mt2/）
 baseline_mallai_pytest: 1376  # 2026-12-15 照引（F-R18 零 Python 改动）；上次全量 1376 passed + 33 skipped / 81.64 s，日志 .qoder-tmp/rp7/pytest-full.log
