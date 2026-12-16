@@ -2535,7 +2535,7 @@ body.annot #screen-trace .tp-app{margin-top:0;height:calc(100vh - 250px)}
 
   /* —— 服务拓扑工作台（目标图 5）：演示数据 + 交互 —— */
   var TP_W = 1000, TP_H = 620;
-  var tpState = { sel: 'checkout', pop: 'payment', zoom: 1, range: '15m', pct: 99, svcFilter: '' };
+  var tpState = { sel: 'checkout', pop: '', zoom: 1, range: '15m', pct: 99, svcFilter: '' };
   var TP_RANGE = {
     '15m': { x: ['3:14:20 PM', '3:29:20 PM', 'TODAY'], px: ['3:16 PM', '3:31 PM', 'TODAY'] },
     '1h': { x: ['2:30:00 PM', '3:30:00 PM', 'TODAY'], px: ['2:33 PM', '3:33 PM', 'TODAY'] },
@@ -2825,16 +2825,31 @@ body.annot #screen-trace .tp-app{margin-top:0;height:calc(100vh - 250px)}
     stage.style.left = dx + 'px'; stage.style.top = dy + 'px';
     tpPositionPop();
   }
+  function tpUpdateNodeClasses() {
+    $$('#tpStage .tp-node').forEach(function (b) {
+      var id = b.dataset.tpNode;
+      b.classList.toggle('sel', id === tpState.sel);
+      b.classList.toggle('hov', id === tpState.pop);
+      if (id === tpState.sel) b.setAttribute('aria-pressed', 'true'); else b.removeAttribute('aria-pressed');
+    });
+  }
   function tpSelect(id) {
     if (!id) return;
-    tpState.sel = id; tpState.pop = id;
-    tpRenderTopology(); tpRenderSide(); tpRenderPop();
+    tpState.sel = id;
+    tpUpdateNodeClasses();
+    tpRenderSide();
   }
   function tpHoverPop(id) {
     if (!id || tpState.pop === id) return;
     tpState.pop = id;
-    $$('#tpStage .tp-node').forEach(function (n) { n.classList.toggle('hov', n.dataset.tpNode === id); });
+    tpUpdateNodeClasses();
     tpRenderPop();
+  }
+  function tpHidePop() {
+    if (!tpState.pop) return;
+    tpState.pop = '';
+    tpUpdateNodeClasses();
+    var box = $('#tpPop'); if (box) box.classList.remove('show');
   }
   function tpRenderAll() {
     tpRenderTopology(); tpRenderSide(); tpRenderPop(); tpFit();
@@ -2843,6 +2858,7 @@ body.annot #screen-trace .tp-app{margin-top:0;height:calc(100vh - 250px)}
     var sc = $('#screen-trace'); if (!sc || !sc.classList.contains('active')) return;
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     ['sel', 'pop'].forEach(function (k) {
+      if (!tpState[k]) return;
       var d = tpData(tpState[k]); if (!d) return;
       ['reqVals', 'errVals', 'p99', 'p90', 'p50', 'other'].forEach(function (key) {
         var arr = d[key]; if (!arr || !arr.length) return;
@@ -2857,6 +2873,12 @@ body.annot #screen-trace .tp-app{margin-top:0;height:calc(100vh - 250px)}
     if (stageEl) {
       stageEl.addEventListener('click', function (e) { var b = e.target.closest('[data-tp-node]'); if (b) tpSelect(b.dataset.tpNode); });
       stageEl.addEventListener('mouseover', function (e) { var b = e.target.closest('[data-tp-node]'); if (b) tpHoverPop(b.dataset.tpNode); });
+      stageEl.addEventListener('mouseout', function (e) {
+        var b = e.target.closest('[data-tp-node]'); if (!b) return;
+        if (e.relatedTarget && b.contains(e.relatedTarget)) return;
+        tpHidePop();
+      });
+      stageEl.addEventListener('mouseleave', tpHidePop);
     }
     $$('[data-tp-pct]').forEach(function (s) {
       function pick() { tpState.pct = +s.dataset.tpPct; tpRenderSide(); }
@@ -2999,14 +3021,14 @@ body.annot #screen-trace .tp-app{margin-top:0;height:calc(100vh - 250px)}
       case 'rep-open-incidents': closeAll(); show('incidents'); break;
       case 'rep-open-diag': closeAll(); show('diagnosis'); break;
       case 'rep-open-trace': closeAll(); show('trace'); break;
-      case 'tp-overview': tpState.sel = 'checkout'; tpState.pop = 'payment'; tpState.zoom = 1; if ($('#tpZoomRange')) $('#tpZoomRange').value = '100'; tpRenderTopology(); tpRenderSide(); tpRenderPop(); tpFit(); toast('回到总览：checkout 视图'); break;
+      case 'tp-overview': tpState.sel = 'checkout'; tpState.pop = ''; tpState.zoom = 1; if ($('#tpZoomRange')) $('#tpZoomRange').value = '100'; tpRenderTopology(); tpRenderSide(); tpRenderPop(); tpFit(); toast('回到总览：checkout 视图'); break;
       case 'tp-zoom-in': tpState.zoom = Math.min(1.6, tpState.zoom + 0.1); if ($('#tpZoomRange')) $('#tpZoomRange').value = Math.round(tpState.zoom * 100); tpFit(); break;
       case 'tp-zoom-out': tpState.zoom = Math.max(0.6, tpState.zoom - 0.1); if ($('#tpZoomRange')) $('#tpZoomRange').value = Math.round(tpState.zoom * 100); tpFit(); break;
       case 'tp-fit': tpState.zoom = 1; if ($('#tpZoomRange')) $('#tpZoomRange').value = '100'; tpFit(); toast('已适配画布'); break;
       case 'tp-legend': { var lc = $('#tpLegendCard'); if (lc) lc.classList.toggle('show'); break; }
       case 'tp-add-filter': case 'tp-add-filter-2': { var chip = $('#tpFilterChip'); if (chip) chip.hidden = false; toast('已添加筛选：延迟 > 100ms（演示）'); break; }
       case 'tp-drop-filter': { var chip2 = $('#tpFilterChip'); if (chip2) chip2.hidden = true; break; }
-      case 'tp-clear': { tpState.sel = 'checkout'; tpState.pop = 'payment'; tpState.range = '15m'; tpState.zoom = 1; tpState.pct = 99; tpState.svcFilter = ''; ['tpRange','tpEnv','tpFlow','tpSvc'].forEach(function (id) { if ($('#' + id)) $('#' + id).selectedIndex = 0; }); if ($('#tpZoomRange')) $('#tpZoomRange').value = '100'; if ($('#tpFilterChip')) $('#tpFilterChip').hidden = true; $$('[data-tp-pct]').forEach(function (s) { s.classList.toggle('on', s.dataset.tpPct === '99'); }); tpRenderAll(); toast('已清空筛选并回到 checkout'); break; }
+      case 'tp-clear': { tpState.sel = 'checkout'; tpState.pop = ''; tpState.range = '15m'; tpState.zoom = 1; tpState.pct = 99; tpState.svcFilter = ''; ['tpRange','tpEnv','tpFlow','tpSvc'].forEach(function (id) { if ($('#' + id)) $('#' + id).selectedIndex = 0; }); if ($('#tpZoomRange')) $('#tpZoomRange').value = '100'; if ($('#tpFilterChip')) $('#tpFilterChip').hidden = true; $$('[data-tp-pct]').forEach(function (s) { s.classList.toggle('on', s.dataset.tpPct === '99'); }); tpRenderAll(); toast('已清空筛选并回到 checkout'); break; }
       case 'tp-dash': toast('View Dashboard：真实实现跳转到运维总览（演示）'); break;
       case 'tp-more': toast('服务详情菜单（演示）'); break;
       case 'tp-view-trace': { var tv = $('#tpTraceId') ? $('#tpTraceId').value.trim() : ''; if (!tv) toast('已打开示例订单 202612150100000031 的运行记录'); else toast('已打开运行记录：' + tv); tpOpenDrawer('timeline'); break; }
