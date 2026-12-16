@@ -170,6 +170,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                 return duplicated;
             }
         }
+        try {
         String submitRequestNo = (idempotencyKey == null || idempotencyKey.isBlank())
                 ? null : idempotencyKey.trim();
         if (submitRequestNo != null) {
@@ -299,6 +300,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             result.put("order", order);
             result.put("orderItemList", orderItemList);
             return result;
+        }
+        } catch (RuntimeException e) {
+            // 校验拒绝或事务内异常：释放本请求的 pending 占位，同键重试不被幂等闸门误拦
+            if (claim != null && claim.acquired()) {
+                submitIdempotentGuard.releaseClaim(idempotencyKey, currentMember.getId());
+            }
+            throw e;
         }
     }
     /**

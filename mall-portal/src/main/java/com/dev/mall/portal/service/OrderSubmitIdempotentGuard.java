@@ -4,6 +4,8 @@ import com.dev.mall.common.exception.Asserts;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -40,6 +42,14 @@ public class OrderSubmitIdempotentGuard {
     @Value("${mall.order.idem-ttl-seconds:120}")
     private long ttlSeconds;
 
+    /**
+     * 失败时只释放仍处于 pending 的占位：比较与删除在 Redis 侧一次做完，
+     * 避免把并发中刚被别人改成订单 id 的键误删（那是首单已落库的结果，必须保留给重复请求回首单）。
+     */
+    private static final RedisScript<Long> RELEASE_IN_FLIGHT = new DefaultRedisScript<>(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+            Long.class);
+
     /** 一次申请的结论：要么"我拿到锁了"，要么"这单已经有人提交过（可能还在处理中）" */
     public record Claim(boolean acquired, boolean inFlight, Long existingOrderId) {
         public boolean duplicate() {
@@ -68,6 +78,18 @@ public class OrderSubmitIdempotentGuard {
             return new Claim(false, true, null);
         }
         return new Claim(false, false, Long.valueOf(existing));
+    }
+
+    /**
+     * 本次占位失败（校验拒绝/事务异常）时释放 pending 占位，让同键重试能重新进入校验，
+     * 不会在 120 秒内被「订单正在处理中」误拦；非 pending（已写入首单 id）不删。
+     */
+    public void releaseClaim(String rawKey, Long memberId) {
+        if (rawKey == null || rawKey.isBlank()) {
+            return;
+        }
+        String key = keyOf(rawKey, memberId);
+        stringRedisTemplate.execute(RELEASE_IN_FLIGHT, java.util.List.of(key), IN_FLIGHT);
     }
 
     /** 订单插完把 id 写回同一枚键（TTL 不变），后续同键请求据此回首单 */

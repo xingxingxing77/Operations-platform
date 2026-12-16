@@ -9,8 +9,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -78,6 +80,11 @@ class MerchantCartSettlementIT {
 
     @Autowired
     private MockMvc mockMvc;
+    @Autowired
+    private StringRedisTemplate redis;
+    @Value("${redis.database}")
+    private String redisDatabase;
+    private final List<String> idemKeys = new ArrayList<>();
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
@@ -119,6 +126,10 @@ class MerchantCartSettlementIT {
 
     @AfterEach
     void clean() {
+        for (String key : idemKeys) {
+            redis.delete(redisDatabase + ":order:idem:" + MEMBER_ID + ":" + key);
+        }
+        idemKeys.clear();
         MallMysqlContainer.update(
                 "DELETE FROM oms_order_item WHERE order_id IN (SELECT id FROM oms_order WHERE member_id IN (" + MEMBER_ID + "," + OTHER_MEMBER_ID + "))",
                 "DELETE FROM oms_order WHERE member_id IN (" + MEMBER_ID + "," + OTHER_MEMBER_ID + ")",
@@ -188,9 +199,21 @@ class MerchantCartSettlementIT {
         var builder = post("/order/generateOrder").header("Authorization", "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON).content(body);
         if (idemKey != null) {
+            if (!idemKeys.contains(idemKey)) {
+                idemKeys.add(idemKey);
+            }
             builder = builder.header("X-Mall-Order-Idem", idemKey);
         }
         return mockMvc.perform(builder).andReturn();
+    }
+
+    /** 归属变化拒单的稳定形状：body code 恰为 409 且 message 带 ORDER_MERCHANT_CHANGED。 */
+    private void assertMerchantChanged(MvcResult result) throws Exception {
+        String raw = body(result);
+        JsonNode root = JSON.readTree(raw);
+        assertThat(root.path("code").asInt()).as("归属变化拒单 body code 必须为 409，响应=%s", raw).isEqualTo(409);
+        assertThat(root.path("message").asText()).as("要能指得出 ORDER_MERCHANT_CHANGED，响应=%s", raw)
+                .contains("ORDER_MERCHANT_CHANGED");
     }
 
     private static JsonNode groupOf(JsonNode groups, long merchantId) {
@@ -377,24 +400,23 @@ class MerchantCartSettlementIT {
     // ===== 验收 2 + N26：加购后商品换商家 → 结算拒绝，不生成旧商家订单；恢复后正常下单（阳性对照） =====
 
     @Test
-    @DisplayName("加购后商品换商家 → 试算/确认/下单都报 ORDER_MERCHANT_CHANGED 且 0 新单；恢复归属后能正常下单")
+    @DisplayName("加购后一行商品换商家 → 试算/确认/下单都报 409 ORDER_MERCHANT_CHANGED 且 0 新单；同幂等键重试不被拦；恢复归属后能正常下单")
     void changedMerchantIsRejectedAtSettlementAndNoOrderIsCreated() throws Exception {
         String token = token();
         long cartA = addCart(token, PRODUCT_A, SKU_A, 1, null);
-        String cartIds = "[" + cartA + "]";
+        long cartB = addCart(token, PRODUCT_B, SKU_B, 1, null);
+        String cartIds = "[" + cartA + "," + cartB + "]";
 
-        // 模拟脏数据/并发：加购快照是甲店，商品当前已被改成乙店
+        // 模拟脏数据/并发：两行里只有 A 的归属被改成乙店，B 仍与快照一致（验证逐行校验，不是只看第一行/任一命中）
         MallMysqlContainer.update("UPDATE pms_product SET merchant_id=" + MERCHANT_B + " WHERE id=" + PRODUCT_A);
 
-        MvcResult calcResult = calc(token, null, cartIds);
-        assertThat(body(calcResult)).as("试算必须发现归属变化").contains("ORDER_MERCHANT_CHANGED");
+        assertMerchantChanged(calc(token, null, cartIds));
+        assertMerchantChanged(confirm(token, cartIds));
 
-        MvcResult confirmResult = confirm(token, cartIds);
-        assertThat(body(confirmResult)).as("确认单必须发现归属变化").contains("ORDER_MERCHANT_CHANGED");
-
-        MvcResult placeResult = place(token, cartIds, null);
-        String placeBody = body(placeResult);
-        assertThat(placeBody).as("下单必须发现归属变化并拒绝").contains("ORDER_MERCHANT_CHANGED");
+        String idemKey = "it-mt3-idem-" + System.nanoTime();
+        assertMerchantChanged(place(token, cartIds, idemKey));
+        // 同一幂等键立刻重试：失败必须释放 pending 占位，否则这里会被「订单正在处理中」误拦
+        assertMerchantChanged(place(token, cartIds, idemKey));
         assertThat(queryScalar("SELECT CAST(COUNT(*) AS CHAR) FROM oms_order WHERE member_id=" + MEMBER_ID))
                 .as("被拒后不许留下任何父单").isEqualTo("0");
         assertThat(queryScalar("SELECT CAST(COUNT(*) AS CHAR) FROM oms_order_item WHERE order_id IN"
@@ -405,11 +427,11 @@ class MerchantCartSettlementIT {
         assertThat(queryScalar("SELECT CAST(merchant_id AS CHAR) FROM oms_cart_item WHERE id=" + cartA))
                 .as("购物车快照保持加购时的旧归属").isEqualTo(String.valueOf(MERCHANT_A));
 
-        // 阳性对照：把商品归属改回甲店，同一购物车行就能正常试算并下单
+        // 阳性对照：把商品归属改回甲店，同一购物车行与同一幂等键都能正常试算并下单
         MallMysqlContainer.update("UPDATE pms_product SET merchant_id=" + MERCHANT_A + " WHERE id=" + PRODUCT_A);
         JsonNode calcOk = json200(calc(token, null, cartIds));
-        assertThat(calcOk.path("data").path("payAmount").decimalValue()).isEqualByComparingTo("100.00");
-        MvcResult placed = place(token, cartIds, null);
+        assertThat(calcOk.path("data").path("payAmount").decimalValue()).isEqualByComparingTo("300.00");
+        MvcResult placed = place(token, cartIds, idemKey);
         assertThat(json200(placed).path("code").asInt()).isEqualTo(200);
         assertThat(queryScalar("SELECT CAST(COUNT(*) AS CHAR) FROM oms_order WHERE member_id=" + MEMBER_ID))
                 .as("恢复归属后应能正常生成 1 单").isEqualTo("1");
