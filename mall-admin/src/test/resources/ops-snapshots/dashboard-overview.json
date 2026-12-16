@@ -7,6 +7,142 @@
       "runs" : 5
     },
     "evaluation_summary" : null,
+    "http_error_rate" : {
+      "complete" : false,
+      "coverage_seconds" : null,
+      "rate" : null,
+      "reason" : "no_snapshots",
+      "server_errors" : null,
+      "source" : "jvm:mall-admin",
+      "state" : "unavailable",
+      "threshold" : 0.05,
+      "total" : null,
+      "trend" : [ {
+        "bucket" : "2026-12-13T11:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T12:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T13:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T14:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T15:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T16:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T17:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T18:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T19:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T20:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T21:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T22:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-13T23:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-14T00:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-14T01:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-14T02:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-14T03:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-14T04:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-14T05:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-14T06:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-14T07:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-14T08:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-14T09:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      }, {
+        "bucket" : "2026-12-14T10:00:00",
+        "rate" : null,
+        "server_errors" : null,
+        "total" : null
+      } ],
+      "window_end" : "2026-12-14T10:00:00",
+      "window_hours" : 24,
+      "window_start" : "2026-12-13T10:00:00",
+      "within_threshold" : null
+    },
     "kpis" : {
       "active_incidents" : 2,
       "created_today" : 4,

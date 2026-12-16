@@ -870,7 +870,14 @@ paths:
             trend[{bucket,created,resolved,false_positive}] / type_distribution[{bucket,type,count}] /
             service_health[{service,status,latency_ms,availability}] /
             repair_outcomes{verified,failed,already_paid_other,not_effective,inconclusive,total_terminal} /
-            recent[{incident_no,title,severity,status,detected_at}]。
+            recent[{incident_no,title,severity,status,detected_at}] /
+            http_error_rate{window_hours,window_start,window_end,source,threshold,state,reason,rate,within_threshold,
+            server_errors,total,coverage_seconds,complete,trend[{bucket,rate,total,server_errors}]}。
+            http_error_rate 口径：固定 24h 窗口，读 ops_observation_snapshot 里 source=jvm/object_id=mall-admin 的
+            http.total 与 http.server_errors 累计计数做差（Δerrors/Δtotal，⛔ 不读进程生命周期的 server_error_rate）；
+            同一 process_started_at 段内才做差，负增量按缺项失败关闭；分母 0 ⇒ state=no_traffic、rate=null（⛔ 不写 0%）；
+            无快照 ⇒ state=unavailable + reason；within_threshold 仅 rate 非空时有值，判定线带默认 0.05（mall.ops.dashboard.error-rate-threshold）；
+            trend 固定 24 个整点桶（空桶 rate=null，⛔ 补 0）；complete 只表示覆盖到窗口末尾附近（≥24h-5min），⛔ 不表示进程跑满 24h。
             口径（判据 = OpsDashboardIT 九格）：open_incidents 只数活动态 status∈{1,2,3,5}（03 §4.2 v1.12 含 ESCALATED）；
             repair_success_rate = VERIFIED ÷ (VERIFIED+FAILED)，202 受理态、1/2/3 非终态与 6 ESCALATED 都不入分子分母；
             🔴 2026-10-21 改口径「修好就算成功」：VERIFIED 按 status=4 数（**含他方完成 ALREADY_PAID_OTHER**）；

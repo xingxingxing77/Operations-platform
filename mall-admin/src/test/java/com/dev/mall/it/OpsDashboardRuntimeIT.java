@@ -44,7 +44,7 @@ class OpsDashboardRuntimeIT {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
                 AdminItMiddleware.jdbcUrl(), AdminItMiddleware.username(), AdminItMiddleware.password());
         jdbc = new JdbcTemplate(dataSource);
-        service = new OpsDashboardService(new OpsDashboardRepository(dataSource), null, "");
+        service = new OpsDashboardService(new OpsDashboardRepository(dataSource), null, "", 0.05d);
     }
 
     @BeforeEach

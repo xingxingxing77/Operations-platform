@@ -87,6 +87,8 @@ public class OpsDashboardService {
     private final DiscoveryClient discoveryClient;
     /** 服务发现之外的补充探活目标，逗号分隔的服务名，默认为空；端口来自服务实例信息，不在代码里写死。 */
     private final String extraHealthTargets;
+    /** 24 小时 HTTP 5xx 错误率「阈值内」判定线；缺省 0.05 与指标规则 M1 的 threshold 同值。 */
+    private final double errorRateThreshold;
 
     private final HttpClient healthClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofMillis(HEALTH_TIMEOUT_MS))
@@ -98,10 +100,12 @@ public class OpsDashboardService {
 
     public OpsDashboardService(OpsDashboardRepository repository,
                                ObjectProvider<DiscoveryClient> discoveryClientProvider,
-                               @Value("${mall.ops.dashboard.services:}") String extraHealthTargets) {
+                               @Value("${mall.ops.dashboard.services:}") String extraHealthTargets,
+                               @Value("${mall.ops.dashboard.error-rate-threshold:0.05}") double errorRateThreshold) {
         this.repository = repository;
         this.discoveryClient = discoveryClientProvider == null ? null : discoveryClientProvider.getIfAvailable();
         this.extraHealthTargets = extraHealthTargets == null ? "" : extraHealthTargets;
+        this.errorRateThreshold = errorRateThreshold;
     }
 
     /** 六段总览。参数非法时返回带固定错误码的结构化错误。 */
@@ -133,6 +137,11 @@ public class OpsDashboardService {
             data.put("diagnosis_runtime", repository.diagnosisRuntime(conn, windowStart, now));
             data.put("pipeline_health", repository.pipelineHealth(conn, now));
             data.put("evaluation_summary", evaluationSummary());
+            // 异常事件中心第 4 张指标卡：24 小时 HTTP 5xx 错误率（固定 24h 窗，不随 range 变）
+            LocalDateTime rateWindowStart = now.minusHours(OpsHttpErrorRate.WINDOW_HOURS);
+            data.put("http_error_rate", OpsHttpErrorRate.evaluate(
+                    repository.httpErrorRateSnapshots(conn, rateWindowStart, now),
+                    rateWindowStart, now, errorRateThreshold));
         } catch (Exception e) {
             LOGGER.error("DASHBOARD_AGGREGATION_FAILED（详见服务端日志）", e);
             return CommonResult.failed("DASHBOARD_AGGREGATION_FAILED");

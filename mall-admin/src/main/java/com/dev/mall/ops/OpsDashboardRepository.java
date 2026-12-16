@@ -81,6 +81,33 @@ public class OpsDashboardRepository {
         return kpis;
     }
 
+    /**
+     * 24 小时 HTTP 5xx 错误率读数用的快照行：只取 mall-admin 自己的 jvm 指标快照，
+     * 跳过采集失败或不可用的行。只读，窗口过滤在 SQL 侧完成。
+     */
+    List<Map<String, Object>> httpErrorRateSnapshots(Connection conn, LocalDateTime from, LocalDateTime to)
+            throws Exception {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT observed_at, metrics FROM ops_observation_snapshot"
+                        + " WHERE source = 'jvm' AND object_type = 'service' AND object_id = 'mall-admin'"
+                        + " AND observed_at >= ? AND observed_at <= ?"
+                        + " AND completeness <> 'unavailable' AND error_code IS NULL AND metrics IS NOT NULL"
+                        + " ORDER BY observed_at ASC, id ASC")) {
+            bind(ps, from, to);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    Timestamp observed = rs.getTimestamp("observed_at");
+                    row.put("observed_at", observed == null ? null : observed.toLocalDateTime());
+                    row.put("metrics", rs.getString("metrics"));
+                    rows.add(row);
+                }
+            }
+        }
+        return rows;
+    }
+
     /** 段 2：事件趋势。桶粒度随 range 变化（24h 按小时、7d 按天），字段名为 bucket。 */
     List<Map<String, Object>> trend(Connection conn, LocalDateTime now, int rangeHours) throws Exception {
         boolean hourly = rangeHours <= 24;

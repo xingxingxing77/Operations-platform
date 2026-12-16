@@ -170,6 +170,10 @@ mall:
   admin:
     register-enabled: false #/admin/register 在网关白名单里免登录，仅本地演示开启
   ops:
+    dashboard:
+      # 24 小时 HTTP 5xx 错误率「阈值内」判定线（与 metric rule M1 的 threshold 0.05 同值）；
+      # 只影响 GET /ops/dashboard 的 http_error_rate.within_threshold 展示，不改指标规则本身。
+      error-rate-threshold: 0.05
     trace:
       # L1c：Zipkin 只读地址。留空 = 未配置 ⇒ 读口返回 ZIPKIN_NOT_CONFIGURED，
       # ⛔ 编一个默认地址去连；真值只在 Nacos / 环境变量。

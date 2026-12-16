@@ -101,7 +101,7 @@ class OpsResponseSnapshotTest {
         when(repository.pipelineHealth(conn, now))
                 .thenReturn(map("mysql", "ok", "redis", "ok"));
 
-        OpsDashboardService service = new OpsDashboardService(repository, null, "");
+        OpsDashboardService service = new OpsDashboardService(repository, null, "", 0.05d);
 
         assertSnapshot("dashboard-overview", service.dashboard("24h", "1h"));
     }
