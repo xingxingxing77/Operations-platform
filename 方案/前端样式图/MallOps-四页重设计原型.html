@@ -687,9 +687,24 @@ body.annot #screen-trace .tp-app{margin-top:0;height:calc(100vh - 250px)}
 .tp-fchip button{border:0;background:transparent;color:inherit;cursor:pointer;padding:0;font-size:12px;line-height:1}
 .tp-clear{border:0;background:transparent;color:#c3ccdb;font-size:11px;cursor:pointer;padding:4px 6px;white-space:nowrap;font-family:inherit}
 .tp-clear:hover{color:#fff}
-.tp-body{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 372px;min-height:0}
+#screen-trace .tp-app{--tp-side-w:372px}
+.tp-body{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 6px var(--tp-side-w);min-height:0;position:relative}
+.tp-resizer{grid-column:2;position:relative;cursor:col-resize;touch-action:none;z-index:9}
+.tp-resizer::after{content:"";position:absolute;top:0;bottom:0;left:2px;width:2px;background:transparent;transition:background .12s ease}
+.tp-resizer:hover::after,.tp-resizer.dragging::after,.tp-resizer:focus-visible::after{background:#3b82f6}
+.tp-resizer:focus-visible{outline:none}
+.tp-canvas{touch-action:none}
+.tp-canvas.tp-grabbing{cursor:grabbing}
+.tp-side-expand{position:absolute;right:10px;top:48px;z-index:9;height:26px;padding:0 9px;border-radius:5px;border:1px solid #2a3040;background:rgba(17,20,28,.92);color:#c3ccdb;font-size:11px;cursor:pointer;display:none;align-items:center;gap:4px;font-family:inherit}
+.tp-side-expand:hover{color:#fff;border-color:#3b455c}
+.tp-app.side-collapsed .tp-side-expand{display:inline-flex}
+.tp-app.side-collapsed .tp-body{grid-template-columns:minmax(0,1fr) 0 0}
+.tp-app.side-collapsed .tp-side,.tp-app.side-collapsed .tp-resizer{display:none}
+.tp-side-toggle{border:0;background:transparent;color:#7c879b;cursor:pointer;margin-left:auto;font-size:15px;line-height:1;padding:2px 5px;border-radius:4px;font-family:inherit;display:inline-flex;align-items:center;gap:3px}
+.tp-side-toggle span{font-size:10px;font-family:inherit}
+.tp-side-toggle:hover{color:#fff;background:#1a1f2b}
 .tp-canvas-wrap{position:relative;min-width:0;min-height:0;overflow:hidden;background:var(--tp-bg)}
-.tp-canvas{position:absolute;inset:0;overflow:hidden}
+.tp-canvas{position:absolute;inset:0;overflow:hidden;cursor:grab}
 .tp-stage{position:absolute;left:0;top:0;width:1000px;height:620px;transform-origin:0 0}
 .tp-edges{position:absolute;left:0;top:0;width:1000px;height:620px;overflow:visible}
 .tp-edge{fill:none;stroke:#4a5368;stroke-width:1.3;stroke-dasharray:5 4}
@@ -791,8 +806,8 @@ body.annot #screen-trace .tp-app{margin-top:0;height:calc(100vh - 250px)}
 .tp-drawer-b .tabs{margin-bottom:12px}
 .tp-empty-el{font-size:12px;color:var(--text-tertiary);padding:14px 4px}
 @media (prefers-reduced-motion:reduce){.tp-edge.flow,.tp-node.root .tp-ring::after{animation:none}}
-@media (max-width:1160px){.tp-body{grid-template-columns:minmax(0,1fr) 320px}}
-@media (max-width:860px){.tp-body{grid-template-columns:minmax(0,1fr)}.tp-canvas-wrap{height:420px}.tp-side{border-left:0;border-top:1px solid var(--tp-border)}}
+@media (max-width:1160px){#screen-trace .tp-app{--tp-side-w:320px}}
+@media (max-width:860px){.tp-body{grid-template-columns:minmax(0,1fr)}.tp-resizer{display:none}.tp-side-expand{display:none!important}.tp-canvas-wrap{height:420px}.tp-side{border-left:0;border-top:1px solid var(--tp-border)}}
 /* ---------- 修复审批与执行中心（对齐目标图 4 · Entity Viewer 版式） ---------- */
 :root{
   --ev-top:#32353a; --ev-rail:#26292e; --ev-rail-ico:#9aa0a6;
@@ -1375,38 +1390,38 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
         <div class="tp-app" id="tpApp">
           <div class="tp-top" role="toolbar" aria-label="拓扑筛选条">
             <select class="tp-filter" id="tpRange" aria-label="时间窗">
-              <option value="15m">15m</option><option value="1h">1h</option><option value="6h">6h</option><option value="24h">24h</option>
+              <option value="15m">15 分钟</option><option value="1h">1 小时</option><option value="6h">6 小时</option><option value="24h">24 小时</option>
             </select>
             <select class="tp-filter" id="tpEnv" aria-label="环境">
-              <option>Environment: dev (+3)</option><option>Environment: staging</option><option>Environment: 生产</option>
+              <option>环境：开发 (+3)</option><option>环境：预发</option><option>环境：生产</option>
             </select>
             <select class="tp-filter" id="tpFlow" aria-label="工作流">
-              <option>Workflow: api/checkout</option><option>Workflow: api/order/create</option><option>Workflow: api/pay/callback</option>
+              <option>工作流：下单主链</option><option>工作流：订单创建</option><option>工作流：支付回调</option>
             </select>
             <select class="tp-filter" id="tpSvc" aria-label="服务">
-              <option value="">Services</option><option value="err">只看异常服务</option><option value="hot">只看调用最慢</option>
+              <option value="">服务</option><option value="err">只看异常服务</option><option value="hot">只看调用最慢</option>
             </select>
-            <button class="tp-fbtn" type="button" data-act="tp-add-filter">+ Add Filters</button>
+            <button class="tp-fbtn" type="button" data-act="tp-add-filter">＋ 添加筛选</button>
             <span class="tp-fchip" id="tpFilterChip" hidden>延迟 &gt; 100ms <button type="button" data-act="tp-drop-filter" aria-label="移除筛选">&times;</button></span>
             <span class="tp-spacer"></span>
-            <button class="tp-clear" type="button" data-act="tp-clear">Clear All</button>
+            <button class="tp-clear" type="button" data-act="tp-clear">清空筛选</button>
           </div>
 
           <div class="tp-body">
             <div class="tp-canvas-wrap" id="tpCanvasWrap">
               <div class="tp-canvas" id="tpCanvas">
-                <button class="tp-ov" type="button" data-act="tp-overview">‹ Overview</button>
-                <span class="tp-showing" id="tpShowing">Showing 14 services</span>
+                <button class="tp-ov" type="button" data-act="tp-overview">‹ 总览</button>
+                <span class="tp-showing" id="tpShowing">显示 14 个服务</span>
                 <div class="tp-stage" id="tpStage">
                   <svg class="tp-edges" id="tpEdges" aria-hidden="true"></svg>
                 </div>
                 <div class="tp-pop" id="tpPop" role="dialog" aria-label="服务指标浮层"></div>
                 <div class="tp-bot">
-                  <button class="tp-botbtn" type="button" data-act="tp-legend"><svg class="ico" style="width:12px;height:12px"><use href="#i-info"/></svg>Show Legend</button>
+                  <button class="tp-botbtn" type="button" data-act="tp-legend"><svg class="ico" style="width:12px;height:12px"><use href="#i-info"/></svg>显示图例</button>
                   <button class="tp-botbtn sq" type="button" data-act="tp-fit" title="适配画布" aria-label="适配画布"><svg class="ico" style="width:12px;height:12px"><use href="#i-target"/></svg></button>
                   <div class="tp-zoom">
                     <button type="button" data-act="tp-zoom-out" aria-label="缩小">−</button>
-                    <input type="range" id="tpZoomRange" min="60" max="160" value="100" aria-label="画布缩放">
+                    <input type="range" id="tpZoomRange" min="50" max="240" value="100" aria-label="画布缩放">
                     <button type="button" data-act="tp-zoom-in" aria-label="放大">+</button>
                   </div>
                 </div>
@@ -1418,24 +1433,30 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
                   <div class="lgrow"><i style="background:#8d98ad"></i><b>虚线</b>：调用方向与延迟（金色为异常路径）</div>
                   <div class="lgrow" style="color:#5f6a80">演示数据；真实节点与边待后端服务级拓扑读口</div>
                 </div>
-                <div class="tp-cluster"><span aria-hidden="true">▤</span> K8s cluster(s) for checkout</div>
+                <div class="tp-cluster"><span aria-hidden="true">▤</span> 所属集群：下单结算</div>
               </div>
             </div>
 
-            <aside class="tp-side" aria-label="服务洞察">
+            <div class="tp-resizer" id="tpResizer" role="separator" aria-orientation="vertical" aria-label="拖动调整右侧面板宽度（也可用左右方向键）" title="拖动调整右侧面板宽度，双击恢复默认" tabindex="0"></div>
+
+            <aside class="tp-side" id="tpSide" aria-label="服务洞察">
               <div class="tp-side-h">
-                <div class="tp-side-title"><h2 id="tpSvcTitle">checkout</h2><button class="dots" type="button" data-act="tp-more" aria-label="更多">···</button></div>
+                <div class="tp-side-title">
+                  <h2 id="tpSvcTitle">下单结算</h2>
+                  <button class="dots" type="button" data-act="tp-more" aria-label="更多">···</button>
+                  <button class="tp-side-toggle" type="button" data-act="tp-side-collapse" aria-label="收起服务面板" title="收起服务面板"><span>收起</span>›</button>
+                </div>
                 <div class="tp-side-tools">
-                  <select class="sel" id="tpBreakdown" aria-label="Breakdown">
-                    <option>Breakdown</option><option>按操作拆分</option><option>按依赖拆分</option>
+                  <select class="sel" id="tpBreakdown" aria-label="拆分方式">
+                    <option>拆分方式</option><option>按操作拆分</option><option>按依赖拆分</option>
                   </select>
-                  <button class="tp-linkbtn" type="button" data-act="tp-add-filter-2">Add to Filter</button>
-                  <button class="tp-linkbtn" type="button" data-act="tp-dash"><svg class="ico" style="width:11px;height:11px"><use href="#i-grid"/></svg>View Dashboard</button>
+                  <button class="tp-linkbtn" type="button" data-act="tp-add-filter-2">加入筛选</button>
+                  <button class="tp-linkbtn" type="button" data-act="tp-dash"><svg class="ico" style="width:11px;height:11px"><use href="#i-grid"/></svg>查看仪表盘</button>
                 </div>
               </div>
 
               <section class="tp-sec">
-                <h3>Service Requests &amp; Errors</h3>
+                <h3>服务请求与错误</h3>
                 <div class="tp-chartrow">
                   <div class="tp-chart" id="tpReqChart"></div>
                   <div class="tp-chartleg" id="tpReqLeg"></div>
@@ -1444,11 +1465,11 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
 
               <section class="tp-sec">
                 <div class="tp-sec-h">
-                  <h3>Service &amp; Dependency Latency</h3>
+                  <h3>服务与依赖延迟</h3>
                   <div class="tp-pcts" role="group" aria-label="延迟分位">
-                    <span data-tp-pct="50" role="button" tabindex="0">P50</span>
-                    <span data-tp-pct="90" role="button" tabindex="0">P90</span>
-                    <span data-tp-pct="99" role="button" tabindex="0" class="on">P99</span>
+                    <span data-tp-pct="50" role="button" tabindex="0">50 分位</span>
+                    <span data-tp-pct="90" role="button" tabindex="0">90 分位</span>
+                    <span data-tp-pct="99" role="button" tabindex="0" class="on">99 分位</span>
                   </div>
                 </div>
                 <div class="tp-chartrow">
@@ -1458,20 +1479,21 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
               </section>
 
               <section class="tp-sec">
-                <h3><svg class="ico" style="width:12px;height:12px"><use href="#i-link"/></svg>Dependencies</h3>
+                <h3><svg class="ico" style="width:12px;height:12px"><use href="#i-link"/></svg>依赖服务</h3>
                 <div class="tp-deps" id="tpDeps"></div>
               </section>
 
               <section class="tp-sec">
-                <h3><svg class="ico" style="width:12px;height:12px"><use href="#i-list"/></svg>Traces</h3>
+                <h3><svg class="ico" style="width:12px;height:12px"><use href="#i-list"/></svg>调用链</h3>
                 <div class="tp-traceinput">
                   <svg class="ico"><use href="#i-search"/></svg>
-                  <input id="tpTraceId" placeholder="View Trace ID" aria-label="查看 Trace ID 或订单号">
+                  <input id="tpTraceId" placeholder="输入链路 ID 或订单号" aria-label="查看链路 ID 或订单号">
                   <button type="button" data-act="tp-view-trace">查看</button>
                 </div>
-                <p class="tp-hint">输入 18 位订单号或 Trace ID 打开订单运行记录（订单时间线 / 链路瀑布 / 关联日志 / 支付通道）；真实实现走现有只读读口。</p>
+                <p class="tp-hint">输入 18 位订单号或链路 ID 打开订单运行记录（订单时间线 / 链路瀑布 / 关联日志 / 支付通道）；真实实现走现有只读读口。</p>
               </section>
             </aside>
+            <button class="tp-side-expand" id="tpSideExpand" type="button" data-act="tp-side-expand" aria-label="展开服务面板" title="展开服务面板">‹ 展开服务面板</button>
           </div>
 
           <aside class="tp-drawer" id="tpDrawer" aria-label="订单运行记录">
@@ -2774,28 +2796,29 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
 
   /* —— 服务拓扑工作台（目标图 5）：演示数据 + 交互 —— */
   var TP_W = 1000, TP_H = 620;
-  var tpState = { sel: 'checkout', pop: '', zoom: 1, range: '15m', pct: 99, svcFilter: '' };
+  var tpState = { sel: 'checkout', pop: '', zoom: 1, range: '15m', pct: 99, svcFilter: '', sideW: 372, sideCollapsed: false };
+  var tpView = { base: 1, zoom: 1, tx: 0, ty: 0 };
   var TP_RANGE = {
-    '15m': { x: ['3:14:20 PM', '3:29:20 PM', 'TODAY'], px: ['3:16 PM', '3:31 PM', 'TODAY'] },
-    '1h': { x: ['2:30:00 PM', '3:30:00 PM', 'TODAY'], px: ['2:33 PM', '3:33 PM', 'TODAY'] },
-    '6h': { x: ['9:30:00 AM', '3:30:00 PM', 'TODAY'], px: ['9:45 AM', '3:45 PM', 'TODAY'] },
-    '24h': { x: ['昨天 3:30 PM', '今天 3:30 PM', '24H'], px: ['昨天', '今天', '24H'] }
+    '15m': { x: ['14:14:20', '14:29:20', '今天'], px: ['14:16', '14:31', '今天'] },
+    '1h': { x: ['13:30:00', '14:30:00', '今天'], px: ['13:33', '14:33', '今天'] },
+    '6h': { x: ['08:30:00', '14:30:00', '今天'], px: ['08:45', '14:45', '今天'] },
+    '24h': { x: ['昨天 14:30', '今天 14:30', '24 小时'], px: ['昨天', '今天', '24 小时'] }
   };
   var TP_SERVICES = [
-    { id: 'api', name: 'api', ms: 472, msText: '472ms', x: 88, y: 404, tone: 'ok', size: 'sm' },
-    { id: 'coupon', name: 'coupon', ms: 14, msText: '14ms', x: 168, y: 236, tone: 'ok', size: 'sm' },
-    { id: 'authorization', name: 'authorization', ms: 37, msText: '37ms', x: 420, y: 118, tone: 'ok', size: 'sm' },
-    { id: 'idp', name: 'idp', ms: 29, msText: '29ms', x: 700, y: 112, tone: 'ok', size: 'sm' },
-    { id: 'checkout', name: 'checkout', ms: 292, msText: '292ms', x: 300, y: 388, tone: 'root', size: 'lg' },
-    { id: 'payment', name: 'payment', ms: 81, msText: '81ms', x: 520, y: 282, tone: 'err', size: 'md' },
-    { id: 'authPay', name: 'authPay', ms: 46, msText: '46ms', x: 700, y: 282, tone: 'err', size: 'md' },
-    { id: 'notify', name: 'notify', ms: 38, msText: '38ms', x: 872, y: 196, tone: 'ok', size: 'sm' },
-    { id: 'order-processor', name: 'order-processor', ms: 44630, msText: '44.63s', x: 470, y: 532, tone: 'warn', size: 'sm' },
-    { id: 'order-service', name: 'order-service', ms: 23, msText: '23ms', x: 688, y: 534, tone: 'ok', size: 'sm' },
-    { id: 'search-service', name: 'search-service', ms: 14, msText: '14ms', x: 868, y: 462, tone: 'ok', size: 'sm' },
-    { id: 'inventory', name: 'inventory', ms: 46, msText: '46ms', x: 200, y: 548, tone: 'ok', size: 'sm' },
-    { id: 'mysql', name: 'mysql', ms: 38, msText: '38ms', x: 868, y: 564, tone: 'ok', size: 'sm' },
-    { id: 'redis', name: 'redis', ms: 60, msText: '60ms', x: 100, y: 552, tone: 'ok', size: 'sm' }
+    { id: 'api', name: '网关接口', ms: 472, msText: '472ms', x: 88, y: 404, tone: 'ok', size: 'sm' },
+    { id: 'coupon', name: '优惠券服务', ms: 14, msText: '14ms', x: 168, y: 236, tone: 'ok', size: 'sm' },
+    { id: 'authorization', name: '登录鉴权', ms: 37, msText: '37ms', x: 420, y: 118, tone: 'ok', size: 'sm' },
+    { id: 'idp', name: '会员中心', ms: 29, msText: '29ms', x: 700, y: 112, tone: 'ok', size: 'sm' },
+    { id: 'checkout', name: '下单结算', ms: 292, msText: '292ms', x: 300, y: 388, tone: 'root', size: 'lg' },
+    { id: 'payment', name: '支付服务', ms: 81, msText: '81ms', x: 520, y: 282, tone: 'err', size: 'md' },
+    { id: 'authPay', name: '支付鉴权', ms: 46, msText: '46ms', x: 700, y: 282, tone: 'err', size: 'md' },
+    { id: 'notify', name: '通知服务', ms: 38, msText: '38ms', x: 872, y: 196, tone: 'ok', size: 'sm' },
+    { id: 'order-processor', name: '订单消息处理', ms: 44630, msText: '44.63s', x: 470, y: 532, tone: 'warn', size: 'sm' },
+    { id: 'order-service', name: '订单服务', ms: 23, msText: '23ms', x: 688, y: 534, tone: 'ok', size: 'sm' },
+    { id: 'search-service', name: '搜索服务', ms: 14, msText: '14ms', x: 868, y: 462, tone: 'ok', size: 'sm' },
+    { id: 'inventory', name: '库存服务', ms: 46, msText: '46ms', x: 200, y: 548, tone: 'ok', size: 'sm' },
+    { id: 'mysql', name: '订单库', ms: 38, msText: '38ms', x: 868, y: 564, tone: 'ok', size: 'sm' },
+    { id: 'redis', name: '缓存', ms: 60, msText: '60ms', x: 100, y: 552, tone: 'ok', size: 'sm' }
   ];
   var TP_EDGES = [
     { a: 'api', b: 'checkout', label: '148ms' },
@@ -2919,8 +2942,8 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
       aria: svc.name + ' 请求量与错误率时间序列（演示数据）'
     });
     if ($('#tpReqLeg')) $('#tpReqLeg').innerHTML =
-      '<div><div class="r"><b>' + h(m.reqText) + '</b><span class="sq" style="background:#7c5cff"></span>Req</div><em>' + h(m.reqTotal) + '</em></div>' +
-      '<div><div class="r"><b>' + h(m.errPctText) + '</b><span class="sq" style="background:#e255a5"></span>Err</div><em>' + h(m.errTotal) + '</em></div>';
+      '<div><div class="r"><b>' + h(m.reqText) + '</b><span class="sq" style="background:#7c5cff"></span>请求</div><em>' + h(m.reqTotal) + '</em></div>' +
+      '<div><div class="r"><b>' + h(m.errPctText) + '</b><span class="sq" style="background:#e255a5"></span>错误</div><em>' + h(m.errTotal) + '</em></div>';
     var pct = tpState.pct;
     var selVals = pct === 50 ? d.p50 : pct === 90 ? d.p90 : d.p99;
     var thisMs = pct === 50 ? m.p50 : pct === 90 ? m.p90 : m.p99;
@@ -2937,8 +2960,8 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
       aria: svc.name + ' 延迟时间序列（演示数据）'
     });
     if ($('#tpLatLeg')) $('#tpLatLeg').innerHTML =
-      '<div class="r"><b>' + Math.round(thisMs) + 'ms</b><span class="sq" style="background:#5b8def"></span>This service</div>' +
-      '<div class="r"><b>' + Math.round(m.otherMs) + 'ms</b><span class="sq" style="background:#7c879b"></span>Others</div>';
+      '<div class="r"><b>' + Math.round(thisMs) + 'ms</b><span class="sq" style="background:#5b8def"></span>本服务</div>' +
+      '<div class="r"><b>' + Math.round(m.otherMs) + 'ms</b><span class="sq" style="background:#7c879b"></span>其他</div>';
     $$('[data-tp-pct]').forEach(function (s) { s.classList.toggle('on', (+s.dataset.tpPct) === pct); });
     var deps = m.deps || tpDepsFor(svc.id);
     if ($('#tpDeps')) $('#tpDeps').innerHTML = deps.map(function (id, i) {
@@ -3037,32 +3060,62 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
       aria: svc.name + ' 延迟分位迷你图（演示数据）'
     });
     box.innerHTML =
-      '<div class="tp-pop-h"><b>' + h(svc.name) + '</b><span>Service</span></div>' +
+      '<div class="tp-pop-h"><b>' + h(svc.name) + '</b><span>服务</span></div>' +
       '<div class="tp-pop-row"><div class="tp-pop-chart">' + reqSvg + '</div>' +
       '<div class="tp-pop-leg">' +
-      '<div class="r"><b>' + h(m.reqText) + '</b><span class="sq" style="background:#7c5cff"></span>Requests</div><em>' + h(m.reqTotal) + '</em>' +
-      '<div class="r"><b>' + h(m.errPctText) + '</b><span class="sq" style="background:#e255a5"></span>Errors</div><em>' + h(m.errTotal) + '</em>' +
-      '<div class="r"><b>' + h(m.rootPct) + '</b><span class="sq" style="background:#e255a5"></span>Root Cause</div><em>' + h(m.rootTotal) + '</em>' +
+      '<div class="r"><b>' + h(m.reqText) + '</b><span class="sq" style="background:#7c5cff"></span>请求</div><em>' + h(m.reqTotal) + '</em>' +
+      '<div class="r"><b>' + h(m.errPctText) + '</b><span class="sq" style="background:#e255a5"></span>错误</div><em>' + h(m.errTotal) + '</em>' +
+      '<div class="r"><b>' + h(m.rootPct) + '</b><span class="sq" style="background:#e255a5"></span>根因</div><em>' + h(m.rootTotal) + '</em>' +
       '</div></div>' +
       '<div class="tp-pop-row"><div class="tp-pop-chart">' + latSvg + '</div>' +
       '<div class="tp-pop-leg">' +
-      '<div class="r"><b>' + Math.round(m.p99) + 'ms</b><span class="sq" style="background:#f08c3a"></span>p99</div>' +
-      '<div class="r"><b>' + Math.round(m.p90) + 'ms</b><span class="sq" style="background:#5b8def"></span>p90</div>' +
-      '<div class="r"><b>' + Math.round(m.p50) + 'ms</b><span class="sq" style="background:#34d399"></span>p50</div>' +
+      '<div class="r"><b>' + Math.round(m.p99) + 'ms</b><span class="sq" style="background:#f08c3a"></span>99 分位</div>' +
+      '<div class="r"><b>' + Math.round(m.p90) + 'ms</b><span class="sq" style="background:#5b8def"></span>90 分位</div>' +
+      '<div class="r"><b>' + Math.round(m.p50) + 'ms</b><span class="sq" style="background:#34d399"></span>50 分位</div>' +
       '</div></div>';
     box.classList.add('show');
     tpPositionPop();
   }
+  function tpApplyView() {
+    var stage = $('#tpStage'); if (!stage) return;
+    var sc = tpView.base * tpView.zoom;
+    stage.style.transform = 'translate(' + tpView.tx.toFixed(2) + 'px,' + tpView.ty.toFixed(2) + 'px) scale(' + sc.toFixed(4) + ')';
+    tpPositionPop();
+  }
   function tpFit() {
-    var wrap = $('#tpCanvas'), stage = $('#tpStage'); if (!wrap || !stage) return;
+    var wrap = $('#tpCanvas'); if (!wrap) return;
     var w = wrap.clientWidth, h = wrap.clientHeight;
     var base = Math.min(w / TP_W, h / TP_H, 0.94);
     if (!base || !isFinite(base) || base <= 0) base = 0.75;
-    var sc = base * tpState.zoom;
-    var dx = (w - TP_W * sc) / 2, dy = (h - TP_H * sc) / 2;
-    stage.style.transform = 'scale(' + sc + ')';
-    stage.style.left = dx + 'px'; stage.style.top = dy + 'px';
-    tpPositionPop();
+    tpView.base = base; tpView.zoom = tpState.zoom;
+    tpView.tx = (w - TP_W * base * tpView.zoom) / 2;
+    tpView.ty = (h - TP_H * base * tpView.zoom) / 2;
+    tpApplyView();
+  }
+  function tpZoomAt(factor, cx, cy) {
+    var wrap = $('#tpCanvas'); if (!wrap) return;
+    if (cx == null) { cx = wrap.clientWidth / 2; cy = wrap.clientHeight / 2; }
+    var old = tpView.zoom;
+    var nz = Math.max(0.5, Math.min(2.4, old * factor));
+    if (Math.abs(nz - old) < 0.0001) return;
+    var scOld = tpView.base * old, scNew = tpView.base * nz;
+    var sx = (cx - tpView.tx) / scOld, sy = (cy - tpView.ty) / scOld;
+    tpView.zoom = nz; tpState.zoom = nz;
+    tpView.tx = cx - sx * scNew; tpView.ty = cy - sy * scNew;
+    var zr = $('#tpZoomRange'); if (zr) zr.value = String(Math.round(nz * 100));
+    tpApplyView();
+  }
+  function tpSetSideWidth(px) {
+    var w = Math.max(280, Math.min(640, Math.round(px)));
+    tpState.sideW = w;
+    var app = $('#tpApp'); if (app) app.style.setProperty('--tp-side-w', w + 'px');
+    tpFit();
+  }
+  function tpSetSideCollapsed(flag) {
+    var app = $('#tpApp'); if (!app) return;
+    tpState.sideCollapsed = !!flag;
+    app.classList.toggle('side-collapsed', !!flag);
+    tpFit();
   }
   function tpUpdateNodeClasses() {
     $$('#tpStage .tp-node').forEach(function (b) {
@@ -3133,7 +3186,72 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
       });
     });
     var zr = $('#tpZoomRange');
-    if (zr) zr.addEventListener('input', function () { tpState.zoom = (+this.value) / 100; tpFit(); });
+    if (zr) zr.addEventListener('input', function () {
+      var nz = Math.max(0.5, Math.min(2.4, (+this.value) / 100));
+      tpZoomAt(nz / (tpView.zoom || 1));
+    });
+    var canvasEl = $('#tpCanvas');
+    if (canvasEl) {
+      var tpDrag = null;
+      canvasEl.addEventListener('pointerdown', function (e) {
+        if (e.button !== 0) return;
+        if (e.target.closest('.tp-node, .tp-ov, .tp-bot, .tp-cluster, .tp-legendcard, .tp-side-expand, button, input, select, a')) return;
+        tpDrag = { x: e.clientX, y: e.clientY, tx: tpView.tx, ty: tpView.ty };
+        canvasEl.classList.add('tp-grabbing');
+        try { canvasEl.setPointerCapture(e.pointerId); } catch (err) {}
+      });
+      canvasEl.addEventListener('pointermove', function (e) {
+        if (!tpDrag) return;
+        tpView.tx = tpDrag.tx + (e.clientX - tpDrag.x);
+        tpView.ty = tpDrag.ty + (e.clientY - tpDrag.y);
+        tpApplyView();
+      });
+      function endPan(e) {
+        if (!tpDrag) return;
+        tpDrag = null;
+        canvasEl.classList.remove('tp-grabbing');
+        try { canvasEl.releasePointerCapture(e.pointerId); } catch (err) {}
+      }
+      canvasEl.addEventListener('pointerup', endPan);
+      canvasEl.addEventListener('pointercancel', endPan);
+      canvasEl.addEventListener('wheel', function (e) {
+        e.preventDefault();
+        var rect = canvasEl.getBoundingClientRect();
+        tpZoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX - rect.left, e.clientY - rect.top);
+      }, { passive: false });
+      canvasEl.addEventListener('dblclick', function (e) {
+        if (e.target.closest('.tp-node, button, input, select')) return;
+        tpState.zoom = 1; if ($('#tpZoomRange')) $('#tpZoomRange').value = '100';
+        tpFit();
+      });
+    }
+    var resizer = $('#tpResizer');
+    if (resizer) {
+      var rz = null;
+      resizer.addEventListener('pointerdown', function (e) {
+        e.preventDefault();
+        rz = { x: e.clientX, w: tpState.sideW };
+        resizer.classList.add('dragging');
+        try { resizer.setPointerCapture(e.pointerId); } catch (err) {}
+      });
+      resizer.addEventListener('pointermove', function (e) {
+        if (!rz) return;
+        tpSetSideWidth(rz.w + (rz.x - e.clientX));
+      });
+      function endRz(e) {
+        if (!rz) return;
+        rz = null;
+        resizer.classList.remove('dragging');
+        try { resizer.releasePointerCapture(e.pointerId); } catch (err) {}
+      }
+      resizer.addEventListener('pointerup', endRz);
+      resizer.addEventListener('pointercancel', endRz);
+      resizer.addEventListener('dblclick', function () { tpSetSideWidth(372); });
+      resizer.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowLeft') { e.preventDefault(); tpSetSideWidth(tpState.sideW + 16); }
+        if (e.key === 'ArrowRight') { e.preventDefault(); tpSetSideWidth(tpState.sideW - 16); }
+      });
+    }
     var ti = $('#tpTraceId');
     if (ti) ti.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); tpOpenDrawer('timeline'); } });
     window.addEventListener('resize', function () { var sc = $('#screen-trace'); if (sc && sc.classList.contains('active')) tpFit(); });
@@ -3214,11 +3332,11 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
       case 'diag-export': copy('R-' + trActiveRun, '运行号'); break;
       case 'tr-copy': copy('R-' + trActiveRun, '运行号'); break;
       case 'tr-export': toast('后端当前未提供运行导出接口（原型占位）'); break;
-      case 'tr-open': { var card = el.closest('.tr-card'); if (card) { var open = card.classList.toggle('open'); el.setAttribute('aria-expanded', String(open)); el.textContent = open ? 'Close' : 'Open'; } break; }
-      case 'tr-collapse-left': { var appL = $('#trApp'); if (appL) { var cl = appL.classList.toggle('left-collapsed'); setTimeout(fitTrView, 30); el.setAttribute('aria-expanded', String(!cl)); var sp = el.querySelector('span'); if (sp) sp.textContent = cl ? 'EXPAND' : 'COLLAPSE'; } break; }
-      case 'tr-collapse-right': { var appR = $('#trApp'); if (appR) { var cr = appR.classList.toggle('right-collapsed'); setTimeout(fitTrView, 30); el.setAttribute('aria-expanded', String(!cr)); var sr = el.querySelector('span'); if (sr) sr.textContent = cr ? 'EXPAND' : 'COLLAPSE'; } break; }
+      case 'tr-open': { var card = el.closest('.tr-card'); if (card) { var open = card.classList.toggle('open'); el.setAttribute('aria-expanded', String(open)); el.textContent = open ? '收起' : '展开'; } break; }
+      case 'tr-collapse-left': { var appL = $('#trApp'); if (appL) { var cl = appL.classList.toggle('left-collapsed'); setTimeout(fitTrView, 30); el.setAttribute('aria-expanded', String(!cl)); var sp = el.querySelector('span'); if (sp) sp.textContent = cl ? '展开' : '收起'; } break; }
+      case 'tr-collapse-right': { var appR = $('#trApp'); if (appR) { var cr = appR.classList.toggle('right-collapsed'); setTimeout(fitTrView, 30); el.setAttribute('aria-expanded', String(!cr)); var sr = el.querySelector('span'); if (sr) sr.textContent = cr ? '展开' : '收起'; } break; }
       case 'tr-src-toggle': { var src = $('#trSrc'); if (src) { var c = src.classList.toggle('collapsed'); el.setAttribute('aria-expanded', String(!c)); } break; }
-      case 'diag-help': toast('复刻目标图 3：拓扑 + 工具来源 + 时间线；LLM 逐次调用（token/费用）后端未采集'); break;
+      case 'diag-help': toast('复刻目标图 3：拓扑 + 工具来源 + 时间线；模型逐次调用（token/费用）后端未采集'); break;
       case 'diag-settings': toast('设置（演示占位）'); break;
       case 'diag-to-incident': show('incidents'); break;
       case 'diag-draft': show('repairs'); toast('已带诊断运行号进入修复中心草稿（演示）'); break;
@@ -3260,15 +3378,17 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
       case 'rep-open-incidents': closeAll(); show('incidents'); break;
       case 'rep-open-diag': closeAll(); show('diagnosis'); break;
       case 'rep-open-trace': closeAll(); show('trace'); break;
-      case 'tp-overview': tpState.sel = 'checkout'; tpState.pop = ''; tpState.zoom = 1; if ($('#tpZoomRange')) $('#tpZoomRange').value = '100'; tpRenderTopology(); tpRenderSide(); tpRenderPop(); tpFit(); toast('回到总览：checkout 视图'); break;
-      case 'tp-zoom-in': tpState.zoom = Math.min(1.6, tpState.zoom + 0.1); if ($('#tpZoomRange')) $('#tpZoomRange').value = Math.round(tpState.zoom * 100); tpFit(); break;
-      case 'tp-zoom-out': tpState.zoom = Math.max(0.6, tpState.zoom - 0.1); if ($('#tpZoomRange')) $('#tpZoomRange').value = Math.round(tpState.zoom * 100); tpFit(); break;
+      case 'tp-overview': tpState.sel = 'checkout'; tpState.pop = ''; tpState.zoom = 1; if ($('#tpZoomRange')) $('#tpZoomRange').value = '100'; tpRenderTopology(); tpRenderSide(); tpRenderPop(); tpFit(); toast('回到总览：下单结算视图'); break;
+      case 'tp-zoom-in': tpZoomAt(1.15); break;
+      case 'tp-zoom-out': tpZoomAt(1 / 1.15); break;
       case 'tp-fit': tpState.zoom = 1; if ($('#tpZoomRange')) $('#tpZoomRange').value = '100'; tpFit(); toast('已适配画布'); break;
+      case 'tp-side-collapse': tpSetSideCollapsed(true); break;
+      case 'tp-side-expand': tpSetSideCollapsed(false); break;
       case 'tp-legend': { var lc = $('#tpLegendCard'); if (lc) lc.classList.toggle('show'); break; }
       case 'tp-add-filter': case 'tp-add-filter-2': { var chip = $('#tpFilterChip'); if (chip) chip.hidden = false; toast('已添加筛选：延迟 > 100ms（演示）'); break; }
       case 'tp-drop-filter': { var chip2 = $('#tpFilterChip'); if (chip2) chip2.hidden = true; break; }
-      case 'tp-clear': { tpState.sel = 'checkout'; tpState.pop = ''; tpState.range = '15m'; tpState.zoom = 1; tpState.pct = 99; tpState.svcFilter = ''; ['tpRange','tpEnv','tpFlow','tpSvc'].forEach(function (id) { if ($('#' + id)) $('#' + id).selectedIndex = 0; }); if ($('#tpZoomRange')) $('#tpZoomRange').value = '100'; if ($('#tpFilterChip')) $('#tpFilterChip').hidden = true; $$('[data-tp-pct]').forEach(function (s) { s.classList.toggle('on', s.dataset.tpPct === '99'); }); tpRenderAll(); toast('已清空筛选并回到 checkout'); break; }
-      case 'tp-dash': toast('View Dashboard：真实实现跳转到运维总览（演示）'); break;
+      case 'tp-clear': { tpState.sel = 'checkout'; tpState.pop = ''; tpState.range = '15m'; tpState.zoom = 1; tpState.pct = 99; tpState.svcFilter = ''; ['tpRange','tpEnv','tpFlow','tpSvc'].forEach(function (id) { if ($('#' + id)) $('#' + id).selectedIndex = 0; }); if ($('#tpZoomRange')) $('#tpZoomRange').value = '100'; if ($('#tpFilterChip')) $('#tpFilterChip').hidden = true; $$('[data-tp-pct]').forEach(function (s) { s.classList.toggle('on', s.dataset.tpPct === '99'); }); tpRenderAll(); toast('已清空筛选并回到下单结算'); break; }
+      case 'tp-dash': toast('查看仪表盘：真实实现跳转到运维总览（演示）'); break;
       case 'tp-more': toast('服务详情菜单（演示）'); break;
       case 'tp-view-trace': { var tv = $('#tpTraceId') ? $('#tpTraceId').value.trim() : ''; if (!tv) toast('已打开示例订单 202612150100000031 的运行记录'); else toast('已打开运行记录：' + tv); tpOpenDrawer('timeline'); break; }
       case 'tp-drawer-close': { var dr = $('#tpDrawer'); if (dr) dr.classList.remove('open'); break; }
