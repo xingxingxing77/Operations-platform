@@ -933,13 +933,14 @@ paths:
           description: "窗口；并决定 trend 桶粒度（24h⇒小时/24 桶，7d⇒天/7 桶）。桶字段名是 bucket（v1.3 由 date 改）"
         - name: distWindow
           in: query
-          schema: { type: string, enum: [1h, 6h, 12h], default: 6h }
-          description: "⛔ 只影响 type_distribution：1h⇒5min、6h⇒30min、12h⇒1h，三档各 12 桶，空桶按 0（⛔ 不插值、⛔ 不省略）"
+          schema: { type: string, enum: [1h, 3h, 6h, 12h], default: 6h }
+          description: "⛔ 只影响 type_distribution 与 severity_distribution：1h⇒5min、3h⇒15min、6h⇒30min、12h⇒1h，四档各 12 桶，空桶按 0（⛔ 不插值、⛔ 不省略）"
       responses:
         '200':
           description: >-
             六段 data = kpis{open_incidents,opened_today,repair_success_rate,avg_handle_minutes} /
             trend[{bucket,created,resolved,false_positive}] / type_distribution[{bucket,type,count}] /
+            severity_distribution[{bucket,severity,count}] /
             service_health[{service,status,latency_ms,availability}] /
             repair_outcomes{verified,failed,already_paid_other,not_effective,inconclusive,total_terminal} /
             recent[{incident_no,title,severity,status,detected_at}] /
@@ -948,6 +949,9 @@ paths:
             incident_metrics{open_by_severity{"1","2","3","4"},open_yesterday,open_delta_yesterday,
             avg_handle_minutes_prev,avg_handle_minutes_delta,avg_handle_trend[{bucket,avg_handle_minutes}],
             week_events,week_resolved,last_week_events,week_delta_events,week_resolved_rate}。
+            severity_distribution 口径（E-P4，只受 distWindow 影响、不受 range 影响，按 detected_at 归桶）：
+            固定 4 个严重度（1~4）× 12 桶 = 48 行，按 severity 升序、桶升序；空桶 count=0（⛔ 省略、⛔ 插值）；
+            与 type_distribution 共用同一窗口/桶骨架（first/end/lastStart 同一套计算），type_distribution 形状不变。
             incident_metrics 口径（E-P3，全部以 DB NOW() 为锚点，空样本一律 null 不补 0）：
             open_by_severity 只数活动态 status∈{1,2,3,5} 按 severity 分组，四键固定输出、缺档补 0，总和 = kpis.open_incidents；
             open_yesterday = detected_at <= now-1day AND (resolved_at IS NULL OR resolved_at > now-1day) 的未关闭数
@@ -975,7 +979,7 @@ paths:
             ⛔ 代码里点名端口；探活超时 2s、整段缓存 30s；拿不到读数 ⇒ status=UNKNOWN 且 latency_ms/availability 为 null
             （可用性现库无台账 ⇒ 恒 null，⛔ 编一个 0.999）。
             错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：range 非法 code=400 + DASHBOARD_RANGE_INVALID；
-            distWindow 非法 code=400 + DASHBOARD_DIST_WINDOW_INVALID；聚合本身失败 code=500 + DASHBOARD_AGGREGATION_FAILED
+            distWindow 非法（只接受 1h、3h、6h 或 12h）code=400 + DASHBOARD_DIST_WINDOW_INVALID；聚合本身失败 code=500 + DASHBOARD_AGGREGATION_FAILED
             （⛔ 回全 0 空壳，那会把「读不到」念成「0 起事件」）
 
   /ops/workflows:

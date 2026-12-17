@@ -49,9 +49,10 @@ public class OpsDashboardService {
 
     /** range 参数对应的窗口小时数，只支持 24h 与 7d 两档。 */
     private static final Map<String, Integer> RANGE_HOURS = Map.of("24h", 24, "7d", 24 * 7);
-    /** distWindow 参数 ⇒（窗口跨度分钟, 桶宽分钟）。三档都切 12 个桶：60/5、360/30、720/60。 */
+    /** distWindow 参数 ⇒（窗口跨度分钟, 桶宽分钟）。四档都切 12 个桶：60/5、180/15、360/30、720/60。 */
     private static final Map<String, OpsDashboardRepository.DistWindow> DIST_WINDOWS = Map.of(
             "1h", new OpsDashboardRepository.DistWindow(60, 5),
+            "3h", new OpsDashboardRepository.DistWindow(180, 15),
             "6h", new OpsDashboardRepository.DistWindow(360, 30),
             "12h", new OpsDashboardRepository.DistWindow(720, 60));
 
@@ -78,7 +79,7 @@ public class OpsDashboardService {
 
         @Override
         public String getMessage() {
-            return "DASHBOARD_DIST_WINDOW_INVALID: distWindow 只能是 1h、6h 或 12h";
+            return "DASHBOARD_DIST_WINDOW_INVALID: distWindow 只能是 1h、3h、6h 或 12h";
         }
     };
 
@@ -130,6 +131,7 @@ public class OpsDashboardService {
             data.put("kpis", repository.kpis(conn, now, windowStart, successRate));
             data.put("trend", repository.trend(conn, now, rangeHours));
             data.put("type_distribution", repository.typeDistribution(conn, now, dist));
+            data.put("severity_distribution", repository.severityDistribution(conn, now, dist));
             data.put("service_health", serviceHealth());
             data.put("repair_outcomes", repairOutcomes(repair));
             data.put("recent", repository.recent(conn));

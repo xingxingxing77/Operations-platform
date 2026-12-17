@@ -149,31 +149,75 @@ public class OpsDashboardRepository {
         return trend;
     }
 
+    /** 段 3 的公共桶骨架：{@code type_distribution} 与 {@code severity_distribution} 共用同一组边界。 */
+    private record BucketWindow(LocalDateTime first, LocalDateTime end, int buckets) {
+    }
+
+    private static BucketWindow bucketWindow(LocalDateTime now, DistWindow dist) {
+        int buckets = dist.spanMinutes() / dist.stepMinutes();
+        LocalDateTime lastStart = truncate(now, dist);
+        LocalDateTime first = lastStart.minus((long) (buckets - 1) * dist.stepMinutes(), ChronoUnit.MINUTES);
+        LocalDateTime end = lastStart.plusMinutes(dist.stepMinutes());
+        return new BucketWindow(first, end, buckets);
+    }
+
     /**
      * 段 3：事件类型分布，只受 distWindow 影响。窗口内出现过的每个类型都会铺满整段桶，
      * 空桶照常输出（少画一格会把"没有"显示成"不知道"），不做插值。
      */
     List<Map<String, Object>> typeDistribution(Connection conn, LocalDateTime now, DistWindow dist)
             throws Exception {
-        int buckets = dist.spanMinutes() / dist.stepMinutes();
-        LocalDateTime lastStart = truncate(now, dist);
-        LocalDateTime first = lastStart.minus((long) (buckets - 1) * dist.stepMinutes(), ChronoUnit.MINUTES);
-        LocalDateTime end = lastStart.plusMinutes(dist.stepMinutes());
+        BucketWindow window = bucketWindow(now, dist);
 
         Map<String, Map<String, Long>> perType = new TreeMap<>();
         readGrouped(conn, "SELECT " + dist.expression() + ", type, COUNT(*) FROM ops_incident"
                         + " WHERE detected_at >= ? AND detected_at < ? GROUP BY 1, 2",
-                null, first, end, rs -> perType
+                null, window.first(), window.end(), rs -> perType
                         .computeIfAbsent(rs.getString(2), k -> new LinkedHashMap<>())
                         .merge(rs.getString(1), rs.getLong(3), Long::sum));
 
         List<Map<String, Object>> distribution = new ArrayList<>();
         for (Map.Entry<String, Map<String, Long>> entry : perType.entrySet()) {
-            for (int i = 0; i < buckets; i++) {
-                String bucket = SQL_SEC.format(first.plusMinutes((long) i * dist.stepMinutes()));
+            for (int i = 0; i < window.buckets(); i++) {
+                String bucket = SQL_SEC.format(window.first().plusMinutes((long) i * dist.stepMinutes()));
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("bucket", iso(bucket));
                 row.put("type", entry.getKey());
+                row.put("count", entry.getValue().getOrDefault(bucket, 0L));
+                distribution.add(row);
+            }
+        }
+        return distribution;
+    }
+
+    /**
+     * 错误分布严重度维度（E-P4）：与 {@link #typeDistribution} 共用同一窗口/桶骨架，
+     * 固定 4 档（severity 1~4）× 12 桶 = 48 行，按严重度升序再按桶升序，空桶 count=0。
+     */
+    List<Map<String, Object>> severityDistribution(Connection conn, LocalDateTime now, DistWindow dist)
+            throws Exception {
+        BucketWindow window = bucketWindow(now, dist);
+
+        Map<Integer, Map<String, Long>> perSeverity = new TreeMap<>();
+        for (int severity = 1; severity <= 4; severity++) {
+            perSeverity.put(severity, new LinkedHashMap<>());
+        }
+        readGrouped(conn, "SELECT " + dist.expression() + ", severity, COUNT(*) FROM ops_incident"
+                        + " WHERE detected_at >= ? AND detected_at < ? GROUP BY 1, 2",
+                null, window.first(), window.end(), rs -> {
+                    int severity = rs.getInt(2);
+                    if (perSeverity.containsKey(severity)) {
+                        perSeverity.get(severity).merge(rs.getString(1), rs.getLong(3), Long::sum);
+                    }
+                });
+
+        List<Map<String, Object>> distribution = new ArrayList<>();
+        for (Map.Entry<Integer, Map<String, Long>> entry : perSeverity.entrySet()) {
+            for (int i = 0; i < window.buckets(); i++) {
+                String bucket = SQL_SEC.format(window.first().plusMinutes((long) i * dist.stepMinutes()));
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("bucket", iso(bucket));
+                row.put("severity", entry.getKey());
                 row.put("count", entry.getValue().getOrDefault(bucket, 0L));
                 distribution.add(row);
             }

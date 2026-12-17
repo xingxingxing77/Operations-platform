@@ -94,6 +94,8 @@ class OpsResponseSnapshotTest {
                 .thenReturn(List.of(map("bucket", "2026-12-14 09:00", "total", 2L, "resolved", 1L)));
         when(repository.typeDistribution(eq(conn), eq(now), any()))
                 .thenReturn(List.of(map("type", "PAY_ORDER_MISMATCH", "count", 2L)));
+        when(repository.severityDistribution(eq(conn), eq(now), any()))
+                .thenReturn(List.of(map("bucket", "2026-12-14T09:45:00", "severity", 1, "count", 2L)));
         when(repository.recent(conn))
                 .thenReturn(List.of(map("incident_no", "INC-1", "status", 2, "title", "probe")));
         when(repository.diagnosisRuntime(conn, windowStart, now))

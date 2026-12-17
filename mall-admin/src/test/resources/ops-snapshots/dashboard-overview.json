@@ -205,6 +205,11 @@
       "verified" : 3
     },
     "service_health" : [ ],
+    "severity_distribution" : [ {
+      "bucket" : "2026-12-14T09:45:00",
+      "count" : 2,
+      "severity" : 1
+    } ],
     "trend" : [ {
       "bucket" : "2026-12-14 09:00",
       "resolved" : 1,

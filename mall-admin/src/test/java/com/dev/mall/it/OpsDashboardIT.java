@@ -46,8 +46,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *       同屏返回 {@code total_terminal}，防止只看成功率显得过于乐观；</li>
  *   <li>时间窗口随 {@code range} 真实生效（同一组夹具在 24h／7d 两种取值下读数必须<b>不同</b>——不然窗口是假的）；</li>
  *   <li>{@code trend} 字段名是 {@code bucket}（不是 {@code date}），桶粒度随 range（24h⇒小时、7d⇒天）；</li>
- *   <li>{@code distWindow} <b>只</b>影响 {@code type_distribution}：三种窗口各 12 桶、桶宽 5min/30min/1h、
- *       空桶按 0 返回（不插值），且 {@code trend} 在三种窗口之间逐字不变；</li>
+ *   <li>{@code distWindow} <b>只</b>影响 {@code type_distribution} 与 {@code severity_distribution}：
+ *       四档窗口各 12 桶、桶宽 5min/15min/30min/1h、空桶按 0 返回（不插值），且 {@code trend} 在四档窗口之间逐字不变；</li>
  *   <li>非法 {@code range}/{@code distWindow} ⇒ 结构化拒绝 + 稳定机器码（不能只回中文提示语）；</li>
  *   <li>{@code service_health} 拿不到读数 ⇒ {@code UNKNOWN}，且 {@code latency_ms}/{@code availability} 为
  *       null（不许编造健康值：0 与 99.9% 都是编的）；</li>
@@ -294,16 +294,19 @@ class OpsDashboardIT {
     }
 
     @Test
-    @DisplayName("⑥distWindow 只动 type_distribution：三档各 12 桶（5min/30min/1h），空桶按 0 不插值，trend 逐字不变")
+    @DisplayName("⑥distWindow 只动分布段：四档各 12 桶（5min/15min/30min/1h），空桶按 0 不插值，trend 逐字不变")
     void distWindowAffectsOnlyTypeDistribution() throws Exception {
         JsonNode trendBaseline = dashboard("24h", "6h").get("trend");
 
         assertDistWindow("1h", ChronoUnit.MINUTES, 5);
+        assertDistWindow("3h", ChronoUnit.MINUTES, 15);
         assertDistWindow("6h", ChronoUnit.MINUTES, 30);
         assertDistWindow("12h", ChronoUnit.HOURS, 1);
 
         assertThat(dashboard("24h", "1h").get("trend").toString())
                 .as("⛔ distWindow 泄漏进 trend").isEqualTo(trendBaseline.toString());
+        assertThat(dashboard("24h", "3h").get("trend").toString())
+                .as("⛔ distWindow 泄漏进 trend（3h 档）").isEqualTo(trendBaseline.toString());
     }
 
     private void assertDistWindow(String window, ChronoUnit unit, long width) throws Exception {
@@ -342,7 +345,12 @@ class OpsDashboardIT {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("DASHBOARD_RANGE_INVALID")));
-        mockMvc.perform(get("/ops/dashboard").param("distWindow", "3h"))
+        mockMvc.perform(get("/ops/dashboard").param("distWindow", "2h"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.containsString("DASHBOARD_DIST_WINDOW_INVALID")));
+        mockMvc.perform(get("/ops/dashboard").param("distWindow", "abc"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message")
@@ -546,6 +554,80 @@ class OpsDashboardIT {
         assertThat(metrics.get("week_delta_events").asLong()).isZero();
         assertThat(metrics.has("week_resolved_rate")).isTrue();
         assertThat(metrics.get("week_resolved_rate").isNull()).as("分母 0 ⇒ null").isTrue();
+    }
+
+    @Test
+    @DisplayName("⑰severity_distribution：固定 4×12=48 行、升序与空桶 0、与 type_distribution 同骨架、3h 桶宽 15min、range 不影响")
+    void severityDistributionHasFixedFourByTwelveSkeleton() throws Exception {
+        // base 夹具已有 severity=2 的事件；补一条 severity=1 落在 synthAt 所在桶；severity 3/4 保持无数据
+        seedIncident(27, 1, 1, NOISE_TYPE, synthAt, null);
+
+        JsonNode data = dashboard("24h", "3h");
+        JsonNode rows = data.get("severity_distribution");
+        assertThat(rows.size()).as("固定 4 档 × 12 桶 = 48 行").isEqualTo(48);
+
+        List<String> severity1Buckets = new ArrayList<>();
+        int index = 0;
+        for (int severity = 1; severity <= 4; severity++) {
+            for (int i = 0; i < 12; i++) {
+                JsonNode row = rows.get(index++);
+                assertThat(row.has("bucket")).isTrue();
+                assertThat(row.has("severity")).isTrue();
+                assertThat(row.has("count")).isTrue();
+                assertThat(row.get("severity").asInt()).as("按 severity 升序").isEqualTo(severity);
+                LocalDateTime bucketAt = parseBucket(row.get("bucket").asText());
+                if (i > 0) {
+                    assertThat(ChronoUnit.MINUTES.between(
+                            parseBucket(rows.get(index - 2).get("bucket").asText()), bucketAt))
+                            .as("3h 档桶宽 15 分钟").isEqualTo(15L);
+                }
+                if (severity == 1) {
+                    severity1Buckets.add(row.get("bucket").asText());
+                    boolean contains = !bucketAt.isAfter(synthAt) && bucketAt.plusMinutes(15).isAfter(synthAt);
+                    if (contains) {
+                        assertThat(row.get("count").asLong()).as("severity=1 命中桶计数为 1").isEqualTo(1L);
+                    } else {
+                        assertThat(row.get("count").asLong()).as("severity=1 空桶按 0").isZero();
+                    }
+                } else if (severity == 3 || severity == 4) {
+                    assertThat(row.get("count").asLong()).as("无数据档位空桶按 0").isZero();
+                }
+            }
+        }
+
+        long severity2Total = 0L;
+        long severity2NonZeroBuckets = 0L;
+        for (JsonNode row : rows) {
+            if (row.get("severity").asInt() == 2) {
+                long count = row.get("count").asLong();
+                severity2Total += count;
+                if (count > 0) {
+                    severity2NonZeroBuckets++;
+                }
+            }
+        }
+        assertThat(severity2Total).as("severity=2 有数据").isGreaterThan(0L);
+        assertThat(severity2NonZeroBuckets).as("12 桶未铺满 ⇒ 存在空桶（按 0 不走 null）").isBetween(1L, 11L);
+
+        List<String> typeBuckets = new ArrayList<>();
+        JsonNode typeDist = data.get("type_distribution");
+        String firstType = typeDist.get(0).get("type").asText();
+        for (JsonNode row : typeDist) {
+            if (firstType.equals(row.get("type").asText())) {
+                typeBuckets.add(row.get("bucket").asText());
+            }
+        }
+        assertThat(severity1Buckets).as("与 type_distribution 同一窗口/桶骨架").isEqualTo(typeBuckets);
+
+        JsonNode d7 = dashboard("7d", "3h");
+        assertThat(d7.get("severity_distribution").toString())
+                .as("range 改变不影响固定 distWindow 的严重度分布").isEqualTo(rows.toString());
+
+        JsonNode d1 = dashboard("24h", "1h").get("severity_distribution");
+        assertThat(d1.size()).as("1h 档同样固定 48 行").isEqualTo(48);
+        assertThat(ChronoUnit.MINUTES.between(parseBucket(d1.get(0).get("bucket").asText()),
+                parseBucket(d1.get(1).get("bucket").asText()))).as("1h 档桶宽 5 分钟").isEqualTo(5L);
+        assertThat(d1.toString()).as("distWindow 改变会改变严重度分布").isNotEqualTo(rows.toString());
     }
 
     // ---------------- 工装 ----------------
