@@ -3,17 +3,22 @@ package com.dev.mall.ops;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.component.LogStore;
 import com.dev.mall.component.TraceStore;
+import com.dev.mall.component.TraceWindowStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,17 +38,43 @@ public class OpsObservabilityService {
     private static final Logger LOGGER = LoggerFactory.getLogger("com.dev.mall.controller.OpsObservabilityController");
     private static final String SCHEMA_VERSION = "v1";
     private static final Pattern TRACE_ID_PATTERN = Pattern.compile("^[0-9a-f]{16}([0-9a-f]{16})?$");
+    private static final String DEFAULT_OBSERVABILITY_ENV = "dev";
+    private static final int DEFAULT_SERVICE_MAP_TRACE_LIMIT = 2000;
+    private static final int MAX_SERVICE_MAP_TRACE_LIMIT = 5000;
+    private static final Map<String, WindowSpec> OBSERVABILITY_WINDOWS = Map.of(
+            "15m", new WindowSpec(15L * 60_000L, 60, 15),
+            "1h", new WindowSpec(60L * 60_000L, 300, 12),
+            "6h", new WindowSpec(6L * 60L * 60_000L, 900, 24),
+            "24h", new WindowSpec(24L * 60L * 60_000L, 3600, 24));
 
     private final OpsObservabilityRepository repository;
     /** 未配置 Zipkin 时返回 NOT_CONFIGURED（⛔ 编默认地址）；单测传替身。 */
     private final TraceStore traceStore;
     /** 未配置 ES 时返回 NOT_CONFIGURED（⛔ 编默认地址）；单测传替身。 */
     private final LogStore logStore;
+    /** 服务级拓扑读口的当前环境名（T-P1）；v1 只有一个真实环境，⛔ 编造多环境数据。 */
+    private final String observabilityEnv;
+    /** 服务级拓扑/指标单轮最多扫描的 trace 数（1~5000 夹取）；达到上限 truncated=true。 */
+    private final int serviceMapTraceLimit;
+    /** 服务级拓扑/指标的时间锚点；缺省系统 UTC，单测注入固定时钟以便确定性分桶。 */
+    private Clock clock = Clock.systemUTC();
 
     public OpsObservabilityService(OpsObservabilityRepository repository, TraceStore traceStore, LogStore logStore) {
+        this(repository, traceStore, logStore, DEFAULT_OBSERVABILITY_ENV, DEFAULT_SERVICE_MAP_TRACE_LIMIT);
+    }
+
+    @Autowired
+    public OpsObservabilityService(OpsObservabilityRepository repository, TraceStore traceStore, LogStore logStore,
+                                   @Value("${mall.ops.observability.env:dev}") String observabilityEnv,
+                                   @Value("${mall.ops.observability.service-map.trace-limit:2000}")
+                                   int serviceMapTraceLimit) {
         this.repository = repository;
         this.traceStore = traceStore;
         this.logStore = logStore;
+        String env = observabilityEnv == null ? "" : observabilityEnv.trim();
+        this.observabilityEnv = env.isEmpty() ? DEFAULT_OBSERVABILITY_ENV : env;
+        int limit = serviceMapTraceLimit <= 0 ? DEFAULT_SERVICE_MAP_TRACE_LIMIT : serviceMapTraceLimit;
+        this.serviceMapTraceLimit = Math.min(limit, MAX_SERVICE_MAP_TRACE_LIMIT);
     }
 
     /**
@@ -305,6 +336,361 @@ public class OpsObservabilityService {
         data.put("spans", OpsViewNormals.shapeWaterfall(rows));
         data.put("status_summary", OpsViewNormals.statusSummary(rows));
         return CommonResult.success(data);
+    }
+
+    /**
+     * 服务级拓扑（T-P1）：只输出 Zipkin 窗口内真实出现过的服务节点与同 trace 跨服务父子边。
+     *
+     * <p>窗口以服务端当前时刻为锚点（不用前端时间戳）；{@code env} 只接受当前配置环境。
+     * Zipkin 未配置/超时/坏响应 ⇒ {@code partial=true + errors} 且空图（⛔ 用空图冒充「没有调用」）；
+     * 任一上游失败都返回空图，不把半张图当完整拓扑。达到 trace 预算 ⇒ {@code coverage.truncated=true}、
+     * {@code warnings} 含 {@code TRACE_LIMIT_REACHED}、{@code partial=true}（errors 为空，二者在 coverage/errors 区分）。
+     */
+    public CommonResult<Map<String, Object>> serviceMap(String windowRaw, String envRaw) {
+        Map<String, Object> data = envelope();
+        String window = blank(windowRaw) ? "15m" : windowRaw.trim();
+        WindowSpec spec = OBSERVABILITY_WINDOWS.get(window);
+        if (spec == null) {
+            data.put("window", windowRaw);
+            data.put("env", observabilityEnv);
+            return CommonResult.failed(400L, "SERVICE_MAP_WINDOW_INVALID", data);
+        }
+        if (!blank(envRaw) && !envRaw.trim().equals(observabilityEnv)) {
+            data.put("window", window);
+            data.put("env", envRaw);
+            return CommonResult.failed(400L, "SERVICE_MAP_ENV_INVALID", data);
+        }
+        data.put("window", window);
+        data.put("env", observabilityEnv);
+        data.put("source", "zipkin");
+        data.put("nodes", new ArrayList<>());
+        data.put("edges", new ArrayList<>());
+        data.put("coverage", defaultServiceMapCoverage());
+
+        if (!(traceStore instanceof TraceWindowStore windowStore)) {
+            markPartial(data, "zipkin", "ZIPKIN_NOT_CONFIGURED", false);
+            return CommonResult.success(data);
+        }
+        long endTsMillis = clock.millis();
+        WindowScan scan = scanWindow(windowStore, endTsMillis, spec.windowMillis());
+        if (scan.failed()) {
+            markPartial(data, "zipkin", scan.failureCode(),
+                    scan.failureStatus() == TraceStore.Status.UNAVAILABLE);
+            return CommonResult.success(data);
+        }
+        ServiceMapAggregator.Result result =
+                ServiceMapAggregator.aggregate(scan.traces(), serviceMapTraceLimit, scan.truncated());
+        data.put("nodes", nodeMaps(result.nodes()));
+        data.put("edges", edgeMaps(result.edges()));
+        data.put("coverage", coverageMap(result.coverage()));
+        if (result.coverage().truncated()) {
+            data.put("partial", true);
+        }
+        return CommonResult.success(data);
+    }
+
+    /**
+     * 按服务指标时序与依赖（T-P2）：固定桶序列 + 与 T-P1 同源的跨服务依赖。
+     *
+     * <p>{@code service} 必填（去空白后 1~64 字符）；{@code window} 四档缺省 15m；{@code step} 只接受窗口推导的固定步长。
+     * 服务不在 Zipkin 服务列表且窗口内无 span ⇒ 404 {@code SERVICE_NOT_FOUND}；Zipkin 未配置/超时/坏响应
+     * ⇒ 200 + {@code partial=true + errors} + 固定空桶（⛔ 假装 404 或补 0）。达到 trace 预算
+     * ⇒ {@code coverage.truncated=true} + {@code TRACE_LIMIT_REACHED} + {@code partial=true}。
+     */
+    public CommonResult<Map<String, Object>> serviceMetrics(String serviceRaw, String windowRaw, String stepRaw) {
+        Map<String, Object> data = envelope();
+        String service = serviceRaw == null ? "" : serviceRaw.trim();
+        if (service.isEmpty() || service.length() > 64) {
+            data.put("service", serviceRaw);
+            return CommonResult.failed(400L, "SERVICE_METRICS_SERVICE_INVALID", data);
+        }
+        String window = blank(windowRaw) ? "15m" : windowRaw.trim();
+        WindowSpec spec = OBSERVABILITY_WINDOWS.get(window);
+        if (spec == null) {
+            data.put("service", service);
+            data.put("window", windowRaw);
+            return CommonResult.failed(400L, "SERVICE_METRICS_WINDOW_INVALID", data);
+        }
+        if (!blank(stepRaw)) {
+            Integer requestedStep = parsePositiveInt(stepRaw.trim());
+            if (requestedStep == null || requestedStep != spec.stepSeconds()) {
+                data.put("service", service);
+                data.put("window", window);
+                data.put("step", stepRaw);
+                return CommonResult.failed(400L, "SERVICE_METRICS_STEP_INVALID", data);
+            }
+        }
+        int stepSeconds = spec.stepSeconds();
+        data.put("service", service);
+        data.put("window", window);
+        data.put("env", observabilityEnv);
+        data.put("step_seconds", stepSeconds);
+        data.put("source", "zipkin");
+
+        Instant windowEnd = Instant.ofEpochMilli(clock.millis());
+        Instant windowStart = windowEnd.minusMillis(spec.windowMillis());
+        data.put("coverage", metricsCoverageMap(serviceMapTraceLimit, 0, false, List.of()));
+        data.put("series", emptyBucketMaps(windowStart, stepSeconds, spec.bucketCount()));
+        data.put("others_series", emptyBucketMaps(windowStart, stepSeconds, spec.bucketCount()));
+        data.put("dependencies", new ArrayList<>());
+
+        if (!(traceStore instanceof TraceWindowStore windowStore)) {
+            markPartial(data, "zipkin", "ZIPKIN_NOT_CONFIGURED", false);
+            return CommonResult.success(data);
+        }
+        long endTsMillis = windowEnd.toEpochMilli();
+        WindowScan scan = scanWindow(windowStore, endTsMillis, spec.windowMillis());
+        if (scan.failed()) {
+            markPartial(data, "zipkin", scan.failureCode(),
+                    scan.failureStatus() == TraceStore.Status.UNAVAILABLE);
+            return CommonResult.success(data);
+        }
+        List<TraceWindowStore.WindowTrace> traces = new ArrayList<>(scan.traces());
+        boolean truncated = scan.truncated();
+        boolean present = scan.services().contains(service) || containsServiceSpan(traces, service);
+        if (!present) {
+            TraceWindowStore.TraceWindowFetch probe = windowStore.tracesByService(
+                    service, endTsMillis, spec.windowMillis(), serviceMapTraceLimit);
+            if (probe == null) {
+                markPartial(data, "zipkin", "ZIPKIN_UNAVAILABLE", true);
+                return CommonResult.success(data);
+            }
+            if (!probe.ok()) {
+                markPartial(data, "zipkin", probe.errorCode(),
+                        probe.status() == TraceStore.Status.UNAVAILABLE);
+                return CommonResult.success(data);
+            }
+            List<TraceWindowStore.WindowTrace> probeTraces = probe.traces();
+            if (!containsServiceSpan(probeTraces, service)) {
+                return CommonResult.failed(404L, "SERVICE_NOT_FOUND", data);
+            }
+            if (probe.truncated() || probeTraces.size() >= serviceMapTraceLimit) {
+                truncated = true;
+            }
+            traces.addAll(probeTraces);
+        }
+
+        ServiceMetricsAggregator.Result metrics = ServiceMetricsAggregator.aggregate(
+                traces, service, windowStart, windowEnd, stepSeconds, spec.bucketCount());
+        List<String> warnings = new ArrayList<>();
+        if (truncated) {
+            warnings.add(ServiceMapAggregator.WARNING_TRACE_LIMIT_REACHED);
+        }
+        for (String warning : metrics.warnings()) {
+            if (!warnings.contains(warning)) {
+                warnings.add(warning);
+            }
+        }
+        data.put("coverage", metricsCoverageMap(serviceMapTraceLimit, metrics.traces_scanned(), truncated, warnings));
+        data.put("series", bucketMaps(metrics.series()));
+        data.put("others_series", bucketMaps(metrics.others_series()));
+        data.put("dependencies", dependencyMaps(metrics.dependencies()));
+        if (truncated) {
+            data.put("partial", true);
+        }
+        return CommonResult.success(data);
+    }
+
+    /** T-P1/T-P2 共用的窗口拉取：服务列表 → 按服务拉 trace（共享 trace 预算、按 traceId 合并）。 */
+    private WindowScan scanWindow(TraceWindowStore windowStore, long endTsMillis, long windowMillis) {
+        TraceWindowStore.ServiceList serviceList = windowStore.services();
+        if (serviceList == null) {
+            return WindowScan.failure(TraceStore.Status.UNAVAILABLE, "ZIPKIN_UNAVAILABLE");
+        }
+        if (!serviceList.ok()) {
+            return WindowScan.failure(serviceList.status(), serviceList.errorCode());
+        }
+        List<String> services = new ArrayList<>(new LinkedHashSet<>(serviceList.services()));
+        services.removeIf(OpsObservabilityService::blank);
+        Collections.sort(services);
+        Map<String, List<TraceStore.SpanView>> mergedTraces = new LinkedHashMap<>();
+        boolean truncated = false;
+        int anonymous = 0;
+        for (String service : services) {
+            int remaining = serviceMapTraceLimit - mergedTraces.size();
+            if (remaining <= 0) {
+                truncated = true;
+                break;
+            }
+            TraceWindowStore.TraceWindowFetch fetch =
+                    windowStore.tracesByService(service, endTsMillis, windowMillis, remaining);
+            if (fetch == null) {
+                return WindowScan.failure(TraceStore.Status.UNAVAILABLE, "ZIPKIN_UNAVAILABLE");
+            }
+            if (!fetch.ok()) {
+                return WindowScan.failure(fetch.status(), fetch.errorCode());
+            }
+            if (fetch.truncated()) {
+                truncated = true;
+            }
+            for (TraceWindowStore.WindowTrace trace : fetch.traces()) {
+                if (trace == null) {
+                    continue;
+                }
+                String key = trace.traceId() == null || trace.traceId().isBlank()
+                        ? "__anon_" + (anonymous++) : trace.traceId();
+                List<TraceStore.SpanView> bucket = mergedTraces.get(key);
+                if (bucket == null) {
+                    if (mergedTraces.size() >= serviceMapTraceLimit) {
+                        truncated = true;
+                        break;
+                    }
+                    bucket = new ArrayList<>();
+                    mergedTraces.put(key, bucket);
+                }
+                bucket.addAll(trace.spans());
+            }
+            if (mergedTraces.size() >= serviceMapTraceLimit) {
+                truncated = true;
+                break;
+            }
+        }
+        List<TraceWindowStore.WindowTrace> traces = new ArrayList<>();
+        for (Map.Entry<String, List<TraceStore.SpanView>> entry : mergedTraces.entrySet()) {
+            traces.add(new TraceWindowStore.WindowTrace(entry.getKey(), entry.getValue()));
+        }
+        return new WindowScan(false, null, null, services, traces, truncated);
+    }
+
+    private static boolean containsServiceSpan(List<TraceWindowStore.WindowTrace> traces, String service) {
+        for (TraceWindowStore.WindowTrace trace : traces) {
+            if (trace == null) {
+                continue;
+            }
+            for (TraceStore.SpanView span : trace.spans()) {
+                if (span != null && service.equals(ServiceMapAggregator.serviceOf(span))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Integer parsePositiveInt(String raw) {
+        try {
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private Map<String, Object> defaultServiceMapCoverage() {
+        return coverageMap(new ServiceMapAggregator.Coverage(
+                serviceMapTraceLimit, 0, false, List.of(), ServiceMapAggregator.METRIC_BASIS, List.of()));
+    }
+
+    private static Map<String, Object> coverageMap(ServiceMapAggregator.Coverage coverage) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("trace_limit", coverage.trace_limit());
+        map.put("traces_scanned", coverage.traces_scanned());
+        map.put("truncated", coverage.truncated());
+        map.put("services_seen", coverage.services_seen());
+        map.put("metric_basis", coverage.metric_basis());
+        map.put("warnings", coverage.warnings());
+        return map;
+    }
+
+    private static Map<String, Object> metricsCoverageMap(int traceLimit, int tracesScanned, boolean truncated,
+                                                          List<String> warnings) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("trace_limit", traceLimit);
+        map.put("traces_scanned", tracesScanned);
+        map.put("truncated", truncated);
+        map.put("metric_basis", ServiceMapAggregator.METRIC_BASIS);
+        map.put("warnings", warnings);
+        return map;
+    }
+
+    private static List<Map<String, Object>> emptyBucketMaps(Instant windowStart, int stepSeconds, int bucketCount) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (int i = 0; i < bucketCount; i++) {
+            Map<String, Object> bucket = new LinkedHashMap<>();
+            bucket.put("bucket_start", windowStart.plusSeconds((long) i * stepSeconds).toString());
+            bucket.put("requests", 0L);
+            bucket.put("error_count", 0L);
+            bucket.put("error_rate", null);
+            bucket.put("p50_ms", null);
+            bucket.put("p90_ms", null);
+            bucket.put("p99_ms", null);
+            out.add(bucket);
+        }
+        return out;
+    }
+
+    private static List<Map<String, Object>> bucketMaps(List<ServiceMetricsAggregator.BucketMetric> buckets) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (ServiceMetricsAggregator.BucketMetric bucket : buckets) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("bucket_start", bucket.bucket_start());
+            map.put("requests", bucket.requests());
+            map.put("error_count", bucket.error_count());
+            map.put("error_rate", bucket.error_rate());
+            map.put("p50_ms", bucket.p50_ms());
+            map.put("p90_ms", bucket.p90_ms());
+            map.put("p99_ms", bucket.p99_ms());
+            out.add(map);
+        }
+        return out;
+    }
+
+    private static List<Map<String, Object>> dependencyMaps(
+            List<ServiceMetricsAggregator.DependencyMetric> dependencies) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (ServiceMetricsAggregator.DependencyMetric dependency : dependencies) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("service", dependency.service());
+            map.put("calls", dependency.calls());
+            map.put("error_count", dependency.error_count());
+            map.put("error_rate", dependency.error_rate());
+            map.put("p50_ms", dependency.p50_ms());
+            map.put("p95_ms", dependency.p95_ms());
+            out.add(map);
+        }
+        return out;
+    }
+
+    private static List<Map<String, Object>> nodeMaps(List<ServiceMapAggregator.NodeMetric> nodes) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (ServiceMapAggregator.NodeMetric node : nodes) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("service", node.service());
+            map.put("span_count", node.span_count());
+            map.put("error_count", node.error_count());
+            map.put("error_rate", node.error_rate());
+            map.put("p50_ms", node.p50_ms());
+            map.put("p90_ms", node.p90_ms());
+            map.put("p99_ms", node.p99_ms());
+            out.add(map);
+        }
+        return out;
+    }
+
+    private static List<Map<String, Object>> edgeMaps(List<ServiceMapAggregator.EdgeMetric> edges) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (ServiceMapAggregator.EdgeMetric edge : edges) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("source", edge.source());
+            map.put("target", edge.target());
+            map.put("calls", edge.calls());
+            map.put("error_count", edge.error_count());
+            map.put("error_rate", edge.error_rate());
+            map.put("p50_ms", edge.p50_ms());
+            map.put("p95_ms", edge.p95_ms());
+            out.add(map);
+        }
+        return out;
+    }
+
+    private record WindowSpec(long windowMillis, int stepSeconds, int bucketCount) {
+    }
+
+    private record WindowScan(boolean failed, TraceStore.Status failureStatus, String failureCode,
+                              List<String> services, List<TraceWindowStore.WindowTrace> traces,
+                              boolean truncated) {
+
+        static WindowScan failure(TraceStore.Status status, String errorCode) {
+            return new WindowScan(true, status, errorCode, List.of(), List.of(), false);
+        }
     }
 
     private static String logAvailabilityOf(LogStore.Status status) {

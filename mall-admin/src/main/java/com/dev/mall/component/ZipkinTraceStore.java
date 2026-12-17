@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -21,6 +22,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 /**
@@ -34,12 +36,14 @@ import java.util.regex.Pattern;
  * ⛔ 把其中任何一种折成「空 span 列表」。
  */
 @Component
-public class ZipkinTraceStore implements TraceStore {
+public class ZipkinTraceStore implements TraceStore, TraceWindowStore {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ZipkinTraceStore.class);
     private static final Pattern TRACE_ID = Pattern.compile("^[0-9a-f]{16}([0-9a-f]{16})?$");
     private static final int MAX_TAGS = 30;
     private static final int MAX_TAG_CHARS = 256;
+    /** 窗口查询单次 limit 上限：与 mall.ops.observability.service-map.trace-limit 的硬上限保持一致。 */
+    private static final int MAX_WINDOW_TRACE_LIMIT = 5_000;
     private static final List<String> SENSITIVE_KEY_PARTS = List.of(
             "authorization", "token", "password", "secret", "cookie",
             "api-key", "apikey", "signature", "phone", "mobile", "idcard", "email", "pay");
@@ -110,6 +114,130 @@ public class ZipkinTraceStore implements TraceStore {
         }
     }
 
+    @Override
+    public ServiceList services() {
+        if (!configured) {
+            return ServiceList.failure(Status.NOT_CONFIGURED, "ZIPKIN_NOT_CONFIGURED");
+        }
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/v2/services"))
+                .timeout(Duration.ofMillis(timeoutMs))
+                .GET()
+                .build();
+        try {
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() != 200) {
+                return ServiceList.failure(Status.UNAVAILABLE, "ZIPKIN_HTTP_" + response.statusCode());
+            }
+            JsonNode root;
+            try {
+                root = objectMapper.readTree(response.body());
+            } catch (Exception e) {
+                return ServiceList.failure(Status.UNAVAILABLE, "ZIPKIN_BAD_BODY");
+            }
+            if (root == null || !root.isArray()) {
+                return ServiceList.failure(Status.UNAVAILABLE, "ZIPKIN_BAD_BODY");
+            }
+            TreeSet<String> names = new TreeSet<>();
+            for (JsonNode node : root) {
+                if (node == null || !node.isTextual()) {
+                    return ServiceList.failure(Status.UNAVAILABLE, "ZIPKIN_BAD_BODY");
+                }
+                String name = node.asText().trim();
+                if (!name.isEmpty()) {
+                    names.add(name);
+                }
+            }
+            return ServiceList.ok(new ArrayList<>(names));
+        } catch (HttpTimeoutException e) {
+            return ServiceList.failure(Status.UNAVAILABLE, "ZIPKIN_TIMEOUT");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ServiceList.failure(Status.UNAVAILABLE, "ZIPKIN_INTERRUPTED");
+        } catch (Exception e) {
+            LOGGER.warn("Zipkin 服务列表读取失败：{}", e.getClass().getSimpleName());
+            return ServiceList.failure(Status.UNAVAILABLE, "ZIPKIN_UNAVAILABLE");
+        }
+    }
+
+    @Override
+    public TraceWindowFetch tracesByService(String service, long endTsMillis, long lookbackMillis, int limit) {
+        if (!configured) {
+            return TraceWindowFetch.failure(Status.NOT_CONFIGURED, "ZIPKIN_NOT_CONFIGURED");
+        }
+        if (service == null || service.isBlank() || lookbackMillis <= 0 || limit <= 0) {
+            return TraceWindowFetch.failure(Status.INVALID, "SERVICE_WINDOW_INVALID");
+        }
+        int clampedLimit = Math.max(1, Math.min(limit, MAX_WINDOW_TRACE_LIMIT));
+        // Zipkin v2 查询口径：serviceName（不是 service）；endTs/lookback 为毫秒。
+        String query = "/api/v2/traces?serviceName="
+                + URLEncoder.encode(service, StandardCharsets.UTF_8)
+                + "&endTs=" + endTsMillis
+                + "&lookback=" + lookbackMillis
+                + "&limit=" + clampedLimit;
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + query))
+                .timeout(Duration.ofMillis(timeoutMs))
+                .GET()
+                .build();
+        try {
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() != 200) {
+                return TraceWindowFetch.failure(Status.UNAVAILABLE, "ZIPKIN_HTTP_" + response.statusCode());
+            }
+            return parseWindowTraces(response.body(), clampedLimit);
+        } catch (HttpTimeoutException e) {
+            return TraceWindowFetch.failure(Status.UNAVAILABLE, "ZIPKIN_TIMEOUT");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return TraceWindowFetch.failure(Status.UNAVAILABLE, "ZIPKIN_INTERRUPTED");
+        } catch (Exception e) {
+            LOGGER.warn("Zipkin 窗口 trace 读取失败（service={}）：{}", service, e.getClass().getSimpleName());
+            return TraceWindowFetch.failure(Status.UNAVAILABLE, "ZIPKIN_UNAVAILABLE");
+        }
+    }
+
+    private TraceWindowFetch parseWindowTraces(String body, int limit) {
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(body);
+        } catch (Exception e) {
+            return TraceWindowFetch.failure(Status.UNAVAILABLE, "ZIPKIN_BAD_BODY");
+        }
+        if (root == null || !root.isArray()) {
+            return TraceWindowFetch.failure(Status.UNAVAILABLE, "ZIPKIN_BAD_BODY");
+        }
+        List<WindowTrace> traces = new ArrayList<>();
+        boolean truncated = root.size() >= limit;
+        boolean spanTruncated = false;
+        int index = 0;
+        for (JsonNode traceNode : root) {
+            if (traceNode == null || !traceNode.isArray()) {
+                return TraceWindowFetch.failure(Status.UNAVAILABLE, "ZIPKIN_BAD_BODY");
+            }
+            if (traces.size() >= limit) {
+                truncated = true;
+                break;
+            }
+            ParsedSpans parsed = parseSpans(traceNode);
+            if (parsed.truncated()) {
+                spanTruncated = true;
+            }
+            String traceId = null;
+            for (JsonNode spanNode : traceNode) {
+                String candidate = text(spanNode.path("traceId"));
+                if (candidate != null && !candidate.isBlank()) {
+                    traceId = candidate;
+                    break;
+                }
+            }
+            if (traceId == null || traceId.isBlank()) {
+                // 没有 traceId 无法按 trace 建父子索引；⛔ 编造 id，保留为匿名 trace 组。
+                traceId = "anon-" + (index++);
+            }
+            traces.add(new WindowTrace(traceId, parsed.spans()));
+        }
+        return TraceWindowFetch.ok(traces, truncated || spanTruncated);
+    }
+
     private TraceFetch parse(String body) {
         JsonNode root;
         try {
@@ -120,17 +248,25 @@ public class ZipkinTraceStore implements TraceStore {
         if (root == null || !root.isArray()) {
             return TraceFetch.failure(Status.UNAVAILABLE, "ZIPKIN_BAD_BODY");
         }
+        ParsedSpans parsed = parseSpans(root);
+        return TraceFetch.ok(parsed.spans(), parsed.truncated());
+    }
+
+    private record ParsedSpans(List<SpanView> spans, boolean truncated) {
+    }
+
+    private ParsedSpans parseSpans(JsonNode arrayNode) {
         // 先按数值 timestamp（微秒）排序，再截断：ISO 字符串带/不带小数秒时字典序不等于时间序，
         // 拿字符串排序会把 0.5ms 的 span 排到 0ms 前面；按原序截断还会丢掉最早的 span。
         List<JsonNode> nodes = new ArrayList<>();
-        root.forEach(nodes::add);
+        arrayNode.forEach(nodes::add);
         nodes.sort(Comparator.comparingLong(node -> node.path("timestamp").asLong(Long.MAX_VALUE)));
         List<SpanView> spans = new ArrayList<>();
         int limit = Math.min(nodes.size(), maxSpans);
         for (int i = 0; i < limit; i++) {
             spans.add(normalize(nodes.get(i)));
         }
-        return TraceFetch.ok(spans, nodes.size() > maxSpans);
+        return new ParsedSpans(spans, nodes.size() > maxSpans);
     }
 
     private static SpanView normalize(JsonNode span) {
