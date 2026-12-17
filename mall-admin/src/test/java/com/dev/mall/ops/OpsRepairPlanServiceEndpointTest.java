@@ -24,6 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -59,12 +60,12 @@ class OpsRepairPlanServiceEndpointTest {
     @Test
     @DisplayName("计划列表：分页字段与筛选参数原样回传")
     void listRepairPlansReturnsPage() throws Exception {
-        when(repository.countRepairPlans(connection, 2, "INC-1")).thenReturn(3L);
-        when(repository.listRepairPlans(connection, 2, "INC-1", 20, 0))
+        when(repository.countRepairPlans(connection, 2, "INC-1", null, null, null)).thenReturn(3L);
+        when(repository.listRepairPlans(connection, 2, "INC-1", null, null, null, 20, 0))
                 .thenReturn(List.of(Map.of("id", 1L, "created_by", "agent")));
 
         CommonResult<CommonPage<Map<String, Object>>> r =
-                service.listRepairPlans(2, "INC-1", 1, 20);
+                service.listRepairPlans(2, "INC-1", null, null, null, 1, 20);
 
         assertThat(r.getCode()).isEqualTo(200);
         CommonPage<Map<String, Object>> page = r.getData();
@@ -215,5 +216,95 @@ class OpsRepairPlanServiceEndpointTest {
 
         assertThat(r.getCode()).as("驳回成功必须是 200").isEqualTo(200);
         assertThat(r.getData()).containsEntry("result_code", "TRANSITIONED");
+    }
+
+    @Test
+    @DisplayName("列表筛选：合法 domain/keyword/riskLevel 传参，非法值在开库前返回固定 400")
+    void listRepairPlansValidatesFiltersBeforeDatabase() throws Exception {
+        for (String[] bad : new String[][]{
+                {"Z", null, null, "REPAIR_PLAN_DOMAIN_INVALID"},
+                {"a", null, null, "REPAIR_PLAN_DOMAIN_INVALID"},
+                {null, "x".repeat(65), null, "REPAIR_PLAN_KEYWORD_INVALID"},
+                {null, null, "4", "REPAIR_PLAN_RISK_LEVEL_INVALID"},
+                {null, null, "abc", "REPAIR_PLAN_RISK_LEVEL_INVALID"},
+                {null, null, "", "REPAIR_PLAN_RISK_LEVEL_INVALID"}}) {
+            CommonResult<CommonPage<Map<String, Object>>> badResult =
+                    service.listRepairPlans(null, null, bad[0], bad[1], bad[2], 1, 20);
+            assertThat(badResult.getCode()).as("非法筛选 400：" + bad[3]).isEqualTo(400);
+            assertThat(String.valueOf(badResult.getMessage())).startsWith(bad[3]);
+        }
+        verifyNoInteractions(repository);
+
+        when(repository.countRepairPlans(connection, null, null, "A", "pay", 2)).thenReturn(1L);
+        when(repository.listRepairPlans(connection, null, null, "A", "pay", 2, 20, 0))
+                .thenReturn(List.of(Map.of("id", 1L, "domain", "A", "latest_execution_id", 5L)));
+        CommonResult<CommonPage<Map<String, Object>>> ok =
+                service.listRepairPlans(null, null, " A ", "  pay  ", " 2 ", 1, 20);
+        assertThat(ok.getCode()).isEqualTo(200);
+        assertThat(ok.getData().getTotal()).isEqualTo(1L);
+        assertThat(ok.getData().getList().get(0)).containsEntry("domain", "A");
+    }
+
+    @Test
+    @DisplayName("详情中心字段：顶层补充上下文、命令摘要/摘要短值与 dry_run_supported；旧 plan 对象不变")
+    void repairPlanDetailCarriesCenterContextAndSharedCommandSummary() throws Exception {
+        Map<String, Object> plan = new LinkedHashMap<>();
+        plan.put("id", 8L);
+        plan.put("incident_id", 3L);
+        plan.put("incident_no", "INC-X1-8");
+        plan.put("incident_status", 2);
+        plan.put("action", "reconcile_order_payment");
+        plan.put("risk_level", 2);
+        plan.put("version", 1);
+        plan.put("preconditions", "[{\"name\":\"paid\"}]");
+        plan.put("params", "{\"order_id\":11,\"order_sn\":\"SN-11\",\"amount\":\"10.00\",\"currency\":\"CNY\"}");
+        plan.put("order_id_raw", 11);
+        plan.put("order_sn_raw", "SN-11");
+        plan.put("amount_raw", "10.00");
+        plan.put("currency_raw", "CNY");
+        Map<String, Object> center = new LinkedHashMap<>();
+        center.put("domain", "A");
+        center.put("incident_title", "支付对账异常");
+        center.put("incident_severity", 1);
+        center.put("incident_status", 2);
+        center.put("order_id", 11L);
+        center.put("order_sn", "SN-11");
+        center.put("approved_at", null);
+        center.put("latest_execution_id", 9L);
+        center.put("latest_execution_status", 4);
+        center.put("latest_execution_outcome_code", "RECONCILED");
+        center.put("latest_execution_finished_at", "2026-12-17 10:00:00");
+        when(repository.readPlanRow(connection, 8L)).thenReturn(plan);
+        when(repository.readPlanCenterRow(connection, 8L)).thenReturn(center);
+        when(repository.planStatusHistory(connection, 8L)).thenReturn(List.of(Map.of("action", "CREATE")));
+        when(actionRegistry.approvalRequired("reconcile_order_payment")).thenReturn(true);
+        when(gateway.commandDigest(8L, "reconcile_order_payment")).thenReturn("0123456789abcdef");
+
+        CommonResult<Map<String, Object>> r = service.repairPlanDetail(8L);
+
+        assertThat(r.getCode()).isEqualTo(200);
+        Map<String, Object> data = r.getData();
+        assertThat(data.get("plan")).as("旧 plan 对象原样返回").isSameAs(plan);
+        assertThat(data).containsEntry("domain", "A")
+                .containsEntry("incident_title", "支付对账异常")
+                .containsEntry("incident_severity", 1)
+                .containsEntry("incident_status", 2)
+                .containsEntry("order_id", 11L)
+                .containsEntry("order_sn", "SN-11")
+                .containsEntry("approved_at", null)
+                .containsEntry("latest_execution_id", 9L)
+                .containsEntry("latest_execution_status", 4)
+                .containsEntry("latest_execution_outcome_code", "RECONCILED")
+                .containsEntry("latest_execution_finished_at", "2026-12-17 10:00:00")
+                .containsEntry("command_digest", "01234567")
+                .containsEntry("dry_run_supported", true);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> summary = (Map<String, Object>) data.get("command_summary");
+        assertThat(summary).containsEntry("action", "reconcile_order_payment")
+                .containsEntry("order_id", 11)
+                .containsEntry("order_sn", "SN-11")
+                .containsEntry("amount", "10.00")
+                .containsEntry("currency", "CNY");
+        assertThat((List<?>) summary.get("preconditions")).hasSize(1);
     }
 }

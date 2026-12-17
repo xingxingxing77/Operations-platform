@@ -39,7 +39,7 @@ public class OpsIncidentRepository {
             + " WHEN LEFT(fingerprint, 1) IN ('A', 'B', 'C', 'D', 'E') THEN LEFT(fingerprint, 1)"
             + " ELSE 'UNKNOWN' END";
 
-    private static String domainExpr(String alias) {
+    static String domainExpr(String alias) {
         return "COALESCE(" + alias + ".domain_override, "
                 + DERIVED_DOMAIN_EXPR.replace("fingerprint", alias + ".fingerprint") + ")";
     }

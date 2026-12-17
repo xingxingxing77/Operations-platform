@@ -65,16 +65,19 @@ public class OpsRepairPlanController {
     // 只读接口
     // ------------------------------------------------------------------
 
-    /** 分页查询修复计划，可按状态和事件编号筛选；只读接口，不校验运营权限。 */
+    /** 分页查询修复计划，可按状态、事件编号、业务域、关键字和风险档位筛选；只读接口，不校验运营权限。 */
     @Operation(summary = "修复计划列表（筛选 + 分页）")
     @RequestMapping(value = "/repair-plans", method = RequestMethod.GET)
     @ResponseBody
     public CommonResult<CommonPage<Map<String, Object>>> listRepairPlans(
             @RequestParam(value = "status", required = false) Integer status,
             @RequestParam(value = "incidentNo", required = false) String incidentNo,
+            @RequestParam(value = "domain", required = false) String domain,
+            @RequestParam(value = "keyword", required = false) String keyword,
+            @RequestParam(value = "riskLevel", required = false) String riskLevel,
             @RequestParam(value = "pageNum", required = false, defaultValue = "1") Integer pageNum,
             @RequestParam(value = "pageSize", required = false, defaultValue = "20") Integer pageSize) {
-        return planService.listRepairPlans(status, incidentNo, pageNum, pageSize);
+        return planService.listRepairPlans(status, incidentNo, domain, keyword, riskLevel, pageNum, pageSize);
     }
 
     /** 计划详情：计划本体、前置条件、参数、是否需要人工审批以及状态变更轨迹。 */

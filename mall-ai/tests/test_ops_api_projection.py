@@ -143,7 +143,7 @@ def test_fastapi_business_routes_are_allowlisted() -> None:
     all_routes = _fastapi_routes()
     business = _business_routes()
     assert all_routes - SYSTEM_ENDPOINTS == business
-    assert len(business) == 19
+    assert len(business) == 21
     assert all(path.startswith(ALLOWED_PREFIXES) for _, path in business)
 
 
@@ -154,15 +154,15 @@ def test_snapshot_matches_fastapi_routes() -> None:
         "python tests/test_ops_api_projection.py --write"
     )
     assert _parse_snapshot(committed) == _business_routes()
-    assert len(_parse_snapshot(committed)) == 19
+    assert len(_parse_snapshot(committed)) == 21
 
 
 def test_yaml_owner_coverage_and_target_counts() -> None:
     owners, yaml_routes = _yaml_routes(_load_contract())
-    assert len(owners) == 63
-    assert len(yaml_routes) == 65
+    assert len(owners) == 65
+    assert len(yaml_routes) == 67
     assert sum(owner == "mall-admin" for owner in owners.values()) == 45
-    assert sum(owner == "mall-ai" for owner in owners.values()) == 18
+    assert sum(owner == "mall-ai" for owner in owners.values()) == 20
 
     ai_paths = {path for path, owner in owners.items() if owner == "mall-ai"}
     invalid = sorted(path for path in ai_paths if not path.startswith(ALLOWED_PREFIXES))
@@ -177,8 +177,8 @@ def test_yaml_mall_ai_routes_equal_fastapi_business_routes() -> None:
 
     assert yaml_ai == python_routes
     assert _route_signatures(yaml_ai) == _route_signatures(python_routes)
-    assert len({path for _, path in yaml_ai}) == 18
-    assert len(yaml_ai) == 19
+    assert len({path for _, path in yaml_ai}) == 20
+    assert len(yaml_ai) == 21
 
 
 def _write_snapshot() -> None:

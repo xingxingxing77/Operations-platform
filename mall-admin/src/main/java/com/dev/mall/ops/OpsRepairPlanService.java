@@ -88,6 +88,42 @@ public class OpsRepairPlanService {
         }
     };
 
+    private static final IErrorCode DOMAIN_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "REPAIR_PLAN_DOMAIN_INVALID: domain 只能是 A、B、C、D、E（严格大写）";
+        }
+    };
+
+    private static final IErrorCode KEYWORD_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "REPAIR_PLAN_KEYWORD_INVALID: keyword 最长 64 字符";
+        }
+    };
+
+    private static final IErrorCode RISK_LEVEL_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "REPAIR_PLAN_RISK_LEVEL_INVALID: riskLevel 必须是 0~3 的整数";
+        }
+    };
+
     /** 审批挑战令牌的 Redis 键前缀。令牌不写数据库：能读库的人就能读到并复用令牌。 */
     static final String CHALLENGE_KEY_PREFIX = "mall:ops:approval-challenge:";
 
@@ -137,17 +173,50 @@ public class OpsRepairPlanService {
     // 只读接口
     // ------------------------------------------------------------------
 
-    /** 分页查询修复计划，可按状态和事件编号筛选。 */
+    /** 分页查询修复计划，可按状态、事件编号、业务域、关键字和风险档位筛选。 */
     public CommonResult<CommonPage<Map<String, Object>>> listRepairPlans(
-            Integer status, String incidentNo, Integer pageNum, Integer pageSize) {
+            Integer status, String incidentNo, String domain, String keyword, String riskLevel,
+            Integer pageNum, Integer pageSize) {
+        String normalizedDomain = domain;
+        if (normalizedDomain != null) {
+            normalizedDomain = normalizedDomain.trim();
+            if (normalizedDomain.isEmpty() || normalizedDomain.length() != 1
+                    || "ABCDE".indexOf(normalizedDomain.charAt(0)) < 0) {
+                return CommonResult.failed(DOMAIN_INVALID);
+            }
+        }
+        String normalizedKeyword = keyword;
+        if (normalizedKeyword != null) {
+            normalizedKeyword = normalizedKeyword.trim();
+            if (normalizedKeyword.isEmpty()) {
+                normalizedKeyword = null;
+            } else if (normalizedKeyword.length() > 64) {
+                return CommonResult.failed(KEYWORD_INVALID);
+            }
+        }
+        Integer parsedRiskLevel = null;
+        if (riskLevel != null) {
+            String raw = riskLevel.trim();
+            if (raw.isEmpty()) {
+                return CommonResult.failed(RISK_LEVEL_INVALID);
+            }
+            try {
+                parsedRiskLevel = Integer.valueOf(raw);
+            } catch (NumberFormatException e) {
+                return CommonResult.failed(RISK_LEVEL_INVALID);
+            }
+            if (parsedRiskLevel < 0 || parsedRiskLevel > 3) {
+                return CommonResult.failed(RISK_LEVEL_INVALID);
+            }
+        }
         try {
             Long total;
             List<Map<String, Object>> rows;
             try (Connection c = dataSource.getConnection()) {
-                total = repository.countRepairPlans(c, status, incidentNo);
-            }
-            try (Connection c = dataSource.getConnection()) {
-                rows = repository.listRepairPlans(c, status, incidentNo, pageSize, (pageNum - 1) * pageSize);
+                total = repository.countRepairPlans(c, status, incidentNo, normalizedDomain,
+                        normalizedKeyword, parsedRiskLevel);
+                rows = repository.listRepairPlans(c, status, incidentNo, normalizedDomain,
+                        normalizedKeyword, parsedRiskLevel, pageSize, (pageNum - 1) * pageSize);
             }
             return CommonResult.success(page(pageNum, pageSize, total, rows));
         } catch (SQLException e) {
@@ -156,12 +225,14 @@ public class OpsRepairPlanService {
         }
     }
 
-    /** 计划详情：计划本体、前置条件、参数、是否需要人工审批以及状态变更轨迹。 */
+    /** 计划详情：计划本体、前置条件、参数、是否需要人工审批、中心上下文以及状态变更轨迹。 */
     public CommonResult<Map<String, Object>> repairPlanDetail(long planId) {
         try {
             Map<String, Object> plan;
+            Map<String, Object> center;
             try (Connection c = dataSource.getConnection()) {
                 plan = repository.readPlanRow(c, planId);
+                center = plan == null ? null : repository.readPlanCenterRow(c, planId);
             }
             if (plan == null) {
                 return CommonResult.failed(PLAN_NOT_FOUND);
@@ -175,6 +246,24 @@ public class OpsRepairPlanService {
             // 把“该动作是否需要人工审批”一并返回：免审批的低风险动作会停在 PRECHECKED(2) 等执行，
             // 页面若只认 APPROVED(4) 就永远点不到这类计划。动作未注册时按需要审批处理，不猜成免审批。
             data.put("approval_required", actionRegistry.approvalRequired(str(plan.get("action"))));
+            data.put("domain", center == null ? null : center.get("domain"));
+            data.put("incident_title", center == null ? null : center.get("incident_title"));
+            data.put("incident_severity", center == null ? null : center.get("incident_severity"));
+            data.put("incident_status", center == null ? null : center.get("incident_status"));
+            data.put("order_id", center == null ? null : center.get("order_id"));
+            data.put("order_sn", center == null ? null : center.get("order_sn"));
+            data.put("approved_at", center == null ? null : center.get("approved_at"));
+            data.put("latest_execution_id", center == null ? null : center.get("latest_execution_id"));
+            data.put("latest_execution_status", center == null ? null : center.get("latest_execution_status"));
+            data.put("latest_execution_outcome_code",
+                    center == null ? null : center.get("latest_execution_outcome_code"));
+            data.put("latest_execution_finished_at",
+                    center == null ? null : center.get("latest_execution_finished_at"));
+            String digest = gateway.commandDigest(planId, str(plan.get("action")));
+            data.put("command_digest", digest == null || digest.isEmpty()
+                    ? null : digest.substring(0, Math.min(8, digest.length())));
+            data.put("command_summary", commandSummary(plan));
+            data.put("dry_run_supported", OpsRepairDryRunService.SUPPORTED.contains(str(plan.get("action"))));
             try (Connection c = dataSource.getConnection()) {
                 data.put("status_history", repository.planStatusHistory(c, planId));
             }
@@ -396,13 +485,7 @@ public class OpsRepairPlanService {
             String value = subject + "|" + planId + "|" + version + "|" + digest + "|" + expiresAt;
             redis.opsForValue().set(CHALLENGE_KEY_PREFIX + token, value, challengeTtlSeconds, TimeUnit.SECONDS);
 
-            Map<String, Object> summary = new LinkedHashMap<>();
-            summary.put("action", plan.get("action"));
-            summary.put("order_id", plan.get("order_id_raw"));
-            summary.put("order_sn", plan.get("order_sn_raw"));
-            summary.put("amount", plan.get("amount_raw"));
-            summary.put("currency", plan.get("currency_raw"));
-            summary.put("preconditions", parseJsonList(plan.get("preconditions")));
+            Map<String, Object> summary = commandSummary(plan);
 
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("confirmation_token", token);
@@ -735,6 +818,18 @@ public class OpsRepairPlanService {
             }
         }
         return out;
+    }
+
+    /** 审批挑战与详情共用的只读命令摘要，确保两处字段形状同源。 */
+    private static Map<String, Object> commandSummary(Map<String, Object> plan) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("action", plan.get("action"));
+        summary.put("order_id", plan.get("order_id_raw"));
+        summary.put("order_sn", plan.get("order_sn_raw"));
+        summary.put("amount", plan.get("amount_raw"));
+        summary.put("currency", plan.get("currency_raw"));
+        summary.put("preconditions", parseJsonList(plan.get("preconditions")));
+        return summary;
     }
 
     /** 计划状态码到名称的映射，用于返回值和日志。 */

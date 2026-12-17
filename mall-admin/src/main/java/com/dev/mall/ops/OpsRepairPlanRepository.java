@@ -28,9 +28,14 @@ import java.util.Map;
 @ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
 public class OpsRepairPlanRepository {
 
+    /** 列表/详情共用的最新执行关联：一计划最多一条执行（uk_ops_exec_plan），按 max(id) 仍兼容未来多条。 */
+    private static final String LATEST_EXECUTION_JOIN = " LEFT JOIN ops_repair_execution le"
+            + " ON le.id = (SELECT MAX(e2.id) FROM ops_repair_execution e2 WHERE e2.plan_id = p.id)";
+
     /** 修复计划列表：总数。筛选条件由 {@link #repairPlanFilter} 统一构造。 */
-    Long countRepairPlans(Connection c, Integer status, String incidentNo) throws SQLException {
-        Filter f = repairPlanFilter(status, incidentNo);
+    Long countRepairPlans(Connection c, Integer status, String incidentNo, String domain,
+                          String keyword, Integer riskLevel) throws SQLException {
+        Filter f = repairPlanFilter(status, incidentNo, domain, keyword, riskLevel);
         return jdbcScalar(c, "SELECT COUNT(*) FROM ops_repair_plan p"
                 + " JOIN ops_incident i ON i.id = p.incident_id" + f.where(), f.args());
     }
@@ -42,16 +47,33 @@ public class OpsRepairPlanRepository {
      * 时间列名是 {@code create_time}（ops 相关表统一如此），不要写成 {@code created_at}。
      */
     List<Map<String, Object>> listRepairPlans(Connection c, Integer status, String incidentNo,
+                                              String domain, String keyword, Integer riskLevel,
                                               int pageSize, int offset) throws SQLException {
-        Filter f = repairPlanFilter(status, incidentNo);
+        Filter f = repairPlanFilter(status, incidentNo, domain, keyword, riskLevel);
         List<Object> pageArgs = new ArrayList<>(f.args());
         pageArgs.add(pageSize);
         pageArgs.add(offset);
         return jdbcQuery(c, "SELECT p.id, p.incident_id, i.incident_no, p.version, p.action, p.risk_level, p.status,"
                 + " p.approval_eligible, p.reason, p.approved_by, p.created_by,"
-                + " p.create_time, p.update_time"
-                + " FROM ops_repair_plan p JOIN ops_incident i ON i.id = p.incident_id" + f.where()
+                + " p.create_time, p.update_time, p.approved_at,"
+                + " " + OpsIncidentRepository.domainExpr("i") + " AS domain, i.title AS incident_title,"
+                + " i.severity AS incident_severity, i.status AS incident_status, i.order_id, i.order_sn,"
+                + " le.id AS latest_execution_id, le.status AS latest_execution_status,"
+                + " le.outcome_code AS latest_execution_outcome_code, le.finished_at AS latest_execution_finished_at"
+                + " FROM ops_repair_plan p JOIN ops_incident i ON i.id = p.incident_id"
+                + LATEST_EXECUTION_JOIN + f.where()
                 + " ORDER BY p.id DESC LIMIT ? OFFSET ?", pageArgs);
+    }
+
+    /** 计划详情上下文：事件摘要、有效业务域、审批时间与最近执行（与 readPlanRow 同一连接内读取）。 */
+    Map<String, Object> readPlanCenterRow(Connection c, long planId) throws SQLException {
+        return jdbcOne(c, "SELECT p.approved_at,"
+                + " " + OpsIncidentRepository.domainExpr("i") + " AS domain,"
+                + " i.title AS incident_title, i.severity AS incident_severity, i.status AS incident_status,"
+                + " i.order_id, i.order_sn, le.id AS latest_execution_id, le.status AS latest_execution_status,"
+                + " le.outcome_code AS latest_execution_outcome_code, le.finished_at AS latest_execution_finished_at"
+                + " FROM ops_repair_plan p LEFT JOIN ops_incident i ON i.id = p.incident_id"
+                + LATEST_EXECUTION_JOIN + " WHERE p.id = ?", planId);
     }
 
     /** 计划及关联事件的当前状态，供详情、预检和审批判断使用。 */
@@ -158,7 +180,8 @@ public class OpsRepairPlanRepository {
     private record Filter(String where, List<Object> args) {
     }
 
-    private static Filter repairPlanFilter(Integer status, String incidentNo) {
+    private static Filter repairPlanFilter(Integer status, String incidentNo, String domain,
+                                           String keyword, Integer riskLevel) {
         StringBuilder where = new StringBuilder(" WHERE 1 = 1");
         List<Object> args = new ArrayList<>();
         if (status != null) {
@@ -169,7 +192,28 @@ public class OpsRepairPlanRepository {
             where.append(" AND i.incident_no = ?");
             args.add(incidentNo);
         }
+        if (domain != null && !domain.isEmpty()) {
+            where.append(" AND ").append(OpsIncidentRepository.domainExpr("i")).append(" = ?");
+            args.add(domain);
+        }
+        if (riskLevel != null) {
+            where.append(" AND p.risk_level = ?");
+            args.add(riskLevel);
+        }
+        if (keyword != null && !keyword.isEmpty()) {
+            String pattern = "%" + escapeLike(keyword) + "%";
+            where.append(" AND (CAST(p.id AS CHAR) LIKE ? OR p.action LIKE ? OR i.incident_no LIKE ?"
+                    + " OR i.title LIKE ? OR i.order_sn LIKE ? OR CAST(i.order_id AS CHAR) LIKE ?)");
+            for (int i = 0; i < 6; i++) {
+                args.add(pattern);
+            }
+        }
         return new Filter(where.toString(), args);
+    }
+
+    /** LIKE 字面匹配：转义通配符反斜杠、%、_，防止用户关键词被当模式。 */
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     private static Filter executionFilter(Long planId, Integer status) {
