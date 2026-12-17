@@ -102,3 +102,7 @@
 | `PMS_PRODUCT_MERCHANT_CHANGE_BLOCKED` | 商品仍有有效购物车或在途订单，禁止更换商家 | 409（`PmsProductServiceImpl.update`；平台/商家面同守卫） |
 | `ORDER_MERCHANT_CHANGED` | 结算时商品当前归属商家与购物车快照不一致（加购后换商家/脏数据/并发） | 409（`OmsPortalOrderServiceImpl.assertMerchantUnchanged`；门户面 body code，HTTP 仍 200；要求刷新购物车） |
 | `SUB_ORDER_STATUS_CONFLICT` | 子单状态冲突（发货/重复发货时子单不是待发货等） | 409（`MerchantSubOrderServiceImpl.doShip`；商家面 HTTP 409，平台代发货 body code 409） |
+| `RETURN_APPLY_STATUS_CONFLICT` | 售后单当前状态不允许该操作（如未拒绝就申诉、非拒绝/未申诉/已仲裁再仲裁） | 409（`OmsPortalOrderReturnApplyServiceImpl.appeal` / `OmsOrderReturnApplyServiceImpl.arbitrate`；商家面/门户面 body code 409） |
+| `RETURN_APPLY_OVER_REFUND` | 累计退款额度超过明细行实付或子单商品实付，或退货数量超过购买数量 | 409（`RefundQuotaGuard`；售后创建与退款执行前双处校验，门户面 body code 409） |
+| `RETURN_APPLY_DUPLICATE_REQUEST` | 同一退款请求号已用于内容不一致的售后申请 | 409（`OmsPortalOrderReturnApplyServiceImpl.create`；同内容幂等返回成功） |
+| `RETURN_APPLY_ARBITRATION_EXPIRED` | 会员申诉或平台仲裁超过可配置时限（默认 48 小时，`mall.merchant.return-appeal-hours`） | 409（门户 `appeal` / 平台 `arbitrate`；body code 409） |

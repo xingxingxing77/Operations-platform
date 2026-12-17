@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.mapper.OmsRefundSideEffectFailLogMapper">
+  <resultMap id="BaseResultMap" type="com.dev.mall.model.OmsRefundSideEffectFailLog">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="apply_id" jdbcType="BIGINT" property="applyId" />
+    <result column="order_id" jdbcType="BIGINT" property="orderId" />
+    <result column="sub_order_id" jdbcType="BIGINT" property="subOrderId" />
+    <result column="effect_type" jdbcType="VARCHAR" property="effectType" />
+    <result column="status" jdbcType="INTEGER" property="status" />
+    <result column="attempts" jdbcType="INTEGER" property="attempts" />
+    <result column="last_error" jdbcType="VARCHAR" property="lastError" />
+    <result column="replay_time" jdbcType="TIMESTAMP" property="replayTime" />
+    <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
+    <result column="update_time" jdbcType="TIMESTAMP" property="updateTime" />
+  </resultMap>
+
+  <sql id="Base_Column_List">
+    id, apply_id, order_id, sub_order_id, effect_type, status, attempts, last_error, replay_time, create_time, update_time
+  </sql>
+
+  <insert id="recordFailure">
+    INSERT INTO oms_refund_side_effect_fail_log
+      (apply_id, order_id, sub_order_id, effect_type, status, attempts, last_error, create_time, update_time)
+    VALUES (#{applyId}, #{orderId}, #{subOrderId}, #{effectType}, 0, 1, #{lastError}, NOW(), NOW())
+    ON DUPLICATE KEY UPDATE
+      status = 0,
+      attempts = attempts + 1,
+      last_error = VALUES(last_error),
+      update_time = NOW()
+  </insert>
+
+  <select id="selectByPrimaryKey" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" /> FROM oms_refund_side_effect_fail_log WHERE id = #{id,jdbcType=BIGINT}
+  </select>
+
+  <select id="selectByApplyId" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" /> FROM oms_refund_side_effect_fail_log
+    WHERE apply_id = #{applyId,jdbcType=BIGINT}
+    ORDER BY id ASC
+  </select>
+
+  <select id="selectPending" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" /> FROM oms_refund_side_effect_fail_log
+    WHERE status = #{status}
+    ORDER BY create_time ASC, id ASC
+    LIMIT #{limit}
+  </select>
+
+  <update id="markResolved">
+    UPDATE oms_refund_side_effect_fail_log
+    SET status = 1, replay_time = NOW(), update_time = NOW()
+    WHERE id = #{id,jdbcType=BIGINT} AND status = 0
+  </update>
+</mapper>

@@ -27,4 +27,7 @@ public interface OmsOrderReturnApplyMapper {
     int updateByPrimaryKeySelective(OmsOrderReturnApply row);
 
     int updateByPrimaryKey(OmsOrderReturnApply row);
+
+    /** 按退款请求号查已有售后申请（B-MT5 P5-01 幂等）。 */
+    OmsOrderReturnApply selectByRefundRequestNo(@Param("refundRequestNo") String refundRequestNo);
 }

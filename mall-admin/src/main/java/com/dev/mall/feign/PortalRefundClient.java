@@ -2,6 +2,9 @@ package com.dev.mall.feign;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.dto.PortalRefundResult;
+import com.dev.mall.model.OmsRefundSideEffectFailLog;
+
+import java.util.List;
 
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -35,4 +38,11 @@ public interface PortalRefundClient {
     @RequestMapping(value = "/internal/returnApply/{id}/refund", method = RequestMethod.POST)
     CommonResult<PortalRefundResult> refund(@PathVariable("id") Long id,
                                             @RequestParam("operator") String operator);
+
+    @RequestMapping(value = "/internal/returnApply/side-effect-fail/list", method = RequestMethod.GET)
+    CommonResult<List<OmsRefundSideEffectFailLog>> listSideEffectFailLogs(
+            @RequestParam("status") Integer status, @RequestParam("limit") int limit);
+
+    @RequestMapping(value = "/internal/returnApply/side-effect-fail/{id}/retry", method = RequestMethod.POST)
+    CommonResult<Integer> retrySideEffectFailLog(@PathVariable("id") Long id);
 }

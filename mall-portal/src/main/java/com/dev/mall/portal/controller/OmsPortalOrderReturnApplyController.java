@@ -73,6 +73,17 @@ public class OmsPortalOrderReturnApplyController {
         return CommonResult.failed();
     }
 
+    @Operation(summary = "会员申诉（仅商家已拒绝且未超时；P5-05）")
+    @RequestMapping(value = "/{id}/appeal", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult appeal(@PathVariable Long id) {
+        int count = returnApplyService.appeal(id);
+        if (count > 0) {
+            return CommonResult.success(count);
+        }
+        return CommonResult.failed();
+    }
+
     /*
      * C 端自助退款入口 {@code POST /returnApply/{id}/refund} 已删除（经决策：退款发起权应与审核同侧，归后台）。
      *

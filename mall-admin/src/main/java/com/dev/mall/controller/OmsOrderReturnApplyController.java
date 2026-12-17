@@ -3,10 +3,12 @@ package com.dev.mall.controller;
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.dto.OmsOrderReturnApplyResult;
+import com.dev.mall.dto.OmsReturnApplyArbitrateParam;
 import com.dev.mall.dto.OmsReturnApplyQueryParam;
 import com.dev.mall.dto.OmsUpdateStatusParam;
 import com.dev.mall.dto.PortalRefundResult;
 import com.dev.mall.model.OmsOrderReturnApply;
+import com.dev.mall.model.OmsRefundSideEffectFailLog;
 import com.dev.mall.model.UmsAdmin;
 import com.dev.mall.service.OmsOrderReturnApplyService;
 import com.dev.mall.service.UmsAdminService;
@@ -85,6 +87,30 @@ public class OmsOrderReturnApplyController {
     public CommonResult<PortalRefundResult> refund(@PathVariable Long id) {
         UmsAdmin admin = adminService.getCurrentAdmin();
         return CommonResult.success(returnApplyService.refund(id, admin == null ? null : admin.getUsername()));
+    }
+
+    @Operation(summary = "平台仲裁（A5-02：商家已拒绝且会员已申诉/未超时；通过则触发退款）")
+    @RequestMapping(value = "/{id}/arbitrate", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<PortalRefundResult> arbitrate(@PathVariable Long id,
+                                                       @RequestBody(required = false) OmsReturnApplyArbitrateParam param) {
+        return CommonResult.success(returnApplyService.arbitrate(id, param));
+    }
+
+    @Operation(summary = "退款副作用失败账列表（B-MT5）")
+    @RequestMapping(value = "/side-effect-fail/list", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<List<OmsRefundSideEffectFailLog>> sideEffectFailList(
+            @RequestParam(value = "status", defaultValue = "0") Integer status,
+            @RequestParam(value = "limit", defaultValue = "100") int limit) {
+        return CommonResult.success(returnApplyService.listSideEffectFailLogs(status, limit));
+    }
+
+    @Operation(summary = "重试单条退款副作用失败记录（B-MT5）")
+    @RequestMapping(value = "/side-effect-fail/{id}/retry", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Integer> retrySideEffectFail(@PathVariable Long id) {
+        return CommonResult.success(returnApplyService.retrySideEffectFailLog(id));
     }
 
 }

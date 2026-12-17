@@ -44,5 +44,15 @@ public class OmsOrderReturnApplyParam {
     private String description;
     @Schema(title = "凭证图片，以逗号隔开")
     private String proofPics;
+    @Schema(title = "订单明细 id（B-MT5 按明细退货）")
+    private Long orderItemId;
+    @Schema(title = "子单 id（服务端从明细推导，前端自报忽略）")
+    private Long subOrderId;
+    @Schema(title = "退货数量（未传时兼容 productCount）")
+    private Integer returnQuantity;
+    @Schema(title = "业务退款请求幂等号")
+    private String refundRequestNo;
+    @Schema(title = "商家 id（服务端从子单推导，前端自报忽略）")
+    private Long merchantId;
 
 }

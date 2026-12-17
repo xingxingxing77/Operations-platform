@@ -154,10 +154,11 @@
       AND s.delivery_time &lt;= DATE_SUB(NOW(), INTERVAL COALESCE(s.auto_confirm_day, o.auto_confirm_day) DAY)
       AND NOT EXISTS (
           SELECT 1 FROM oms_order_return_apply r
-          JOIN oms_order_item ri ON ri.order_id = r.order_id AND ri.product_id = r.product_id
-          WHERE ri.sub_order_id = s.id
-            AND r.order_id = s.parent_order_id
+          WHERE r.order_id = s.parent_order_id
             AND r.status IN (0, 1)
+            AND (r.sub_order_id = s.id OR (r.sub_order_id IS NULL AND EXISTS (
+                SELECT 1 FROM oms_order_item ri
+                WHERE ri.order_id = r.order_id AND ri.product_id = r.product_id AND ri.sub_order_id = s.id)))
       )
     ORDER BY s.id
     LIMIT #{limit}
@@ -172,10 +173,11 @@
       AND s.status = 2
       AND NOT EXISTS (
           SELECT 1 FROM oms_order_return_apply r
-          JOIN oms_order_item ri ON ri.order_id = r.order_id AND ri.product_id = r.product_id
-          WHERE ri.sub_order_id = s.id
-            AND r.order_id = s.parent_order_id
+          WHERE r.order_id = s.parent_order_id
             AND r.status IN (0, 1)
+            AND (r.sub_order_id = s.id OR (r.sub_order_id IS NULL AND EXISTS (
+                SELECT 1 FROM oms_order_item ri
+                WHERE ri.order_id = r.order_id AND ri.product_id = r.product_id AND ri.sub_order_id = s.id)))
       )
   </update>
 
@@ -185,4 +187,32 @@
     WHERE sub_order_id = #{subOrderId,jdbcType=BIGINT}
     ORDER BY id ASC
   </select>
+
+  <update id="refreshRefundStatus">
+    UPDATE oms_sub_order s
+    SET s.refund_status = CASE
+      WHEN EXISTS (
+        SELECT 1 FROM oms_order_return_apply a
+        WHERE a.sub_order_id = s.id
+          AND (a.status IN (0, 1) OR (a.status = 2 AND (a.refund_status IS NULL OR a.refund_status &lt;&gt; 1)))
+      ) THEN 1
+      WHEN (
+        SELECT COALESCE(SUM(a.return_amount), 0) FROM oms_order_return_apply a
+        WHERE a.sub_order_id = s.id AND a.refund_status = 1
+      ) &gt;= (s.total_amount - COALESCE(s.promotion_amount, 0) - COALESCE(s.coupon_amount, 0) - COALESCE(s.integration_amount, 0))
+       AND (s.total_amount - COALESCE(s.promotion_amount, 0) - COALESCE(s.coupon_amount, 0) - COALESCE(s.integration_amount, 0)) &gt; 0 THEN 3
+      WHEN EXISTS (
+        SELECT 1 FROM oms_order_return_apply a
+        WHERE a.sub_order_id = s.id AND a.refund_status = 1
+      ) THEN 2
+      WHEN EXISTS (
+        SELECT 1 FROM oms_order_return_apply a
+        WHERE a.sub_order_id = s.id AND a.status = 3
+      ) THEN 4
+      ELSE 0
+    END,
+    s.update_time = NOW()
+    WHERE s.id = #{subOrderId,jdbcType=BIGINT}
+      AND s.legacy = 0
+  </update>
 </mapper>

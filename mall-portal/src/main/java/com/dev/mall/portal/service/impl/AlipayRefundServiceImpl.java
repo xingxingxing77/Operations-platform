@@ -11,7 +11,19 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import com.dev.mall.common.util.RefundQuotaGuard;
+import com.dev.mall.mapper.OmsOrderItemMapper;
+import com.dev.mall.mapper.OmsOrderReturnApplyMapper;
+import com.dev.mall.mapper.OmsSubOrderMapper;
+import com.dev.mall.model.OmsOrderItem;
+import com.dev.mall.model.OmsOrderReturnApply;
+import com.dev.mall.model.OmsOrderReturnApplyExample;
+import com.dev.mall.model.OmsSubOrder;
+import com.dev.mall.portal.service.RefundSideEffectService;
+
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 退款编排：状态校验 + 幂等号 + 结果回写，怎么把钱退出去整体交给 {@link RefundChannel}。
@@ -52,6 +64,15 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
     /** 退款成功时把本单当初入账的积分/成长值按比例冲销（允许冲成负数；失败不阻断退款）。 */
     @Autowired
     private com.dev.mall.portal.service.UmsMemberService umsMemberService;
+    /** B-MT5 子单退款：累计额度校验与四类副作用（券/抵扣积分退回/赠送积分与成长值冲销 + 失败账）。 */
+    @Autowired
+    private OmsOrderItemMapper orderItemMapper;
+    @Autowired
+    private OmsSubOrderMapper subOrderMapper;
+    @Autowired
+    private OmsOrderReturnApplyMapper returnApplyMapper;
+    @Autowired
+    private RefundSideEffectService refundSideEffectService;
 
     /**
      * 规则 RF{orderReturnApplyId}-{序号}。当前实现只用 1 号，
@@ -93,6 +114,9 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
         }
         if (context.getOrderPayAmount() != null && amount.compareTo(context.getOrderPayAmount()) > 0) {
             Asserts.fail("退款金额超过订单实付金额");
+        }
+        if (context.getSubOrderId() != null) {
+            validateNewPathQuota(context, amount);
         }
         if (context.getRefundTradeNo() == null) {
             // 先落库再调通道：这一步崩溃不会丢幂等键，也就不会出现无法撤回的重复退款
@@ -137,6 +161,19 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
         // 成功态用条件写（CAS）：只有"把 refund_status 从非 1 改成 1"的那一次返回 1。
         // 无条件写的话，下面的积分/成长值冲销是累加 delta，重复执行一次就会多扣一次。
         int won = paymentDao.markRefundSuccessOnce(context.getApplyId());
+        if (context.getSubOrderId() != null) {
+            // 新子单路径：按累计退款比例处理券/积分/成长值，失败落失败账可重试（不阻断退款）。
+            if (won > 0) {
+                try {
+                    refundSideEffectService.applySuccessfulRefund(context);
+                } catch (RuntimeException e) {
+                    LOGGER.warn("退款成功但副作用处理异常（失败账可查/待重试）applyId:{} orderId:{} 异常类型:{}",
+                            context.getApplyId(), context.getOrderId(), e.getClass().getName());
+                }
+            }
+            return;
+        }
+        // legacy 存量订单：保留旧路径（退券 + 按本笔比例冲销赠送积分/成长值）。
         try {
             int rows = portalCouponDao.returnUsedCouponByOrder(context.getOrderId());
             if (rows > 0) {
@@ -150,6 +187,68 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
         if (won > 0) {
             reverseIntegrationAndGrowth(context);
         }
+    }
+
+    /**
+     * B-MT5 新子单路径的退款执行前额度复核：单项与子单分别按
+     * 「其他处理中/已成功（排除已拒绝）+ 本笔」判定，防止并发审核绕过创建时的校验。
+     */
+    private void validateNewPathQuota(RefundContext context, BigDecimal amount) {
+        if (context.getOrderItemId() == null || context.getSubOrderId() == null) {
+            Asserts.fail("子单退款缺少明细或子单信息");
+        }
+        OmsOrderItem item = orderItemMapper.selectByPrimaryKey(context.getOrderItemId());
+        OmsSubOrder sub = subOrderMapper.selectByPrimaryKey(context.getSubOrderId());
+        if (item == null || sub == null || !context.getSubOrderId().equals(item.getSubOrderId())) {
+            Asserts.fail("子单退款明细或子单不存在");
+        }
+        OmsOrderReturnApplyExample example = new OmsOrderReturnApplyExample();
+        example.createCriteria().andOrderIdEqualTo(context.getOrderId());
+        List<OmsOrderReturnApply> all = returnApplyMapper.selectByExample(example);
+        if (all == null) {
+            all = new ArrayList<>();
+        }
+        BigDecimal usedItem = BigDecimal.ZERO;
+        BigDecimal usedSub = BigDecimal.ZERO;
+        int usedQty = 0;
+        for (OmsOrderReturnApply apply : all) {
+            if (context.getApplyId() != null && context.getApplyId().equals(apply.getId())) {
+                continue;
+            }
+            if (Integer.valueOf(3).equals(apply.getStatus())) {
+                continue;
+            }
+            boolean sameItem = item.getId().equals(apply.getOrderItemId());
+            BigDecimal amt = apply.getReturnAmount() == null ? BigDecimal.ZERO : apply.getReturnAmount();
+            if (sameItem) {
+                usedItem = usedItem.add(amt);
+                usedQty += apply.getReturnQuantity() == null ? 0 : apply.getReturnQuantity();
+            }
+            if (sub.getId().equals(apply.getSubOrderId())) {
+                usedSub = usedSub.add(amt);
+            }
+        }
+        int currentQty = context.getReturnQuantity() == null ? 1 : context.getReturnQuantity();
+        BigDecimal unit = item.getRealAmount() == null
+                ? (item.getProductPrice() == null ? BigDecimal.ZERO : item.getProductPrice())
+                : item.getRealAmount();
+        BigDecimal itemCap = unit.multiply(BigDecimal.valueOf(
+                item.getProductQuantity() == null ? 0 : item.getProductQuantity()));
+        BigDecimal subCap = nvl(sub.getTotalAmount())
+                .subtract(nvl(sub.getPromotionAmount()))
+                .subtract(nvl(sub.getCouponAmount()))
+                .subtract(nvl(sub.getIntegrationAmount()));
+        if (subCap.signum() < 0) {
+            subCap = BigDecimal.ZERO;
+        }
+        RefundQuotaGuard.assertQuantityWithin(
+                item.getProductQuantity() == null ? 0 : item.getProductQuantity(),
+                usedQty, currentQty);
+        RefundQuotaGuard.assertWithin(itemCap, usedItem, subCap, usedSub, amount);
+    }
+
+    private static BigDecimal nvl(BigDecimal v) {
+        return v == null ? BigDecimal.ZERO : v;
     }
 
     /**

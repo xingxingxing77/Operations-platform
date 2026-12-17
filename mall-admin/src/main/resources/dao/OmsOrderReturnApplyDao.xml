@@ -13,7 +13,15 @@
         product_count,
         return_name,
         status,
-        handle_time
+        handle_time,
+        sub_order_id,
+        merchant_id,
+        order_item_id,
+        return_quantity,
+        refund_request_no,
+        refund_status,
+        refund_trade_no,
+        refund_amount
         FROM
         oms_order_return_apply
         WHERE
@@ -41,6 +49,82 @@
             OR return_phone LIKE concat("%",#{queryParam.receiverKeyword},"%"))
         </if>
     </select>
+    <select id="getMerchantList" resultMap="com.dev.mall.mapper.OmsOrderReturnApplyMapper.BaseResultMap">
+        SELECT ra.*
+        FROM oms_order_return_apply ra
+        WHERE ra.merchant_id = #{merchantId}
+        <if test="queryParam.id != null">
+            AND ra.id = #{queryParam.id}
+        </if>
+        <if test="queryParam.status != null">
+            AND ra.status = #{queryParam.status}
+        </if>
+        <if test="queryParam.handleMan != null and queryParam.handleMan != ''">
+            AND ra.handle_man = #{queryParam.handleMan}
+        </if>
+        <if test="queryParam.createTime != null and queryParam.createTime != ''">
+            AND ra.create_time LIKE CONCAT(#{queryParam.createTime}, '%')
+        </if>
+        <if test="queryParam.handleTime != null and queryParam.handleTime != ''">
+            AND ra.handle_time LIKE CONCAT(#{queryParam.handleTime}, '%')
+        </if>
+        <if test="queryParam.receiverKeyword != null and queryParam.receiverKeyword != ''">
+            AND (ra.return_name LIKE concat("%", #{queryParam.receiverKeyword}, "%")
+            OR ra.return_phone LIKE concat("%", #{queryParam.receiverKeyword}, "%"))
+        </if>
+        ORDER BY ra.create_time DESC, ra.id DESC
+    </select>
+
+    <select id="selectByMerchantAndId" resultMap="com.dev.mall.mapper.OmsOrderReturnApplyMapper.BaseResultMap">
+        SELECT ra.*
+        FROM oms_order_return_apply ra
+        WHERE ra.id = #{id}
+          AND ra.merchant_id = #{merchantId}
+    </select>
+
+    <update id="updateStatusOwned">
+        UPDATE oms_order_return_apply
+        <set>
+            <if test="row.status != null">
+                status = #{row.status},
+            </if>
+            <if test="row.returnAmount != null">
+                return_amount = #{row.returnAmount},
+            </if>
+            <if test="row.companyAddressId != null">
+                company_address_id = #{row.companyAddressId},
+            </if>
+            <if test="row.handleTime != null">
+                handle_time = #{row.handleTime},
+            </if>
+            <if test="row.handleMan != null">
+                handle_man = #{row.handleMan},
+            </if>
+            <if test="row.handleNote != null">
+                handle_note = #{row.handleNote},
+            </if>
+            <if test="row.receiveTime != null">
+                receive_time = #{row.receiveTime},
+            </if>
+            <if test="row.receiveMan != null">
+                receive_man = #{row.receiveMan},
+            </if>
+            <if test="row.receiveNote != null">
+                receive_note = #{row.receiveNote},
+            </if>
+            <if test="row.company != null">
+                company = #{row.company},
+            </if>
+            <if test="row.companyNo != null">
+                company_no = #{row.companyNo},
+            </if>
+        </set>
+        WHERE id = #{row.id}
+          AND merchant_id = #{merchantId}
+          AND status IN
+          <foreach collection="statuses" item="s" open="(" separator="," close=")">#{s}</foreach>
+    </update>
+
     <select id="getDetail" resultMap="returnApplyDetailResultMap">
         SELECT
             ra.*, ca.id ca_id,

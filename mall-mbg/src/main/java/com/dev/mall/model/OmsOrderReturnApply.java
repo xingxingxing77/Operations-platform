@@ -92,6 +92,36 @@ public class OmsOrderReturnApply implements Serializable {
     @Schema(title = "退货物流单号（会员寄回时填；退款前必须非空）")
     private String companyNo;
 
+    @Schema(title = "oms_sub_order.id")
+    private Long subOrderId;
+
+    @Schema(title = "商家归属快照，0=平台自营")
+    private Long merchantId;
+
+    @Schema(title = "oms_order_item.id")
+    private Long orderItemId;
+
+    @Schema(title = "本次退货数量")
+    private Integer returnQuantity;
+
+    @Schema(title = "业务退款请求幂等号")
+    private String refundRequestNo;
+
+    @Schema(title = "会员申诉时间")
+    private Date appealTime;
+
+    @Schema(title = "平台仲裁结果 APPROVE/REJECT")
+    private String arbitrateResult;
+
+    @Schema(title = "本地退款单号（支付宝 out_request_no）")
+    private String refundTradeNo;
+
+    @Schema(title = "实际发起的退款金额")
+    private BigDecimal refundAmount;
+
+    @Schema(title = "退款状态 0处理中/1成功/2失败")
+    private Integer refundStatus;
+
     private static final long serialVersionUID = 1L;
 
     public Long getId() {
@@ -326,6 +356,86 @@ public class OmsOrderReturnApply implements Serializable {
         this.companyNo = companyNo;
     }
 
+    public Long getSubOrderId() {
+        return subOrderId;
+    }
+
+    public void setSubOrderId(Long subOrderId) {
+        this.subOrderId = subOrderId;
+    }
+
+    public Long getMerchantId() {
+        return merchantId;
+    }
+
+    public void setMerchantId(Long merchantId) {
+        this.merchantId = merchantId;
+    }
+
+    public Long getOrderItemId() {
+        return orderItemId;
+    }
+
+    public void setOrderItemId(Long orderItemId) {
+        this.orderItemId = orderItemId;
+    }
+
+    public Integer getReturnQuantity() {
+        return returnQuantity;
+    }
+
+    public void setReturnQuantity(Integer returnQuantity) {
+        this.returnQuantity = returnQuantity;
+    }
+
+    public String getRefundRequestNo() {
+        return refundRequestNo;
+    }
+
+    public void setRefundRequestNo(String refundRequestNo) {
+        this.refundRequestNo = refundRequestNo;
+    }
+
+    public Date getAppealTime() {
+        return appealTime;
+    }
+
+    public void setAppealTime(Date appealTime) {
+        this.appealTime = appealTime;
+    }
+
+    public String getArbitrateResult() {
+        return arbitrateResult;
+    }
+
+    public void setArbitrateResult(String arbitrateResult) {
+        this.arbitrateResult = arbitrateResult;
+    }
+
+    public String getRefundTradeNo() {
+        return refundTradeNo;
+    }
+
+    public void setRefundTradeNo(String refundTradeNo) {
+        this.refundTradeNo = refundTradeNo;
+    }
+
+    public BigDecimal getRefundAmount() {
+        return refundAmount;
+    }
+
+    public void setRefundAmount(BigDecimal refundAmount) {
+        this.refundAmount = refundAmount;
+    }
+
+    public Integer getRefundStatus() {
+        return refundStatus;
+    }
+
+    public void setRefundStatus(Integer refundStatus) {
+        this.refundStatus = refundStatus;
+    }
+
     @Override
     public String toString() {
         StringBuilder sb = new StringBuilder();
@@ -361,6 +471,16 @@ public class OmsOrderReturnApply implements Serializable {
         sb.append(", receiveNote=").append(receiveNote);
         sb.append(", company=").append(company);
         sb.append(", companyNo=").append(companyNo);
+        sb.append(", subOrderId=").append(subOrderId);
+        sb.append(", merchantId=").append(merchantId);
+        sb.append(", orderItemId=").append(orderItemId);
+        sb.append(", returnQuantity=").append(returnQuantity);
+        sb.append(", refundRequestNo=").append(refundRequestNo);
+        sb.append(", appealTime=").append(appealTime);
+        sb.append(", arbitrateResult=").append(arbitrateResult);
+        sb.append(", refundTradeNo=").append(refundTradeNo);
+        sb.append(", refundAmount=").append(refundAmount);
+        sb.append(", refundStatus=").append(refundStatus);
         sb.append(", serialVersionUID=").append(serialVersionUID);
         sb.append("]");
         return sb.toString();

@@ -83,4 +83,25 @@ public class PortalReturnApplyItem {
 
     @Schema(title = "处理时间")
     private Date handleTime;
+
+    @Schema(title = "B-MT5 子单 id（legacy 为 null）")
+    private Long subOrderId;
+
+    @Schema(title = "B-MT5 商家归属快照")
+    private Long merchantId;
+
+    @Schema(title = "B-MT5 订单明细 id")
+    private Long orderItemId;
+
+    @Schema(title = "B-MT5 本次退货数量")
+    private Integer returnQuantity;
+
+    @Schema(title = "B-MT5 退款请求幂等号")
+    private String refundRequestNo;
+
+    @Schema(title = "B-MT5 退款状态：0处理中/1成功/2失败")
+    private Integer refundStatus;
+
+    @Schema(title = "B-MT5 会员申诉时间")
+    private Date appealTime;
 }

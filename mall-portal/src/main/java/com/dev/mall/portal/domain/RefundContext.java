@@ -34,4 +34,13 @@ public class RefundContext {
     private Long memberId;
     private Integer orderIntegration;
     private Integer orderGrowth;
+    /** 订单抵扣使用的积分（退款按累计比例退回）。 */
+    private Integer orderUseIntegration;
+
+    /** B-MT5 子单退款归属与申请粒度；legacy 订单这三项为 null。 */
+    private Long subOrderId;
+    private Long merchantId;
+    private Long orderItemId;
+    private Integer returnQuantity;
+    private String refundRequestNo;
 }

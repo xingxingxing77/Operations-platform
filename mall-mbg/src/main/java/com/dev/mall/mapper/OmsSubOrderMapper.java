@@ -48,4 +48,7 @@ public interface OmsSubOrderMapper {
 
     /** 某子单的明细列表（详情装配用）。 */
     List<OmsOrderItem> selectItemsBySubOrderId(@Param("subOrderId") Long subOrderId);
+
+    /** 按售后申请与成功退款累计重算子单 refund_status（仅 legacy=0）。 */
+    int refreshRefundStatus(@Param("subOrderId") Long subOrderId);
 }

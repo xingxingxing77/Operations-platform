@@ -1,13 +1,13 @@
 openapi: 3.0.3
 info:
   title: mall-dev 商家面接口契约（B-MT1 / B-MT2 部分）
-  version: 2026-12-16-mt2
+  version: 2026-12-17-mt5
   description: >-
     覆盖 B-MT1 商家账号/菜单 + B-MT2 商家商品/库存/上传接口与平台商家管理；商家面 401 未登录/禁用、
     403 跨面或越权、404 资源非本商家/不存在、409 换商家被有效购物车或在途订单阻断。网关外部路径保留完整服务前缀：
     商家面为 /mall-merchant/merchant/**，平台商家管理为 /mall-admin/merchant/**（网关改写到服务内
     /admin/merchant/**）。商家令牌与平台令牌共用 Authorization: Bearer 头但 loginType 隔离；
-    未登录/禁用 401，跨面令牌 403，资源不存在或非当前商家 404。后续 B-MT2~B-MT5 接口按批次追加。
+    未登录/禁用 401，跨面令牌 403，资源不存在或非当前商家 404。B-MT2 商品/库存/店名、B-MT4 子单履约、B-MT5 售后/退款/仲裁/失败账已追加。
 servers:
   - url: http://localhost:8201
 paths:
@@ -90,6 +90,92 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MerchantMenuResponse'
+  /mall-merchant/merchant/return-apply/list:
+    get:
+      summary: 商家售后列表（M5-01；只返回当前商家，query 自报 merchantId 忽略）
+      security: [ { MerchantBearer: [] } ]
+      parameters:
+        - { name: id, in: query, schema: { type: integer, format: int64 } }
+        - { name: status, in: query, schema: { type: integer } }
+        - { name: createTime, in: query, schema: { type: string } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 分页售后列表（含 subOrderId/merchantId/orderItemId/returnQuantity/refundRequestNo/refundStatus） }
+        '401': { description: MERCHANT_UNAUTHENTICATED / MERCHANT_DISABLED }
+  /mall-merchant/merchant/return-apply/{id}:
+    get:
+      summary: 商家售后详情（M5-02；非当前商家或不存在 404）
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 售后详情（含子单/明细/退款字段） }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+  /mall-merchant/merchant/return-apply/update/status/{id}:
+    post:
+      summary: 商家更新自有售后状态（M5-03；合法来源状态条件更新并刷新子单 refund_status）
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: integer, description: '目标状态 1 退货中 / 2 已完成 / 3 已拒绝' }
+                returnAmount: { type: number }
+                companyAddressId: { type: integer, format: int64 }
+                handleMan: { type: string }
+                handleNote: { type: string }
+                receiveMan: { type: string }
+                receiveNote: { type: string }
+                company: { type: string }
+                companyNo: { type: string }
+      responses:
+        '200': { description: 受影响行数（非法来源状态返回失败体） }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+  /mall-merchant/merchant/return-apply/{id}/refund:
+    post:
+      summary: 商家对自有售后发起退款（M5-04；归属校验后经 Feign 转 portal）
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 退款上下文（refundStatus/refundTradeNo） }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND（不调通道） }
+  /mall-admin/returnApply/{id}/arbitrate:
+    post:
+      summary: 平台仲裁（A5-02；仅已拒绝 + 已申诉 + 未超时；通过置状态 2 并触发退款）
+      security: [ { PlatformBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                approve: { type: boolean, default: true }
+                note: { type: string }
+      responses:
+        '200': { description: 仲裁结果（通过时返回退款上下文） }
+        '409': { description: RETURN_APPLY_STATUS_CONFLICT / RETURN_APPLY_ARBITRATION_EXPIRED }
+  /mall-admin/returnApply/side-effect-fail/list:
+    get:
+      summary: 退款副作用失败账列表（B-MT5；经 portal 内部接口读取）
+      security: [ { PlatformBearer: [] } ]
+      parameters:
+        - { name: status, in: query, schema: { type: integer, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, default: 100 } }
+      responses:
+        '200': { description: 失败记录列表 }
+  /mall-admin/returnApply/side-effect-fail/{id}/retry:
+    post:
+      summary: 重试单条退款副作用失败记录（B-MT5；经 portal 内部接口执行）
+      security: [ { PlatformBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 成功返回 1，仍失败返回 0 }
   /mall-admin/merchant/list:
     get:
       summary: 平台商家列表

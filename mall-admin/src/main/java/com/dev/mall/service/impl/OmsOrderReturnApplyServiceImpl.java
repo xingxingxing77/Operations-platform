@@ -3,18 +3,24 @@ package com.dev.mall.service.impl;
 import com.github.pagehelper.PageHelper;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.ResultCode;
+import com.dev.mall.common.api.MerchantErrorCode;
+import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.dao.OmsOrderReturnApplyDao;
 import com.dev.mall.dto.OmsOrderReturnApplyResult;
+import com.dev.mall.dto.OmsReturnApplyArbitrateParam;
 import com.dev.mall.dto.OmsReturnApplyQueryParam;
 import com.dev.mall.dto.OmsUpdateStatusParam;
 import com.dev.mall.dto.PortalRefundResult;
 import com.dev.mall.feign.PortalRefundClient;
 import com.dev.mall.mapper.OmsOrderReturnApplyMapper;
+import com.dev.mall.mapper.OmsSubOrderMapper;
 import com.dev.mall.model.OmsOrderReturnApply;
 import com.dev.mall.model.OmsOrderReturnApplyExample;
+import com.dev.mall.model.OmsRefundSideEffectFailLog;
 import com.dev.mall.service.OmsOrderReturnApplyService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,6 +39,12 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
     private OmsOrderReturnApplyMapper returnApplyMapper;
     @Autowired
     private PortalRefundClient portalRefundClient;
+    @Autowired
+    private OmsSubOrderMapper subOrderMapper;
+    /** 会员申诉/平台仲裁时限（小时，默认 48），与 portal 侧同一配置键。 */
+    @Value("${mall.merchant.return-appeal-hours:48}")
+    private long appealHours = 48;
+
     @Override
     public List<OmsOrderReturnApply> list(OmsReturnApplyQueryParam queryParam, Integer pageSize, Integer pageNum) {
         PageHelper.startPage(pageNum,pageSize);
@@ -129,5 +141,142 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
             Asserts.fail(result.getMessage());
         }
         return result.getData();
+    }
+
+    @Override
+    public List<OmsOrderReturnApply> listByMerchant(Long merchantId, OmsReturnApplyQueryParam queryParam,
+                                                    Integer pageSize, Integer pageNum) {
+        PageHelper.startPage(pageNum, pageSize);
+        return returnApplyDao.getMerchantList(queryParam, merchantId);
+    }
+
+    @Override
+    public OmsOrderReturnApply getMerchantItem(Long merchantId, Long id) {
+        OmsOrderReturnApply apply = returnApplyDao.selectByMerchantAndId(id, merchantId);
+        if (apply == null) {
+            throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
+        }
+        return apply;
+    }
+
+    @Override
+    @Transactional
+    public int updateMerchantStatus(Long merchantId, Long id, OmsUpdateStatusParam statusParam) {
+        OmsOrderReturnApply owned = returnApplyDao.selectByMerchantAndId(id, merchantId);
+        if (owned == null) {
+            throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
+        }
+        if (statusParam == null || statusParam.getStatus() == null) {
+            Asserts.fail("处理状态不能为空");
+        }
+        Integer status = statusParam.getStatus();
+        OmsOrderReturnApply update = new OmsOrderReturnApply();
+        update.setId(id);
+        List<Integer> legalSourceStatuses;
+        if (status == 1) {
+            update.setStatus(1);
+            update.setReturnAmount(statusParam.getReturnAmount());
+            update.setCompanyAddressId(statusParam.getCompanyAddressId());
+            update.setHandleTime(new Date());
+            update.setHandleMan(statusParam.getHandleMan());
+            update.setHandleNote(statusParam.getHandleNote());
+            legalSourceStatuses = List.of(0);
+        } else if (status == 2) {
+            update.setStatus(2);
+            update.setReceiveTime(new Date());
+            update.setReceiveMan(statusParam.getReceiveMan());
+            update.setReceiveNote(statusParam.getReceiveNote());
+            update.setCompany(statusParam.getCompany());
+            update.setCompanyNo(statusParam.getCompanyNo());
+            legalSourceStatuses = List.of(0, 1);
+        } else if (status == 3) {
+            update.setStatus(3);
+            update.setHandleTime(new Date());
+            update.setHandleMan(statusParam.getHandleMan());
+            update.setHandleNote(statusParam.getHandleNote());
+            legalSourceStatuses = List.of(0);
+        } else {
+            return 0;
+        }
+        int rows = returnApplyDao.updateStatusOwned(update, merchantId, legalSourceStatuses);
+        if (rows > 0 && owned.getSubOrderId() != null) {
+            subOrderMapper.refreshRefundStatus(owned.getSubOrderId());
+        }
+        return rows;
+    }
+
+    @Override
+    public PortalRefundResult refundByMerchant(Long merchantId, Long id, String operator) {
+        OmsOrderReturnApply owned = returnApplyDao.selectByMerchantAndId(id, merchantId);
+        if (owned == null) {
+            throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
+        }
+        return refund(id, operator);
+    }
+
+    @Override
+    @Transactional
+    public PortalRefundResult arbitrate(Long id, OmsReturnApplyArbitrateParam param) {
+        OmsOrderReturnApply apply = returnApplyMapper.selectByPrimaryKey(id);
+        if (apply == null) {
+            throw new ApiException(MerchantErrorCode.MERCHANT_RESOURCE_NOT_FOUND);
+        }
+        if (!Integer.valueOf(3).equals(apply.getStatus())) {
+            throw new ApiException(MerchantErrorCode.RETURN_APPLY_STATUS_CONFLICT);
+        }
+        if (apply.getAppealTime() == null || apply.getArbitrateResult() != null) {
+            throw new ApiException(MerchantErrorCode.RETURN_APPLY_STATUS_CONFLICT);
+        }
+        long limitMillis = Math.max(0, appealHours) * 3600_000L;
+        if (System.currentTimeMillis() - apply.getAppealTime().getTime() > limitMillis) {
+            throw new ApiException(MerchantErrorCode.RETURN_APPLY_ARBITRATION_EXPIRED);
+        }
+        boolean approve = param == null || param.getApprove() == null || param.getApprove();
+        String note = param == null ? null : param.getNote();
+        Date now = new Date();
+        OmsOrderReturnApply update = new OmsOrderReturnApply();
+        update.setArbitrateResult(approve ? "APPROVE" : "REJECT");
+        update.setHandleTime(now);
+        update.setHandleMan("platform-arbitrate");
+        update.setHandleNote(note);
+        if (approve) {
+            update.setStatus(2);
+            update.setReceiveTime(now);
+        }
+        OmsOrderReturnApplyExample example = new OmsOrderReturnApplyExample();
+        example.createCriteria().andIdEqualTo(id).andStatusEqualTo(3);
+        int rows = returnApplyMapper.updateByExampleSelective(update, example);
+        if (rows == 0) {
+            throw new ApiException(MerchantErrorCode.RETURN_APPLY_STATUS_CONFLICT);
+        }
+        if (approve) {
+            return refund(id, "platform-arbitrate");
+        }
+        return null;
+    }
+
+    @Override
+    public List<OmsRefundSideEffectFailLog> listSideEffectFailLogs(Integer status, int limit) {
+        CommonResult<List<OmsRefundSideEffectFailLog>> result =
+                portalRefundClient.listSideEffectFailLogs(status, limit);
+        if (result == null) {
+            Asserts.fail("退款副作用失败账接口无响应");
+        }
+        if (result.getCode() != ResultCode.SUCCESS.getCode()) {
+            Asserts.fail(result.getMessage());
+        }
+        return result.getData();
+    }
+
+    @Override
+    public int retrySideEffectFailLog(Long id) {
+        CommonResult<Integer> result = portalRefundClient.retrySideEffectFailLog(id);
+        if (result == null) {
+            Asserts.fail("退款副作用重试接口无响应");
+        }
+        if (result.getCode() != ResultCode.SUCCESS.getCode()) {
+            Asserts.fail(result.getMessage());
+        }
+        return result.getData() == null ? 0 : result.getData();
     }
 }

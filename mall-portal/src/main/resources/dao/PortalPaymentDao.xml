@@ -56,12 +56,19 @@
                a.refund_status   refundStatus,
                a.status          applyStatus,
                a.company_no      companyNo,
+               a.sub_order_id    subOrderId,
+               a.merchant_id     merchantId,
+               a.order_item_id   orderItemId,
+               a.return_quantity returnQuantity,
+               a.refund_request_no refundRequestNo,
                o.pay_amount      orderPayAmount,
                o.member_id       memberId,
                o.integration     orderIntegration,
-               o.growth          orderGrowth
+               o.growth          orderGrowth,
+               o.use_integration orderUseIntegration
         FROM oms_order_return_apply a
                  LEFT JOIN oms_order o ON o.id = a.order_id
         WHERE a.id = #{applyId}
     </select>
+
 </mapper>

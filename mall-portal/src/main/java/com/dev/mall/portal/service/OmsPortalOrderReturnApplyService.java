@@ -31,4 +31,7 @@ public interface OmsPortalOrderReturnApplyService {
      * 查看他人的申请时返回统一的失败响应，不回任何内容。
      */
     com.dev.mall.portal.domain.PortalReturnApplyItem detail(Long id);
+
+    /** 会员对已拒绝的售后发起申诉（可配置时限内，幂等）。 */
+    int appeal(Long id);
 }

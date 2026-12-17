@@ -24,6 +24,9 @@ public final class IntegrationChangeSource {
     /** 期初建账：明细账启用前就存在的存量余额，一次性封账行（只由 P4-2b 的 DML 产生）。 */
     public static final int OPENING_BALANCE = 4;
 
+    /** 退款退回抵扣积分：成功退款按累计退款比例把订单抵扣的积分退回会员（B-MT5）。 */
+    public static final int REFUND_POINTS_RETURN = 5;
+
     private IntegrationChangeSource() {
     }
 }

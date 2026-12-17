@@ -23,7 +23,23 @@ public enum MerchantErrorCode implements IErrorCode {
 
     /** 子单状态冲突（如发货时子单已不是待发货、重复发货）。 */
     SUB_ORDER_STATUS_CONFLICT(409,
-            "SUB_ORDER_STATUS_CONFLICT: 子单状态冲突，当前状态不允许该操作");
+            "SUB_ORDER_STATUS_CONFLICT: 子单状态冲突，当前状态不允许该操作"),
+
+    /** 售后单状态冲突（当前状态不允许此操作或重复仲裁）。 */
+    RETURN_APPLY_STATUS_CONFLICT(409,
+            "RETURN_APPLY_STATUS_CONFLICT: 售后单当前状态不允许此操作"),
+
+    /** 累计退款额度超过明细行实付或子单商品实付，或退货数量超过购买数量。 */
+    RETURN_APPLY_OVER_REFUND(409,
+            "RETURN_APPLY_OVER_REFUND: 累计退款额度或退货数量超过可退上限"),
+
+    /** 同一退款请求号已用于不同的售后申请。 */
+    RETURN_APPLY_DUPLICATE_REQUEST(409,
+            "RETURN_APPLY_DUPLICATE_REQUEST: 退款请求号已存在且申请内容不一致"),
+
+    /** 申诉或平台仲裁超过可配置时限。 */
+    RETURN_APPLY_ARBITRATION_EXPIRED(409,
+            "RETURN_APPLY_ARBITRATION_EXPIRED: 售后申诉或仲裁已超过时限");
 
     private final long code;
     private final String message;

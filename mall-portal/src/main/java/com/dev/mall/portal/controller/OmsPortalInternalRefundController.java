@@ -2,8 +2,12 @@ package com.dev.mall.portal.controller;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.security.InternalAuthInterceptor;
+import com.dev.mall.model.OmsRefundSideEffectFailLog;
 import com.dev.mall.portal.domain.RefundContext;
 import com.dev.mall.portal.service.AlipayRefundService;
+import com.dev.mall.portal.service.RefundSideEffectService;
+
+import java.util.List;
 
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
@@ -40,6 +44,8 @@ public class OmsPortalInternalRefundController {
 
     @Autowired
     private AlipayRefundService alipayRefundService;
+    @Autowired
+    private RefundSideEffectService refundSideEffectService;
 
     @Operation(summary = "执行退款（内部接口：需 X-Mall-Internal-Token，且 alipay.refund.enabled=true）")
     @RequestMapping(value = "/{id}/refund", method = RequestMethod.POST)
@@ -47,5 +53,21 @@ public class OmsPortalInternalRefundController {
     public CommonResult<RefundContext> refund(@PathVariable Long id,
                                               @RequestParam(value = "operator", required = false) String operator) {
         return CommonResult.success(alipayRefundService.refund(id, operator));
+    }
+
+    @Operation(summary = "退款副作用失败账列表（内部接口）")
+    @RequestMapping(value = "/side-effect-fail/list", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<List<OmsRefundSideEffectFailLog>> sideEffectFailList(
+            @RequestParam(value = "status", defaultValue = "0") Integer status,
+            @RequestParam(value = "limit", defaultValue = "100") int limit) {
+        return CommonResult.success(refundSideEffectService.listByStatus(status, limit));
+    }
+
+    @Operation(summary = "重试单条退款副作用失败记录（内部接口）")
+    @RequestMapping(value = "/side-effect-fail/{id}/retry", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Integer> retrySideEffectFail(@PathVariable Long id) {
+        return CommonResult.success(refundSideEffectService.retryFailLog(id));
     }
 }

@@ -1,29 +1,36 @@
 package com.dev.mall.portal.service.impl;
 
 import com.dev.mall.common.api.CommonPage;
+import com.dev.mall.common.api.MerchantErrorCode;
+import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.common.exception.Asserts;
+import com.dev.mall.common.util.RefundQuotaGuard;
 import com.dev.mall.mapper.OmsOrderItemMapper;
 import com.dev.mall.mapper.OmsOrderMapper;
 import com.dev.mall.mapper.OmsOrderReturnApplyMapper;
+import com.dev.mall.mapper.OmsSubOrderMapper;
 import com.dev.mall.model.OmsOrder;
 import com.dev.mall.model.OmsOrderItem;
 import com.dev.mall.model.OmsOrderItemExample;
 import com.dev.mall.model.OmsOrderReturnApply;
 import com.dev.mall.model.OmsOrderReturnApplyExample;
+import com.dev.mall.model.OmsSubOrder;
 import com.dev.mall.model.UmsMember;
 import com.dev.mall.portal.domain.OmsOrderReturnApplyParam;
 import com.dev.mall.portal.domain.OmsOrderReturnExpressParam;
 import com.dev.mall.portal.domain.PortalReturnApplyItem;
 import com.dev.mall.portal.service.OmsPortalOrderReturnApplyService;
 import com.dev.mall.portal.service.UmsMemberService;
+import com.dev.mall.portal.util.MemberMediaKeys;
 import com.github.pagehelper.PageHelper;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import com.dev.mall.portal.util.MemberMediaKeys;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -39,6 +46,8 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
     private static final int APPLY_CLOSED = 2;
     /** 建表注释里的取值（{@code document/sql/mall.sql:760}）：0->待处理；1->退货中；2->已完成；3->已拒绝 */
     private static final int APPLY_IN_PROGRESS = 1;
+    /** 售后被商家拒绝：允许申诉与平台仲裁的来源态。 */
+    private static final int APPLY_REJECTED = 3;
 
     @Autowired
     private OmsOrderReturnApplyMapper returnApplyMapper;
@@ -47,10 +56,16 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
     @Autowired
     private OmsOrderItemMapper orderItemMapper;
     @Autowired
+    private OmsSubOrderMapper subOrderMapper;
+    @Autowired
     private UmsMemberService memberService;
     /** L1b 业务阶段事实：售后受理与退款申请是两条不同的阶段，⛔ 受理不等于退款完成。 */
     @Autowired
     private com.dev.mall.portal.component.TradeFactRecorder tradeFactRecorder;
+
+    /** 会员申诉时限（小时，默认 48）；平台仲裁时限同用此值。 */
+    @Value("${mall.merchant.return-appeal-hours:48}")
+    private long appealHours = 48;
 
     /** 会员对订单中的商品发起退货申请；归属、订单状态与重复申请都在写库前校验。 */
     @Override
@@ -67,13 +82,49 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
             Asserts.fail("只有已支付且未关闭的订单可以申请退货");
         }
         OmsOrderItem orderItem = matchOrderItem(order.getId(), returnApply);
-        OmsOrderReturnApplyExample existsExample = new OmsOrderReturnApplyExample();
-        existsExample.createCriteria()
-                .andOrderIdEqualTo(order.getId())
-                .andProductIdEqualTo(orderItem.getProductId())
-                .andStatusNotEqualTo(APPLY_CLOSED);
-        if (returnApplyMapper.countByExample(existsExample) > 0) {
-            Asserts.fail("该商品已提交过退货申请");
+        boolean newPath = orderItem.getSubOrderId() != null;
+        OmsSubOrder subOrder = null;
+        if (newPath) {
+            subOrder = subOrderMapper.selectByPrimaryKey(orderItem.getSubOrderId());
+            if (subOrder == null) {
+                Asserts.fail("子单不存在");
+            }
+        }
+        int quantity = newPath
+                ? resolveReturnQuantity(orderItem, returnApply)
+                : (orderItem.getProductQuantity() == null ? 1 : orderItem.getProductQuantity());
+        BigDecimal unitReal = newPath ? unitRealAmount(orderItem) : null;
+        BigDecimal amount = newPath
+                ? unitReal.multiply(BigDecimal.valueOf(quantity)).setScale(2, RoundingMode.HALF_UP)
+                : refundAmountOf(orderItem, order);
+        String requestNo = trimToNull(returnApply.getRefundRequestNo());
+        if (requestNo != null && requestNo.length() > 64) {
+            Asserts.fail("退款请求号过长");
+        }
+        if (requestNo != null) {
+            OmsOrderReturnApply existing = returnApplyMapper.selectByRefundRequestNo(requestNo);
+            if (existing != null) {
+                if (member.getUsername().equals(existing.getMemberUsername())
+                        && order.getId().equals(existing.getOrderId())
+                        && orderItem.getId().equals(existing.getOrderItemId())
+                        && Integer.valueOf(quantity).equals(existing.getReturnQuantity())) {
+                    return 1;
+                }
+                throw new ApiException(MerchantErrorCode.RETURN_APPLY_DUPLICATE_REQUEST);
+            }
+        }
+
+        if (newPath) {
+            assertNewPathQuota(order, orderItem, subOrder, quantity, amount);
+        } else {
+            OmsOrderReturnApplyExample existsExample = new OmsOrderReturnApplyExample();
+            existsExample.createCriteria()
+                    .andOrderIdEqualTo(order.getId())
+                    .andProductIdEqualTo(orderItem.getProductId())
+                    .andStatusNotEqualTo(APPLY_CLOSED);
+            if (returnApplyMapper.countByExample(existsExample) > 0) {
+                Asserts.fail("该商品已提交过退货申请");
+            }
         }
 
         OmsOrderReturnApply realApply = new OmsOrderReturnApply();
@@ -85,10 +136,10 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         realApply.setProductPic(orderItem.getProductPic());
         realApply.setProductBrand(orderItem.getProductBrand());
         realApply.setProductAttr(orderItem.getProductAttr());
-        realApply.setProductCount(orderItem.getProductQuantity());
+        realApply.setProductCount(quantity);
         realApply.setProductPrice(orderItem.getProductPrice());
-        realApply.setProductRealPrice(orderItem.getRealAmount());
-        realApply.setReturnAmount(refundAmountOf(orderItem, order));
+        realApply.setProductRealPrice(newPath ? unitReal : orderItem.getRealAmount());
+        realApply.setReturnAmount(amount);
         realApply.setReturnName(returnApply.getReturnName());
         realApply.setReturnPhone(returnApply.getReturnPhone());
         realApply.setReason(returnApply.getReason());
@@ -98,7 +149,15 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         realApply.setProofPics(returnApply.getProofPics());
         realApply.setStatus(0);
         realApply.setCreateTime(new Date());
+        realApply.setSubOrderId(newPath ? subOrder.getId() : null);
+        realApply.setMerchantId(newPath ? subOrder.getMerchantId() : 0L);
+        realApply.setOrderItemId(orderItem.getId());
+        realApply.setReturnQuantity(quantity);
+        realApply.setRefundRequestNo(requestNo);
         int inserted = returnApplyMapper.insert(realApply);
+        if (newPath && inserted > 0) {
+            subOrderMapper.refreshRefundStatus(subOrder.getId());
+        }
         if (tradeFactRecorder.isEnabled()) {
             // 两条事实：受理（after_sale）与退款申请（refund_request）。退款是否到账由 payment 域另记，
             // 这里 state 只表示"申请已受理"，⛔ 不写成退款成功。
@@ -112,6 +171,10 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
                     com.dev.mall.portal.component.TradeFactRecorder.payload(
                             "product_id", realApply.getProductId(),
                             "product_count", realApply.getProductCount(),
+                            "sub_order_id", realApply.getSubOrderId(),
+                            "order_item_id", realApply.getOrderItemId(),
+                            "return_quantity", realApply.getReturnQuantity(),
+                            "merchant_id", realApply.getMerchantId(),
                             "apply_status", 0));
             tradeFactRecorder.record("refund_request", com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
                     "return_apply", applyId, order.getId(), order.getOrderSn(), sourceEventId,
@@ -120,6 +183,7 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
                     com.dev.mall.portal.component.TradeFactRecorder.SOURCE_AFTER_SALE, sourceEventId,
                     com.dev.mall.portal.component.TradeFactRecorder.payload(
                             "return_amount", realApply.getReturnAmount(),
+                            "refund_request_no", requestNo,
                             "refund_status", "requested"));
         }
         return inserted;
@@ -186,6 +250,13 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         item.setCompanyNo(row.getCompanyNo());
         item.setCreateTime(row.getCreateTime());
         item.setHandleTime(row.getHandleTime());
+        item.setSubOrderId(row.getSubOrderId());
+        item.setMerchantId(row.getMerchantId());
+        item.setOrderItemId(row.getOrderItemId());
+        item.setReturnQuantity(row.getReturnQuantity());
+        item.setRefundRequestNo(row.getRefundRequestNo());
+        item.setRefundStatus(row.getRefundStatus());
+        item.setAppealTime(row.getAppealTime());
         if (withDetail) {
             item.setDescription(row.getDescription());
             item.setProofPics(row.getProofPics());
@@ -223,10 +294,53 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         return returnApplyMapper.updateByPrimaryKeySelective(update);
     }
 
-    /**
-     * 指定了商品属性时精确匹配，避免多规格订单退错商品
-     */
+    /** 会员申诉：仅本人、已被商家拒绝、在可配置时限内；重复申诉幂等返回 1。 */
+    @Override
+    @Transactional
+    public int appeal(Long id) {
+        UmsMember member = memberService.getCurrentMember();
+        OmsOrderReturnApply apply = returnApplyMapper.selectByPrimaryKey(id);
+        if (apply == null || !member.getUsername().equals(apply.getMemberUsername())) {
+            Asserts.fail("退货申请不存在或不属于当前会员");
+        }
+        if (apply.getStatus() == null || apply.getStatus() != APPLY_REJECTED) {
+            throw new ApiException(MerchantErrorCode.RETURN_APPLY_STATUS_CONFLICT);
+        }
+        Date base = apply.getHandleTime() != null ? apply.getHandleTime() : apply.getCreateTime();
+        if (base == null || expired(base)) {
+            throw new ApiException(MerchantErrorCode.RETURN_APPLY_ARBITRATION_EXPIRED);
+        }
+        if (apply.getAppealTime() != null) {
+            return 1;
+        }
+        OmsOrderReturnApply update = new OmsOrderReturnApply();
+        update.setAppealTime(new Date());
+        OmsOrderReturnApplyExample example = new OmsOrderReturnApplyExample();
+        example.createCriteria()
+                .andIdEqualTo(id)
+                .andMemberUsernameEqualTo(member.getUsername())
+                .andStatusEqualTo(APPLY_REJECTED);
+        int rows = returnApplyMapper.updateByExampleSelective(update, example);
+        if (rows > 0) {
+            return rows;
+        }
+        OmsOrderReturnApply latest = returnApplyMapper.selectByPrimaryKey(id);
+        if (latest != null && latest.getAppealTime() != null) {
+            return 1;
+        }
+        throw new ApiException(MerchantErrorCode.RETURN_APPLY_ARBITRATION_EXPIRED);
+    }
+
+    /** 指定了商品属性时精确匹配，避免多规格订单退错商品；带 orderItemId 时优先按明细定位。 */
     private OmsOrderItem matchOrderItem(Long orderId, OmsOrderReturnApplyParam param) {
+        if (param.getOrderItemId() != null) {
+            OmsOrderItem item = orderItemMapper.selectByPrimaryKey(param.getOrderItemId());
+            if (item == null || !orderId.equals(item.getOrderId())
+                    || (param.getProductId() != null && !param.getProductId().equals(item.getProductId()))) {
+                Asserts.fail("该订单不包含所退商品或规格不匹配");
+            }
+            return item;
+        }
         OmsOrderItemExample example = new OmsOrderItemExample();
         OmsOrderItemExample.Criteria criteria = example.createCriteria()
                 .andOrderIdEqualTo(orderId)
@@ -239,6 +353,99 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
             Asserts.fail("该订单不包含所退商品或规格不匹配");
         }
         return items.get(0);
+    }
+
+    private int resolveReturnQuantity(OmsOrderItem item, OmsOrderReturnApplyParam param) {
+        Integer qty = param.getReturnQuantity() != null ? param.getReturnQuantity() : param.getProductCount();
+        if (qty == null) {
+            qty = item.getProductQuantity();
+        }
+        return qty == null ? 0 : qty;
+    }
+
+    private BigDecimal unitRealAmount(OmsOrderItem item) {
+        BigDecimal unit = item.getRealAmount();
+        if (unit == null) {
+            unit = item.getProductPrice() == null ? BigDecimal.ZERO : item.getProductPrice();
+        }
+        return unit.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * 新子单路径的累计额度校验：同明细与同子单分别统计「已成功 + 处理中」（排除已拒绝），
+     * 对本次金额与数量做上界判定。
+     */
+    private void assertNewPathQuota(OmsOrder order, OmsOrderItem orderItem, OmsSubOrder subOrder,
+                                    int quantity, BigDecimal amount) {
+        List<OmsOrderReturnApply> all = listByOrder(order.getId());
+        BigDecimal usedItemAmount = BigDecimal.ZERO;
+        BigDecimal usedSubAmount = BigDecimal.ZERO;
+        int usedQty = 0;
+        for (OmsOrderReturnApply apply : all) {
+            if (Integer.valueOf(APPLY_REJECTED).equals(apply.getStatus())) {
+                continue;
+            }
+            boolean sameItem = orderItem.getId().equals(apply.getOrderItemId())
+                    || (apply.getOrderItemId() == null && sameProduct(apply, orderItem));
+            boolean sameSub = subOrder.getId().equals(apply.getSubOrderId())
+                    || (apply.getSubOrderId() == null && sameItem);
+            BigDecimal amt = apply.getReturnAmount() == null ? BigDecimal.ZERO : apply.getReturnAmount();
+            if (sameItem) {
+                usedItemAmount = usedItemAmount.add(amt);
+                usedQty += apply.getReturnQuantity() == null ? 0 : apply.getReturnQuantity();
+            }
+            if (sameSub) {
+                usedSubAmount = usedSubAmount.add(amt);
+            }
+        }
+        BigDecimal unitReal = unitRealAmount(orderItem);
+        BigDecimal itemCap = unitReal.multiply(BigDecimal.valueOf(
+                orderItem.getProductQuantity() == null ? 0 : orderItem.getProductQuantity()));
+        BigDecimal subCap = nvl(subOrder.getTotalAmount())
+                .subtract(nvl(subOrder.getPromotionAmount()))
+                .subtract(nvl(subOrder.getCouponAmount()))
+                .subtract(nvl(subOrder.getIntegrationAmount()));
+        if (subCap.signum() < 0) {
+            subCap = BigDecimal.ZERO;
+        }
+        RefundQuotaGuard.assertQuantityWithin(
+                orderItem.getProductQuantity() == null ? 0 : orderItem.getProductQuantity(),
+                usedQty, quantity);
+        RefundQuotaGuard.assertWithin(itemCap, usedItemAmount, subCap, usedSubAmount, amount);
+    }
+
+    private List<OmsOrderReturnApply> listByOrder(Long orderId) {
+        OmsOrderReturnApplyExample example = new OmsOrderReturnApplyExample();
+        example.createCriteria().andOrderIdEqualTo(orderId);
+        List<OmsOrderReturnApply> rows = returnApplyMapper.selectByExample(example);
+        return rows == null ? new ArrayList<>() : rows;
+    }
+
+    private static boolean sameProduct(OmsOrderReturnApply apply, OmsOrderItem item) {
+        if (apply.getProductId() == null || !apply.getProductId().equals(item.getProductId())) {
+            return false;
+        }
+        if (item.getProductAttr() != null && !item.getProductAttr().isBlank()) {
+            return item.getProductAttr().equals(apply.getProductAttr());
+        }
+        return true;
+    }
+
+    private boolean expired(Date base) {
+        long limitMillis = Math.max(0, appealHours) * 3600_000L;
+        return System.currentTimeMillis() - base.getTime() > limitMillis;
+    }
+
+    private static BigDecimal nvl(BigDecimal v) {
+        return v == null ? BigDecimal.ZERO : v;
+    }
+
+    private static String trimToNull(String s) {
+        if (s == null) {
+            return null;
+        }
+        String t = s.trim();
+        return t.isEmpty() ? null : t;
     }
 
     private BigDecimal refundAmountOf(OmsOrderItem item, OmsOrder order) {

@@ -31,6 +31,16 @@
     <result column="receive_note" jdbcType="VARCHAR" property="receiveNote" />
     <result column="company" jdbcType="VARCHAR" property="company" />
     <result column="company_no" jdbcType="VARCHAR" property="companyNo" />
+    <result column="sub_order_id" jdbcType="BIGINT" property="subOrderId" />
+    <result column="merchant_id" jdbcType="BIGINT" property="merchantId" />
+    <result column="order_item_id" jdbcType="BIGINT" property="orderItemId" />
+    <result column="return_quantity" jdbcType="INTEGER" property="returnQuantity" />
+    <result column="refund_request_no" jdbcType="VARCHAR" property="refundRequestNo" />
+    <result column="appeal_time" jdbcType="TIMESTAMP" property="appealTime" />
+    <result column="arbitrate_result" jdbcType="VARCHAR" property="arbitrateResult" />
+    <result column="refund_trade_no" jdbcType="VARCHAR" property="refundTradeNo" />
+    <result column="refund_amount" jdbcType="DECIMAL" property="refundAmount" />
+    <result column="refund_status" jdbcType="INTEGER" property="refundStatus" />
   </resultMap>
   <sql id="Example_Where_Clause">
     <where>
@@ -95,7 +105,8 @@
     return_amount, return_name, return_phone, status, handle_time, product_pic, product_name, 
     product_brand, product_attr, product_count, product_price, product_real_price, reason, 
     description, proof_pics, handle_note, handle_man, receive_man, receive_time, receive_note,
-    company, company_no
+    company, company_no,
+    sub_order_id, merchant_id, order_item_id, return_quantity, refund_request_no, appeal_time, arbitrate_result, refund_trade_no, refund_amount, refund_status
   </sql>
   <select id="selectByExample" parameterType="com.dev.mall.model.OmsOrderReturnApplyExample" resultMap="BaseResultMap">
     select
@@ -140,7 +151,8 @@
       reason, description, proof_pics, 
       handle_note, handle_man, receive_man, 
       receive_time, receive_note, company, 
-      company_no)
+      company_no,
+      sub_order_id, merchant_id, order_item_id, return_quantity, refund_request_no, appeal_time, arbitrate_result, refund_trade_no, refund_amount, refund_status)
     values (#{orderId,jdbcType=BIGINT}, #{companyAddressId,jdbcType=BIGINT}, #{productId,jdbcType=BIGINT}, 
       #{orderSn,jdbcType=VARCHAR}, #{createTime,jdbcType=TIMESTAMP}, #{memberUsername,jdbcType=VARCHAR}, 
       #{returnAmount,jdbcType=DECIMAL}, #{returnName,jdbcType=VARCHAR}, #{returnPhone,jdbcType=VARCHAR}, 
@@ -150,7 +162,17 @@
       #{reason,jdbcType=VARCHAR}, #{description,jdbcType=VARCHAR}, #{proofPics,jdbcType=VARCHAR}, 
       #{handleNote,jdbcType=VARCHAR}, #{handleMan,jdbcType=VARCHAR}, #{receiveMan,jdbcType=VARCHAR}, 
       #{receiveTime,jdbcType=TIMESTAMP}, #{receiveNote,jdbcType=VARCHAR}, #{company,jdbcType=VARCHAR}, 
-      #{companyNo,jdbcType=VARCHAR})
+      #{companyNo,jdbcType=VARCHAR},
+      #{subOrderId,jdbcType=BIGINT},
+      #{merchantId,jdbcType=BIGINT},
+      #{orderItemId,jdbcType=BIGINT},
+      #{returnQuantity,jdbcType=INTEGER},
+      #{refundRequestNo,jdbcType=VARCHAR},
+      #{appealTime,jdbcType=TIMESTAMP},
+      #{arbitrateResult,jdbcType=VARCHAR},
+      #{refundTradeNo,jdbcType=VARCHAR},
+      #{refundAmount,jdbcType=DECIMAL},
+      #{refundStatus,jdbcType=INTEGER})
   </insert>
   <insert id="insertSelective" parameterType="com.dev.mall.model.OmsOrderReturnApply">
     <selectKey keyProperty="id" order="AFTER" resultType="java.lang.Long">
@@ -241,6 +263,66 @@
       </if>
       <if test="companyNo != null">
         company_no,
+      </if>
+      <if test="subOrderId != null">
+        sub_order_id,
+      </if>
+      <if test="merchantId != null">
+        merchant_id,
+      </if>
+      <if test="orderItemId != null">
+        order_item_id,
+      </if>
+      <if test="returnQuantity != null">
+        return_quantity,
+      </if>
+      <if test="refundRequestNo != null">
+        refund_request_no,
+      </if>
+      <if test="appealTime != null">
+        appeal_time,
+      </if>
+      <if test="arbitrateResult != null">
+        arbitrate_result,
+      </if>
+      <if test="refundTradeNo != null">
+        refund_trade_no,
+      </if>
+      <if test="refundAmount != null">
+        refund_amount,
+      </if>
+      <if test="refundStatus != null">
+        refund_status,
+      </if>
+      <if test="subOrderId != null">
+        #{subOrderId,jdbcType=BIGINT},
+      </if>
+      <if test="merchantId != null">
+        #{merchantId,jdbcType=BIGINT},
+      </if>
+      <if test="orderItemId != null">
+        #{orderItemId,jdbcType=BIGINT},
+      </if>
+      <if test="returnQuantity != null">
+        #{returnQuantity,jdbcType=INTEGER},
+      </if>
+      <if test="refundRequestNo != null">
+        #{refundRequestNo,jdbcType=VARCHAR},
+      </if>
+      <if test="appealTime != null">
+        #{appealTime,jdbcType=TIMESTAMP},
+      </if>
+      <if test="arbitrateResult != null">
+        #{arbitrateResult,jdbcType=VARCHAR},
+      </if>
+      <if test="refundTradeNo != null">
+        #{refundTradeNo,jdbcType=VARCHAR},
+      </if>
+      <if test="refundAmount != null">
+        #{refundAmount,jdbcType=DECIMAL},
+      </if>
+      <if test="refundStatus != null">
+        #{refundStatus,jdbcType=INTEGER},
       </if>
     </trim>
     <trim prefix="values (" suffix=")" suffixOverrides=",">
@@ -420,6 +502,36 @@
       <if test="row.receiveNote != null">
         receive_note = #{row.receiveNote,jdbcType=VARCHAR},
       </if>
+      <if test="row.subOrderId != null">
+        sub_order_id = #{row.subOrderId,jdbcType=BIGINT},
+      </if>
+      <if test="row.merchantId != null">
+        merchant_id = #{row.merchantId,jdbcType=BIGINT},
+      </if>
+      <if test="row.orderItemId != null">
+        order_item_id = #{row.orderItemId,jdbcType=BIGINT},
+      </if>
+      <if test="row.returnQuantity != null">
+        return_quantity = #{row.returnQuantity,jdbcType=INTEGER},
+      </if>
+      <if test="row.refundRequestNo != null">
+        refund_request_no = #{row.refundRequestNo,jdbcType=VARCHAR},
+      </if>
+      <if test="row.appealTime != null">
+        appeal_time = #{row.appealTime,jdbcType=TIMESTAMP},
+      </if>
+      <if test="row.arbitrateResult != null">
+        arbitrate_result = #{row.arbitrateResult,jdbcType=VARCHAR},
+      </if>
+      <if test="row.refundTradeNo != null">
+        refund_trade_no = #{row.refundTradeNo,jdbcType=VARCHAR},
+      </if>
+      <if test="row.refundAmount != null">
+        refund_amount = #{row.refundAmount,jdbcType=DECIMAL},
+      </if>
+      <if test="row.refundStatus != null">
+        refund_status = #{row.refundStatus,jdbcType=INTEGER},
+      </if>
     </set>
     <if test="example != null">
       <include refid="Update_By_Example_Where_Clause" />
@@ -453,7 +565,17 @@
       handle_man = #{row.handleMan,jdbcType=VARCHAR},
       receive_man = #{row.receiveMan,jdbcType=VARCHAR},
       receive_time = #{row.receiveTime,jdbcType=TIMESTAMP},
-      receive_note = #{row.receiveNote,jdbcType=VARCHAR}
+      receive_note = #{row.receiveNote,jdbcType=VARCHAR},
+      sub_order_id = #{row.subOrderId,jdbcType=BIGINT},
+      merchant_id = #{row.merchantId,jdbcType=BIGINT},
+      order_item_id = #{row.orderItemId,jdbcType=BIGINT},
+      return_quantity = #{row.returnQuantity,jdbcType=INTEGER},
+      refund_request_no = #{row.refundRequestNo,jdbcType=VARCHAR},
+      appeal_time = #{row.appealTime,jdbcType=TIMESTAMP},
+      arbitrate_result = #{row.arbitrateResult,jdbcType=VARCHAR},
+      refund_trade_no = #{row.refundTradeNo,jdbcType=VARCHAR},
+      refund_amount = #{row.refundAmount,jdbcType=DECIMAL},
+      refund_status = #{row.refundStatus,jdbcType=INTEGER}
     <if test="example != null">
       <include refid="Update_By_Example_Where_Clause" />
     </if>
@@ -545,9 +667,45 @@
       <if test="companyNo != null">
         company_no = #{companyNo,jdbcType=VARCHAR},
       </if>
+      <if test="subOrderId != null">
+        sub_order_id = #{subOrderId,jdbcType=BIGINT},
+      </if>
+      <if test="merchantId != null">
+        merchant_id = #{merchantId,jdbcType=BIGINT},
+      </if>
+      <if test="orderItemId != null">
+        order_item_id = #{orderItemId,jdbcType=BIGINT},
+      </if>
+      <if test="returnQuantity != null">
+        return_quantity = #{returnQuantity,jdbcType=INTEGER},
+      </if>
+      <if test="refundRequestNo != null">
+        refund_request_no = #{refundRequestNo,jdbcType=VARCHAR},
+      </if>
+      <if test="appealTime != null">
+        appeal_time = #{appealTime,jdbcType=TIMESTAMP},
+      </if>
+      <if test="arbitrateResult != null">
+        arbitrate_result = #{arbitrateResult,jdbcType=VARCHAR},
+      </if>
+      <if test="refundTradeNo != null">
+        refund_trade_no = #{refundTradeNo,jdbcType=VARCHAR},
+      </if>
+      <if test="refundAmount != null">
+        refund_amount = #{refundAmount,jdbcType=DECIMAL},
+      </if>
+      <if test="refundStatus != null">
+        refund_status = #{refundStatus,jdbcType=INTEGER},
+      </if>
     </set>
     where id = #{id,jdbcType=BIGINT}
   </update>
+  <select id="selectByRefundRequestNo" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" />
+    FROM oms_order_return_apply
+    WHERE refund_request_no = #{refundRequestNo,jdbcType=VARCHAR}
+    LIMIT 1
+  </select>
   <update id="updateByPrimaryKey" parameterType="com.dev.mall.model.OmsOrderReturnApply">
     update oms_order_return_apply
     set order_id = #{orderId,jdbcType=BIGINT},
@@ -575,7 +733,17 @@
       handle_man = #{handleMan,jdbcType=VARCHAR},
       receive_man = #{receiveMan,jdbcType=VARCHAR},
       receive_time = #{receiveTime,jdbcType=TIMESTAMP},
-      receive_note = #{receiveNote,jdbcType=VARCHAR}
+      receive_note = #{receiveNote,jdbcType=VARCHAR},
+      sub_order_id = #{subOrderId,jdbcType=BIGINT},
+      merchant_id = #{merchantId,jdbcType=BIGINT},
+      order_item_id = #{orderItemId,jdbcType=BIGINT},
+      return_quantity = #{returnQuantity,jdbcType=INTEGER},
+      refund_request_no = #{refundRequestNo,jdbcType=VARCHAR},
+      appeal_time = #{appealTime,jdbcType=TIMESTAMP},
+      arbitrate_result = #{arbitrateResult,jdbcType=VARCHAR},
+      refund_trade_no = #{refundTradeNo,jdbcType=VARCHAR},
+      refund_amount = #{refundAmount,jdbcType=DECIMAL},
+      refund_status = #{refundStatus,jdbcType=INTEGER}
     where id = #{id,jdbcType=BIGINT}
   </update>
 </mapper>

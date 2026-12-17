@@ -53,7 +53,7 @@ final class SearchItMiddleware {
             "upgrade-merchant-mt1.sql");
 
     /** 灌完全部 SCHEMA_SCRIPTS 后库里的表数（与 mall-portal 的 ContainerSmokeIT 的实测读数一致）；+2 = MT1 商家两表 */
-    private static final int EXPECTED_TABLES = 81;
+    private static final int EXPECTED_TABLES = 82;
 
     private static volatile boolean started;
 

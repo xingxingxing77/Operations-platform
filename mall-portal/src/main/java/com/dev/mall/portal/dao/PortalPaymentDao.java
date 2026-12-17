@@ -36,4 +36,5 @@ public interface PortalPaymentDao {
 
     /** 按退款申请 ID 读取处理退款所需的上下文（申请单与对应订单的支付信息）。 */
     com.dev.mall.portal.domain.RefundContext selectRefundContext(@Param("applyId") Long applyId);
+
 }

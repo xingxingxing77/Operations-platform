@@ -1044,6 +1044,7 @@ GRANT SELECT ON mall.ums_integration_change_history TO 'ops_reader'@'%';     -- 
 | # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
 |---|------|------|------|--------|------|
 | 46 | `document/sql/upgrade-merchant-mt4.sql` | 新表 `oms_sub_order`；改表 `oms_order_item` | 新建子单表 `oms_sub_order`（29 列，`uk_sub_order_sn`/`uk_parent_merchant`/`idx_merchant_status`/`idx_parent`）；`oms_order_item` 加 `sub_order_id bigint NULL` + `idx_sub_order(sub_order_id)`；`document/sql/mall.sql` 已同步建表、改表与 94 条存量 INSERT 的 `NULL` 默认值 | ✅ **2026-12-16 20:31~20:33（本机原生 MySQL 8.0.40:3307 / mall）**：D92 步① 当场全量备份 `H:\mall-cloud-backup\daily\2026-12-16\mall-native-before-mt4-sub-order-20261216-203126.sql`（**1,592,085 B**，SHA-256 `f8637d9ed4aae823a3ae753687a4920dc7aa5acccad4b73ec4adf836bed177a2`，dump exit 0、含 106 个 CREATE TABLE 与 `Dump completed`，daily 保留 14 天）；步② 本行与 `document/sql/upgrade-merchant-mt4.sql` 先登记后执行，返回码 **0**；步③ 两栏验证（`.qoder-tmp/mt4/d92_baseline.py before/after`，`EXIT_CODE=0`，`.qoder-tmp/mt4/d92_verify.log`）：结构——对象 108→**109**（106→107 基表 + 2 视图），`oms_sub_order` 1 表 29 列，`uk_sub_order_sn(sub_order_sn)`、`uk_parent_merchant(parent_order_id,merchant_id)`、`idx_merchant_status(merchant_id,status)`、`idx_parent(parent_order_id)` 在位；`oms_order_item.sub_order_id bigint NULL` + `idx_sub_order(sub_order_id)` 在位；数据——`oms_order_item` 186 行、`oms_order` 152 行、`oms_cart_item` 160 行，业务列 md5 前后同为 `cb1a30c831fb4b6f938dea10ba6bc396` / `0e107dc7de78f96e64032136b244a792` / `669cb29dd9c4855ffac13d7f45942914`，新表 0 行；门禁 972 全绿；IT 读数见 02 归档 B-MT4 段 | `ALTER TABLE oms_order_item DROP INDEX idx_sub_order, DROP COLUMN sub_order_id; DROP TABLE IF EXISTS oms_sub_order;`（先回退 MT4 代码；`mall.sql` 同步回滚） |
+| 47 | `document/sql/upgrade-merchant-mt5.sql` | 改表 `oms_order_return_apply`；新表 `oms_refund_side_effect_fail_log` | 售后按子单/明细/数量/请求号：`sub_order_id`/`merchant_id`/`order_item_id`/`return_quantity`/`refund_request_no` + 申诉/仲裁 `appeal_time`/`arbitrate_result` + `idx_sub_order`/`idx_merchant_status`/`idx_order_item`/`uk_refund_request_no`；新表退款副作用失败账 11 列（`apply_id/order_id/sub_order_id/effect_type/status/attempts/last_error/replay_time/create_time/update_time`，`uk_apply_effect(apply_id,effect_type)`、`idx_status_create(status,create_time)`）。`document/sql/mall.sql` 已同步列/索引/表与 21 条存量售后 INSERT 默认值；⚙️ 本机原生 MySQL 执行脚本 | ✅ **2026-12-17 17:23~17:24（本机原生 MySQL 8.0.40:3307 / mall）**：D92 步① 当场全量备份 `H:\mall-cloud-backup\daily\2026-12-17\mall-native-before-mt5-return-suborder-20261217-172314.sql`（1,595,945 B / SHA-256 `f950d7b84e4de027d7ee520b70118faa05c859dd4ec5518100364b1792131aeb` / `Dump completed`，create_table 107）；步② 执行 `document/sql/upgrade-merchant-mt5.sql` exit 0；步③ 两栏验证 `VERIFY PASS`：对象 109→110（107 表+2 视图→108 表+2 视图，新表 `oms_refund_side_effect_fail_log` 11 列 / 0 行 / `uk_apply_effect` / `idx_status_create`），`oms_order_return_apply` 新增 7 列与 4 索引逐列核对；数据指纹与备份前一致（`oms_order_item` 186 行 `cb1a30c831fb4b6f938dea10ba6bc396`、`oms_order` 152 行 `0e107dc7de78f96e64032136b244a792`、`oms_sub_order` 0 行、`oms_order_return_apply` 26 行 `73789c7ff4036caafb5d39e800b83b8f`、`oms_cart_item` 160 行 `669cb29dd9c4855ffac13d7f45942914`）；门禁 977 全绿、MT5 IT 与旧链路回归见 02 归档 B-MT5 段 | 先回退 MT5 代码/回填；`ALTER TABLE oms_order_return_apply DROP INDEX uk_refund_request_no, DROP INDEX idx_order_item, DROP INDEX idx_merchant_status, DROP INDEX idx_sub_order, DROP COLUMN arbitrate_result, DROP COLUMN appeal_time, DROP COLUMN refund_request_no, DROP COLUMN return_quantity, DROP COLUMN order_item_id, DROP COLUMN merchant_id, DROP COLUMN sub_order_id; DROP TABLE IF EXISTS oms_refund_side_effect_fail_log;` |
 
 ---
 
@@ -1287,6 +1288,8 @@ ALTER TABLE oms_order_return_apply
   ADD COLUMN order_item_id    bigint(20)  NULL COMMENT 'oms_order_item.id',
   ADD COLUMN return_quantity  int(11)     NOT NULL DEFAULT 1 COMMENT '本次退货数量',
   ADD COLUMN refund_request_no varchar(64) NULL COMMENT '业务退款请求幂等号；与售后单至少一个有值',
+  ADD COLUMN appeal_time      datetime    NULL COMMENT '会员申诉时间',
+  ADD COLUMN arbitrate_result varchar(16) NULL COMMENT '平台仲裁结果 APPROVE/REJECT',
   ADD KEY idx_sub_order (sub_order_id),
   ADD KEY idx_merchant_status (merchant_id, status),
   ADD KEY idx_order_item (order_item_id),
@@ -1297,7 +1300,7 @@ ALTER TABLE oms_order_return_apply
 ```sql
 SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_order_return_apply'
-  AND COLUMN_NAME IN ('sub_order_id','merchant_id','order_item_id','return_quantity','refund_request_no')
+  AND COLUMN_NAME IN ('sub_order_id','merchant_id','order_item_id','return_quantity','refund_request_no','appeal_time','arbitrate_result')
 ORDER BY ORDINAL_POSITION;
 SELECT INDEX_NAME, NON_UNIQUE, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='oms_order_return_apply'
