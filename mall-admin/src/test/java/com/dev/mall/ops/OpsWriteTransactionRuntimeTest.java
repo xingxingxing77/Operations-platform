@@ -68,7 +68,8 @@ class OpsWriteTransactionRuntimeTest {
     @DisplayName("报障写证据失败 ⇒ rollback 1 次、commit 0 次")
     void reportRollsBackWhenEvidenceWriteFails() throws Exception {
         when(incidentRepository.orderIdBySn(connection, "SN-1")).thenReturn(Map.of("id", 1L));
-        when(incidentRepository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
+        when(incidentRepository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(),
+                anyString(), any(), any()))
                 .thenReturn(10L);
         doThrow(new SQLException("evidence write failed")).when(incidentRepository)
                 .insertEvidence(any(), anyLong(), anyString(), anyString());
@@ -128,7 +129,8 @@ class OpsWriteTransactionRuntimeTest {
     @DisplayName("报障回读失败 ⇒ rollback 1 次、commit 0 次（回读在提交前，不留「报失败但已提交」）")
     void reportReadbackFailureRollsBackBeforeCommit() throws Exception {
         when(incidentRepository.orderIdBySn(connection, "SN-1")).thenReturn(Map.of("id", 1L));
-        when(incidentRepository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
+        when(incidentRepository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(),
+                anyString(), any(), any()))
                 .thenReturn(10L);
         when(incidentRepository.incidentRow(any(), anyString())).thenReturn(null);
 
@@ -147,7 +149,8 @@ class OpsWriteTransactionRuntimeTest {
     @DisplayName("报障成功 ⇒ 数据源只被要过 1 次连接、提交 1 次，且回读在提交之前")
     void reportSuccessUsesOneConnection() throws Exception {
         when(incidentRepository.orderIdBySn(connection, "SN-1")).thenReturn(Map.of("id", 1L));
-        when(incidentRepository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
+        when(incidentRepository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(),
+                anyString(), any(), any()))
                 .thenReturn(10L);
         when(incidentRepository.incidentRow(any(), anyString()))
                 .thenReturn(new LinkedHashMap<>(Map.of("id", 10L, "incident_no", "INC-1")));

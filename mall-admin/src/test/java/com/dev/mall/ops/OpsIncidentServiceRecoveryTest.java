@@ -52,7 +52,8 @@ class OpsIncidentServiceRecoveryTest {
     @DisplayName("撞活动事件唯一键后回读不到活动事件 ⇒ 重新插入并成功（created=true）")
     void reportReinsertsWhenActiveIncidentLeftTheActiveSet() throws Exception {
         when(repository.orderIdBySn(connection, "SN-R04")).thenReturn(Map.of("id", 1L));
-        when(repository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
+        when(repository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(),
+                any(), any()))
                 .thenThrow(dup("uk_ops_incident_fp_active"))
                 .thenReturn(10L);
         when(repository.activeIncidentByFingerprint(any(), anyString())).thenReturn(null);
@@ -65,7 +66,7 @@ class OpsIncidentServiceRecoveryTest {
         assertThat(r.getCode()).as("重新插入成功 ⇒ 200").isEqualTo(200);
         assertThat(r.getData()).containsEntry("created", true);
         verify(repository, times(2)).insertIncident(
-                any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString());
+                any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(), any(), any());
         verify(repository).activeIncidentByFingerprint(any(), anyString());
         verify(connection, times(1)).commit();
     }
@@ -74,7 +75,8 @@ class OpsIncidentServiceRecoveryTest {
     @DisplayName("事件号前 5 次撞号、第 6 次成功 ⇒ 重试 6 次后返回成功")
     void reportRetriesIncidentNoCollisionFiveTimesThenSucceeds() throws Exception {
         when(repository.orderIdBySn(connection, "SN-R04")).thenReturn(Map.of("id", 1L));
-        when(repository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
+        when(repository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(),
+                any(), any()))
                 .thenThrow(dup("uk_ops_incident_no"))
                 .thenThrow(dup("uk_ops_incident_no"))
                 .thenThrow(dup("uk_ops_incident_no"))
@@ -89,7 +91,7 @@ class OpsIncidentServiceRecoveryTest {
 
         assertThat(r.getCode()).as("第 6 次成功 ⇒ 200").isEqualTo(200);
         verify(repository, times(6)).insertIncident(
-                any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString());
+                any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(), any(), any());
         verify(connection, times(1)).commit();
     }
 
@@ -97,7 +99,8 @@ class OpsIncidentServiceRecoveryTest {
     @DisplayName("连续 6 次撞事件号 ⇒ 返回固定文案，不伪装成功")
     void reportFailsAfterSixIncidentNoCollisions() throws Exception {
         when(repository.orderIdBySn(connection, "SN-R04")).thenReturn(Map.of("id", 1L));
-        when(repository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString()))
+        when(repository.insertIncident(any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(),
+                any(), any()))
                 .thenThrow(dup("uk_ops_incident_no"));
 
         CommonResult<Map<String, Object>> r = service.report(
@@ -106,7 +109,7 @@ class OpsIncidentServiceRecoveryTest {
         assertThat(r.getCode()).as("重试用尽 ⇒ 500").isEqualTo(500);
         assertThat(r.getMessage()).contains("事件号重生成超限/归并互斥未收敛");
         verify(repository, times(6)).insertIncident(
-                any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString());
+                any(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(), any(), any());
         verify(connection, times(0)).commit();
     }
 
