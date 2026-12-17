@@ -197,9 +197,15 @@ class OpsRepairPlanListFieldParityTest {
             fail("取到的片段不是以 SELECT 开头：" + flat);
         }
         List<String> out = new ArrayList<>();
+        Pattern aliasPattern = Pattern.compile("(?i).*\\bAS\\s+([a-z0-9_]+)\\s*$");
         for (String raw : flat.substring("SELECT".length()).split(",")) {
             String col = raw.trim();
             if (col.isEmpty()) {
+                continue;
+            }
+            Matcher alias = aliasPattern.matcher(col);
+            if (alias.matches()) {
+                out.add(alias.group(1));
                 continue;
             }
             int dot = col.lastIndexOf('.');
