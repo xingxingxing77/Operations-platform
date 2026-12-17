@@ -104,10 +104,76 @@ public class OpsDiagnosisRepository {
         return jdbcOne(c, "SELECT id FROM ops_diagnosis_run WHERE id = ?", runId) != null;
     }
 
+    /** 全局运行列表符合条件的总数；筛选口径与 {@link #listRuns} 相同。 */
+    long countRuns(Connection c, Integer status, String incidentNo) throws SQLException {
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM ops_diagnosis_run r"
+                + " LEFT JOIN ops_incident i ON i.id = r.incident_id WHERE 1 = 1");
+        List<Object> args = new ArrayList<>();
+        appendRunFilters(sql, args, status, incidentNo);
+        List<Map<String, Object>> rows = jdbcQuery(c, sql.toString(), args.toArray());
+        if (rows.isEmpty()) {
+            return 0L;
+        }
+        Object value = rows.get(0).values().iterator().next();
+        return value == null ? 0L : ((Number) value).longValue();
+    }
+
+    /**
+     * 跨事件运行列表：按 create_time DESC, id DESC 排序分页。
+     * 步数与时长复用按事件列表的同一段 SQL 口径；status 传存储值（1~7），incidentNo 精确匹配。
+     */
+    List<Map<String, Object>> listRuns(Connection c, Integer status, String incidentNo, int offset, int limit)
+            throws SQLException {
+        StringBuilder sql = new StringBuilder("SELECT r.id AS run_id, r.id AS id, r.incident_id, i.incident_no,"
+                + " r.status, r.create_time, r.finished_at, r.model_version, "
+                + OpsIncidentRepository.RUN_STEP_COUNT_SQL + " AS step_count, "
+                + OpsIncidentRepository.RUN_DURATION_MS_SQL + " AS duration_ms"
+                + " FROM ops_diagnosis_run r LEFT JOIN ops_incident i ON i.id = r.incident_id WHERE 1 = 1");
+        List<Object> args = new ArrayList<>();
+        appendRunFilters(sql, args, status, incidentNo);
+        sql.append(" ORDER BY r.create_time DESC, r.id DESC LIMIT ? OFFSET ?");
+        args.add(limit);
+        args.add(offset);
+        return jdbcQuery(c, sql.toString(), args.toArray());
+    }
+
+    /** 追加运行列表筛选条件；只拼静态 SQL 片段，参数全部走占位符。 */
+    private static void appendRunFilters(StringBuilder sql, List<Object> args, Integer status, String incidentNo) {
+        if (status != null) {
+            sql.append(" AND r.status = ?");
+            args.add(status);
+        }
+        if (incidentNo != null && !incidentNo.isEmpty()) {
+            sql.append(" AND i.incident_no = ?");
+            args.add(incidentNo);
+        }
+    }
+
     /** 按 seq 升序取出一次运行的全部事件；各读取时视图都只从这一份事件流组装。 */
     List<Map<String, Object>> events(Connection c, long runId) throws SQLException {
         return jdbcQuery(c, "SELECT seq, event_type, agent_id, task_id, payload, create_time"
                 + " FROM ops_diagnosis_event WHERE run_id = ? ORDER BY seq", runId);
+    }
+
+    /**
+     * 运行事件时间线读口的数据查询：只取普通诊断事件（event_class=1），按 seq 升序游标增量读取。
+     * 账务事件（event_class=2）不下发，与 SSE 读事件 SQL 口径一致。
+     */
+    List<Map<String, Object>> eventsSince(Connection c, long runId, long sinceSeq, int limit)
+            throws SQLException {
+        return jdbcQuery(c, "SELECT seq, event_type, agent_id, task_id, payload, create_time"
+                + " FROM ops_diagnosis_event WHERE run_id = ? AND event_class = 1 AND seq > ?"
+                + " ORDER BY seq ASC LIMIT ?", runId, sinceSeq, limit);
+    }
+
+    /**
+     * 导出用的全量普通诊断事件：只取 event_class=1、不分页、按 seq 升序。
+     * 字段口径与 {@link #eventsSince} 相同（事件时间线读口）。
+     */
+    List<Map<String, Object>> eventsAll(Connection c, long runId) throws SQLException {
+        return jdbcQuery(c, "SELECT seq, event_type, agent_id, task_id, payload, create_time"
+                + " FROM ops_diagnosis_event WHERE run_id = ? AND event_class = 1"
+                + " ORDER BY seq ASC", runId);
     }
 
     /**

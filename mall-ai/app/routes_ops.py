@@ -55,8 +55,8 @@ TERMINAL_EVENTS: frozenset[str] = frozenset({
 
 #: 读事件的 SQL：`event_class = 1` 只取普通诊断事件；
 #: `event_class = 2` 是预算账务事件，不在 SSE 事件清单里，不下发。
-#: `payload` 列存的已是脱敏后的 JSON。
-_EVENT_SQL = ("SELECT run_id, seq, event_type, agent_id, task_id, payload"
+#: `payload` 列存的已是脱敏后的 JSON；`create_time` 供重放帧还原事件原始发生时间。
+_EVENT_SQL = ("SELECT run_id, seq, event_type, agent_id, task_id, payload, create_time"
               " FROM ops_diagnosis_event WHERE run_id = %s AND seq > %s AND event_class = 1"
               " ORDER BY seq ASC")
 
@@ -279,9 +279,17 @@ def _frame(row: dict, now_iso: str) -> str:
         data["agentId"] = row["agent_id"]
     if row.get("task_id") and "taskId" not in data:
         data["taskId"] = row["task_id"]
-    # 库里不存 ts（写入事件时去掉了），重放帧的时间只能标成"读到这一刻"；
-    # 每条事件都必须带 ts，宁可标注为读取时刻也不能省略这一格。
-    data.setdefault("ts", now_iso)
+    # 重放帧的 ts 取事件行的 create_time（原始发生时间，本地时间 ISO 字符串）；
+    # 缺 create_time 时才回退到读取时刻。data.setdefault 语义保持不变：
+    # 实时帧若已在 payload 里带写入时 ts，这里不会覆盖它。
+    created = row.get("create_time")
+    if isinstance(created, dt.datetime):
+        created_ts = created.isoformat()
+    elif created:
+        created_ts = str(created)
+    else:
+        created_ts = now_iso
+    data.setdefault("ts", created_ts)
     event_type = str(row["event_type"])
     if event_type not in EVENT_TYPES:
         # 事件类型清单之外的类型如实照发（丢帧会掩盖写入方的越界写入），并留一行警示。

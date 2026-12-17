@@ -24,6 +24,7 @@ import argparse
 import asyncio
 import dataclasses
 import decimal
+import hashlib
 import json
 import logging
 import time
@@ -107,6 +108,116 @@ class DiagnosisRuntime:
     adaptive_rounds: bool = False
     #: P2-2：单次工具调用墙钟上限（超时转失败信封）
     tool_timeout_seconds: float = 5.0
+
+
+#: llm.completed 事件里 promptDigest / responseDigest 的长度（sha256 前若干位，⛔ 存原文）
+_LLM_DIGEST_CHARS = 12
+
+
+def _llm_prompt_digest(messages: Any) -> str:
+    """提示词摘要（只存短 digest，⛔ 落原始提示词正文）。"""
+    raw = json.dumps(messages, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:_LLM_DIGEST_CHARS]
+
+
+def _llm_usage_tokens(usage: Any) -> tuple[int | None, int | None, int | None]:
+    """从 usage_getter 返回值取三枚 token 数：缺失/空 usage ⇒ 全为 None（⛔ 0）。"""
+    if not isinstance(usage, dict) or not usage:
+        return None, None, None
+
+    def as_int(value):
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    prompt = as_int(usage.get("prompt_tokens"))
+    completion = as_int(usage.get("completion_tokens"))
+    total = as_int(usage.get("total_tokens"))
+    if total is None and prompt is not None and completion is not None:
+        total = prompt + completion
+    return prompt, completion, total
+
+
+def _llm_cost(runtime: Any, prompt_tokens: int | None,
+              completion_tokens: int | None) -> tuple[str | None, str | None, str | None]:
+    """按运行时单价折算本次调用费用；无 token/无单价时 costCny 为 null（不造数）。"""
+    if prompt_tokens is None or completion_tokens is None:
+        return None, None, "no_usage"
+    price = getattr(runtime, "price_per_1k_cny", None)
+    if price is None or str(price).strip() == "":
+        return None, None, "unpriced"
+    try:
+        if decimal.Decimal(str(price)) <= 0:
+            return None, None, "unpriced"
+        cost = estimate_call_cost_cny(prompt_tokens, completion_tokens,
+                                      price_per_1k_cny=str(price))
+    except (decimal.InvalidOperation, TypeError, ValueError):
+        return None, None, "unpriced"
+    version = getattr(runtime, "price_table_version", None)
+    return str(cost), (str(version) if version else None), "priced"
+
+
+def _recorded_llm_executor(executor: Callable, *, run_id: int, writer: ops_events.OpsEventWriter,
+                           runtime: Any, model_version: str,
+                           usage_getter: Callable[[], dict | None] | None,
+                           finish_reason_getter: Callable[[], str | None] | None) -> Callable:
+    """包一层 executor：每次实际发出的模型调用各发一条 `llm.completed`（含重试/回喂）。
+
+    调用前记 t0，结束后读 usage_getter 与 finish_reason_getter 并计算耗时；异常/取消路径
+    同样发事件（finishReason="error"、耗时照记、token 仍按 usage 是否可得为 null）；⛔ 不保存
+    提示词与响应原文，只存短 digest 与 token/耗时/费用等可观测字段。
+    """
+
+    def safe_get(getter):
+        if getter is None:
+            return None
+        try:
+            return getter()
+        except Exception:   # noqa: BLE001 —— 观测读数失败不改变业务结果，按缺失处理
+            return None
+
+    async def call(messages: list[dict]) -> str:
+        context = ops_events.LLM_CALL_CONTEXT.get() or {}
+        started = time.perf_counter()
+        reply = None
+        finish_reason = None
+        call_failed = False
+        try:
+            reply = await executor(messages)
+            finish_reason = safe_get(finish_reason_getter)
+            return reply
+        except BaseException:
+            call_failed = True
+            finish_reason = "error"
+            raise
+        finally:
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            # 异常路径不采信可能残留的 last_usage：token 记 null（⛔ 0 或把上一发的用量记到这一发头上）
+            usage = None if call_failed else safe_get(usage_getter)
+            prompt_tokens, completion_tokens, total_tokens = _llm_usage_tokens(usage)
+            cost_cny, pricing_version, pricing_reason = _llm_cost(
+                runtime, prompt_tokens, completion_tokens)
+            prompt_digest = _llm_prompt_digest(messages)
+            response_digest = (
+                hashlib.sha256(str(reply).encode("utf-8")).hexdigest()[:_LLM_DIGEST_CHARS]
+                if reply is not None else None)
+            event = ops_events.llm_completed(
+                run_id, str(context.get("agentId") or ""), str(context.get("role") or ""),
+                str(context.get("stage") or ""), model_version,
+                prompt_tokens, completion_tokens, total_tokens, latency_ms, finish_reason,
+                costCny=cost_cny, pricingVersion=pricing_version, pricingReason=pricing_reason,
+                promptDigest=prompt_digest, responseDigest=response_digest)
+            try:
+                writer.append(event)
+            except Exception:
+                if finish_reason != "error":
+                    raise
+                LOGGER.exception("llm.completed 事件写入失败（保留原异常）：run_id=%s", run_id)
+
+    return call
 
 
 class BudgetGate:
@@ -319,6 +430,7 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
                          call_gate: ModelCallGate | None = None,
                          length_retry_factory: Callable[[int], Callable] | None = None,
                          length_retry_getter: Callable[[], str | None] | None = None,
+                         finish_reason_getter: Callable[[], str | None] | None = None,
                          length_retry_max_output: int = 0,
                          trace_ctx: TraceContext | None = None,
                          checkpointer=None,
@@ -408,12 +520,21 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
     try:
         # L2b：并发闸包在预算闸**外层**——先排队拿许可再预留费用（等待期间不占预留），
         # 且闸在等待/调用前后都观测取消与失租位；预算闸负责租约检查与预留/结算。
-        model_executor = gate.wrap(executor)
+        # W-P4：记录器在预算闸内层，只在真正发出模型调用时发 llm.completed（预留被拒/取消不发）。
+        finish_getter = finish_reason_getter or length_retry_getter
+
+        def wrap_recorded(inner_executor: Callable) -> Callable:
+            return _recorded_llm_executor(
+                inner_executor, run_id=run_id, writer=writer, runtime=runtime,
+                model_version=model_version, usage_getter=usage_getter,
+                finish_reason_getter=finish_getter)
+
+        model_executor = gate.wrap(wrap_recorded(executor))
         if (length_retry_factory is not None and length_retry_getter is not None
                 and length_retry_max_output > 0):
             model_executor = call_with_length_retry(
                 model_executor,
-                lambda max_tokens: gate.wrap(length_retry_factory(max_tokens)),
+                lambda max_tokens: gate.wrap(wrap_recorded(length_retry_factory(max_tokens))),
                 length_retry_getter, length_retry_max_output,
                 on_retry=lambda: LOGGER.warning(
                     "模型输出截断(length) ⇒ 用 %s 上限重试一次：run_id=%s",

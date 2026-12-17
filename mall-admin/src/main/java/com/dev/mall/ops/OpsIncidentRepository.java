@@ -299,9 +299,22 @@ public class OpsIncidentRepository {
                 + " ORDER BY e.id ASC", incidentId);
     }
 
+    /**
+     * 运行步数口径：只数普通诊断事件（event_class = 1），不含账务事件（event_class = 2）。
+     * 与全局运行列表（{@link OpsDiagnosisRepository#listRuns}）共用同一段 SQL，避免两处口径漂移。
+     */
+    static final String RUN_STEP_COUNT_SQL = "(SELECT COUNT(*) FROM ops_diagnosis_event e"
+            + " WHERE e.run_id = r.id AND e.event_class = 1)";
+
+    /** 运行时长口径：finished_at - create_time 的毫秒差；未终态时 finished_at 为 NULL，结果自然为 NULL。 */
+    static final String RUN_DURATION_MS_SQL =
+            "TIMESTAMPDIFF(MICROSECOND, r.create_time, r.finished_at) DIV 1000";
+
     List<Map<String, Object>> diagnoses(Connection c, long incidentId) throws SQLException {
         return query(c, "SELECT r.id, r.status, r.create_time, r.finished_at,"
-                + " r.model_version FROM ops_diagnosis_run r WHERE r.incident_id = ? ORDER BY r.id ASC", incidentId);
+                + " r.model_version, " + RUN_STEP_COUNT_SQL + " AS step_count,"
+                + " " + RUN_DURATION_MS_SQL + " AS duration_ms"
+                + " FROM ops_diagnosis_run r WHERE r.incident_id = ? ORDER BY r.id ASC", incidentId);
     }
 
     List<Map<String, Object>> audit(Connection c, long incidentId) throws SQLException {

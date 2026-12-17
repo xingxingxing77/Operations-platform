@@ -1130,11 +1130,14 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 | mall-ai 内部 | `POST /ops/diagnose` | `X-Mall-Internal-Token`（D41，缺/错 ⇒ **真 401** `code:40101`，形制照 `main._internal_token_matches`：`hmac.compare_digest` + 缺配置 fail-closed） | `{run_id}` → **202** `data{run_id, dispatch}`。**P2 降级**：派发挂点 `app.state.ops_diagnose_dispatch` 未装配 ⇒ `dispatch:"cli-p2-degrade"`（由 CLI `jobs/ops_diagnose.py --run-id N` 承担，04 §C0 明文允许） |
 | 前端（经网关 `/mall-ai/**`） | `GET /ops/diagnosis/{runId}/events?ticket=` | **一次性票据 `ticket`**（URL 查询参数；A3 签发，**复用 AI 票形制** `resolve_ticket`） | **SSE**（04 §C1 词表 v1.2，17 类；帧形制见 §2）。帧带 `id:{seq}`、`Last-Event-ID`=seq 重放、`event_class=1` 过滤；终态关流；票通道不可用 ⇒ **503** `code:50300` |
 
-四条硬口径：
+六条硬口径：
 
-- 🔴 **先落库再推流**：事件真源 = `ops_diagnosis_event`（append-only，`UNIQUE(run_id,seq)`）⇒ 流的每一帧都是**读库重放**（`SELECT … WHERE run_id=%s AND seq>%s AND event_class=1 ORDER BY seq`），⛔ 不订阅进程内缓冲；断线/重启后从事件表重放（04 §C1 v1.4）。
+- 🔴 **先落库再推流**：事件真源 = `ops_diagnosis_event`（append-only，`UNIQUE(run_id,seq)`）⇒ 流的每一帧都是**读库重放**（`SELECT … , create_time WHERE run_id=%s AND seq>%s AND event_class=1 ORDER BY seq`），⛔ 不订阅进程内缓冲；断线/重启后从事件表重放（04 §C1 v1.4）。
 - 🔴 **`Last-Event-ID` = `seq`**：帧带 `id:{seq}` ⇒ 浏览器断线自动回传游标续传；游标早于最小 seq 从 1 重放、靠 `id` 去重。
+- 🔴 **重放帧 `ts` 来自事件 `create_time`**：`_frame` 取事件行的 `create_time`（本地时间 ISO 字符串）填 `data.ts`，⛔ 用读取时刻冒充原始发生时间；缺 `create_time` 时才回退读取时刻。实时帧 `data.setdefault` 语义不变——payload 已带写入时 `ts` 时不被覆盖。
 - 🔴 **只发普通诊断事件**：`event_class=1`；⛔ 预算账务事件（`event_class=2`）**不进 SSE**（成本账走 CLI/账本，别混进前端流）。
+- 🔴 **`tool.completed` 载荷补来源与状态**：保留旧键 `agentId / tool / digest / ms`（外加 `runId` 外壳），新增可选键 `dependency / ok / attempts / round / phase / evidence_id`；发射处从 `result["tool_results"]` 行取值，缺 `dependency` 时按 `ops_tools._dependency_of(tool)` 补齐；`round=0` ⇒ `phase="initial"`、其余 `"followup"`（与终态 `step_trace` 同口径）；失败工具 `ok=false`、重试 `attempts>1` 如实下发，无证据时 `evidence_id=null`；终态 `step_trace` 形状不变。
+- 🔴 **`llm.completed` 模型调用级事件（W-P4）**：每次实际发出的模型调用一条（含协调器/分析师回喂重试与 length 重试；预算预留被拒或取消未发出调用时不发）。载荷键 `agentId / role / stage / model / promptTokens / completionTokens / totalTokens / latencyMs / finishReason`，可选 `costCny / pricingVersion / pricingReason / promptDigest / responseDigest`；角色 `COORDINATOR / INVESTIGATOR / ANALYST / PLANNER`，阶段 `coordinate / analyze / plan_draft / investigate / followup`。无 usage 时三个 token 字段为 `null`（⛔ 0），异常/取消路径 `finishReason="error"`、耗时照记、token 记 null；费用按运行时单价折算，无单价时 `costCny/pricingVersion=null` 且 `pricingReason="unpriced"`（⛔ 造数）；⛔ 不保存提示词或响应原文，只存 sha256 前 12 位 digest。`/agents` 的 `tokens` 按 `agentId` 累加 `totalTokens`（无事件或无 usage 保持 null）。
 - 🔴 **终态关流**：`diagnosis_completed` / `run_failed` / `run_cancelled` 一出现即 `return`（⛔ 不再空轮询）。票通道不可用（`PortalUnreachable`）⇒ **503** `code:50300`（本通道无内容可降级，与 `/chat/stream` 的降级路不同）。
 
 ⚠️ 事件类型不在 §C1 词表 ⇒ 仍按原样推（⛔ 不丢帧），只落一条 WARNING（词表是前端消费契约，服务端不擅自改词）。
