@@ -1027,8 +1027,14 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         # 此前这两个事件只有构造器、没有发射点，导致两个字段恒为 0。这里是唯一的发射点。
         evidence_rows = evidence_log.rows_by_id()
         for row in result.get("tool_results", []):
-            _emit(events, ops_events.tool_completed(run_id, domain, row["tool"],
-                                                    _tool_digest(row), int(row.get("ms") or 0)))
+            _emit(events, ops_events.tool_completed(
+                run_id, domain, row["tool"], _tool_digest(row), int(row.get("ms") or 0),
+                dependency=row.get("dependency") or ops_tools._dependency_of(row["tool"]),
+                ok=bool(row.get("ok")),
+                attempts=int(row.get("attempts") or 1),
+                round=round_no,
+                phase="initial" if round_no == 0 else "followup",
+                evidence_id=row.get("evidence_id")))
             evidence_id = row.get("evidence_id")
             if evidence_id:
                 evidence_key = int(evidence_id)

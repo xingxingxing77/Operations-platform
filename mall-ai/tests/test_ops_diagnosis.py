@@ -351,6 +351,29 @@ def test_event_payload_keys_follow_c1_camel_case():
     assert "seq" not in ops_events.run_queued(7)["data"]
 
 
+def test_tool_completed_optional_source_and_status_fields():
+    """构造器保留旧五键（含 runId 外壳），新增可选来源/状态键只在显式传入时写入。"""
+    old = ops_events.tool_completed(7, "order", "order_timeline", "status=0", 420)["data"]
+    assert old == {"runId": 7, "agentId": "order", "tool": "order_timeline",
+                   "digest": "status=0", "ms": 420}
+
+    full = ops_events.tool_completed(
+        7, "B", "active_pay_query", "status=0", 420,
+        dependency="portal-payments", ok=False, attempts=2, round=1,
+        phase="followup", evidence_id=91)["data"]
+    assert full == {"runId": 7, "agentId": "B", "tool": "active_pay_query", "digest": "status=0",
+                    "ms": 420, "dependency": "portal-payments", "ok": False, "attempts": 2,
+                    "round": 1, "phase": "followup", "evidence_id": 91}
+
+    # 显式传 None 时键存在且值为 null（与"未传入"区分）
+    with_null_evidence = ops_events.tool_completed(
+        7, "A", "db_readonly:order_snapshot", "ok", 5,
+        dependency="db", ok=True, attempts=1, round=0,
+        phase="initial", evidence_id=None)["data"]
+    assert "evidence_id" in with_null_evidence and with_null_evidence["evidence_id"] is None
+    assert with_null_evidence["phase"] == "initial" and with_null_evidence["round"] == 0
+
+
 FIXED_TS = dt.datetime(2026, 10, 15, 18, 30, 0)
 
 
@@ -1536,6 +1559,14 @@ async def test_graph_emits_tool_and_evidence_events():
         ("E", "db_readonly:order_history"), ("E", "trade_events"),
         ("B", "active_pay_query"), ("B", "db_readonly:payment_facts")}, tool_evts
     assert all(d["tool"] and d["digest"] and isinstance(d["ms"], int) and d["ms"] >= 0 for d in tool_evts)
+    # W-P3：来源分组与状态字段齐全（dependency 缺省由 _dependency_of 补齐；初始轮 round=0/phase=initial）
+    required_new = {"dependency", "ok", "attempts", "round", "phase", "evidence_id"}
+    assert all(required_new <= set(d) for d in tool_evts), tool_evts
+    assert all(d["dependency"] == ops_tools._dependency_of(d["tool"]) for d in tool_evts)
+    assert all(d["ok"] is True and d["attempts"] == 1 and d["round"] == 0
+               and d["phase"] == "initial" for d in tool_evts)
+    snapshot_evt = next(d for d in tool_evts if d["tool"] == "db_readonly:order_snapshot")
+    assert isinstance(snapshot_evt["evidence_id"], int) and snapshot_evt["evidence_id"] > 0
 
     # ② 证据事件：与真实写入的证据一一对应（数量相等、每条 evidenceId 是真实 id、字段齐全）
     real_ids = set(log.rows_by_id())
@@ -1555,6 +1586,81 @@ async def test_graph_emits_tool_and_evidence_events():
             read_agents[d["agentId"]]["evidence_ids"].append(d["evidenceId"])
     assert read_agents["A"]["tool_calls"] >= 1 and read_agents["E"]["tool_calls"] >= 1
     assert read_agents["A"]["evidence_ids"] and read_agents["E"]["evidence_ids"]
+
+
+async def test_tool_completed_event_marks_failed_tool_and_retry_attempts():
+    """失败工具 ok=false 与重试 attempts>1 必须如实进 tool.completed 载荷（不伪装成成功）。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    collected: list = []
+
+    def persist(evt):
+        collected.append(evt)
+        return len(collected)
+
+    writer = ops_events.OpsEventWriter(run_id=1, persist=persist, now=lambda: FIXED_TS)
+
+    async def failing_pay_query(order_sn):
+        return {"ok": False, "reason": "channel-timeout", "attempts": 2}
+
+    empty_final = json.dumps(
+        {"domain": "B", "findings": [], "unresolved": [], "missing_evidence": []},
+        ensure_ascii=False)
+
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("b-inv", "B"))],
+        "B": [_req(("active_pay_query", {"order_sn": "SO-G-1"})), lambda: empty_final],
+        "analyst": [lambda: _hyp_doc(hypotheses=[])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, events=writer, pay_query=failing_pay_query)
+    await h.run()
+
+    tool_evts = [e["data"] for e in collected if e["event"] == "tool.completed"]
+    failed = [d for d in tool_evts if d["agentId"] == "B" and d["tool"] == "active_pay_query"]
+    assert failed, tool_evts
+    evt = failed[0]
+    assert evt["ok"] is False
+    assert evt["attempts"] == 2
+    assert evt["dependency"] == "portal-payments"
+    assert evt["round"] == 0 and evt["phase"] == "initial"
+    assert "evidence_id" in evt and evt["evidence_id"] is None
+    assert evt["digest"] and isinstance(evt["ms"], int)
+
+
+async def test_tool_completed_events_distinguish_initial_and_followup_phase():
+    """补查轮（rounds=1）重派域 C 的 tool.completed 标 round=1/phase=followup，初始轮标 initial。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    collected: list = []
+
+    def persist(evt):
+        collected.append(evt)
+        return len(collected)
+
+    writer = ops_events.OpsEventWriter(run_id=1, persist=persist, now=lambda: FIXED_TS)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "C": [_req(("db_readonly:stock_snapshot", {"sku_id": 98})), lambda: _final_doc("C", log.ids_for("C")[0])],
+        "analyst": [
+            lambda: _hyp_doc(hypotheses=[_hyp("H3", "unknown", [])],
+                             followup={"domain": "C", "missing_evidence_kinds": ["stock_delta"],
+                                       "questions": ["库存实扣是否到位"], "reason": "缺库存读数"}),
+            lambda: _hyp_doc(hypotheses=[_hyp("H3", "supported", [log.ids_for("C")[0]])]),
+        ],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, events=writer)
+    final = await h.run()
+    assert final["rounds"] == 1
+
+    tool_evts = [e["data"] for e in collected if e["event"] == "tool.completed"]
+    initial = [d for d in tool_evts if d["agentId"] in ("A", "B", "E")]
+    followup = [d for d in tool_evts if d["agentId"] == "C"]
+    assert initial, tool_evts
+    assert followup, tool_evts
+    assert all(d["round"] == 0 and d["phase"] == "initial" for d in initial)
+    assert all(d["round"] == 1 and d["phase"] == "followup" for d in followup)
+    assert all(d["dependency"] == ops_tools._dependency_of(d["tool"]) for d in initial + followup)
 
 
 async def test_graph_agent_message_events_pair_with_state_messages():

@@ -1136,6 +1136,7 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 - 🔴 **`Last-Event-ID` = `seq`**：帧带 `id:{seq}` ⇒ 浏览器断线自动回传游标续传；游标早于最小 seq 从 1 重放、靠 `id` 去重。
 - 🔴 **重放帧 `ts` 来自事件 `create_time`**：`_frame` 取事件行的 `create_time`（本地时间 ISO 字符串）填 `data.ts`，⛔ 用读取时刻冒充原始发生时间；缺 `create_time` 时才回退读取时刻。实时帧 `data.setdefault` 语义不变——payload 已带写入时 `ts` 时不被覆盖。
 - 🔴 **只发普通诊断事件**：`event_class=1`；⛔ 预算账务事件（`event_class=2`）**不进 SSE**（成本账走 CLI/账本，别混进前端流）。
+- 🔴 **`tool.completed` 载荷补来源与状态**：保留旧键 `agentId / tool / digest / ms`（外加 `runId` 外壳），新增可选键 `dependency / ok / attempts / round / phase / evidence_id`；发射处从 `result["tool_results"]` 行取值，缺 `dependency` 时按 `ops_tools._dependency_of(tool)` 补齐；`round=0` ⇒ `phase="initial"`、其余 `"followup"`（与终态 `step_trace` 同口径）；失败工具 `ok=false`、重试 `attempts>1` 如实下发，无证据时 `evidence_id=null`；终态 `step_trace` 形状不变。
 - 🔴 **终态关流**：`diagnosis_completed` / `run_failed` / `run_cancelled` 一出现即 `return`（⛔ 不再空轮询）。票通道不可用（`PortalUnreachable`）⇒ **503** `code:50300`（本通道无内容可降级，与 `/chat/stream` 的降级路不同）。
 
 ⚠️ 事件类型不在 §C1 词表 ⇒ 仍按原样推（⛔ 不丢帧），只落一条 WARNING（词表是前端消费契约，服务端不擅自改词）。

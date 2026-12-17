@@ -16,7 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
 #: 系统内允许的事件类型名单；新增事件类型必须先加入此表再使用
 EVENT_TYPES: tuple[str, ...] = (
@@ -58,9 +58,24 @@ def agent_handoff(run_id: int, from_: str, to: str, task_id: str, objective: str
                                             "objective": objective})
 
 
-def tool_completed(run_id: int, agent_id: str, tool: str, digest: str, ms: int) -> dict:
-    """一次工具调用完成（digest 是简短可读摘要，不放完整 payload）。"""
-    return _evt("tool.completed", run_id, agentId=agent_id, tool=tool, digest=digest, ms=ms)
+#: 可选字段「未传入」标记：显式传 None 与未传要区分（旧调用方载荷形状不变）。
+_UNSET = object()
+
+
+def tool_completed(run_id: int, agent_id: str, tool: str, digest: str, ms: int, *,
+                   dependency: Any = _UNSET, ok: Any = _UNSET, attempts: Any = _UNSET,
+                   round: Any = _UNSET, phase: Any = _UNSET,
+                   evidence_id: Any = _UNSET) -> dict:
+    """一次工具调用完成（digest 是简短可读摘要，不放完整 payload）。
+
+    保留旧键 `agentId / tool / digest / ms`；可选来源与状态键 `dependency / ok / attempts /
+    round / phase / evidence_id` 只在调用方显式传入时加入载荷（旧调用方无需改、形状不变）。
+    """
+    fields: dict[str, Any] = {"agentId": agent_id, "tool": tool, "digest": digest, "ms": ms}
+    optional = {"dependency": dependency, "ok": ok, "attempts": attempts,
+                "round": round, "phase": phase, "evidence_id": evidence_id}
+    fields.update({key: value for key, value in optional.items() if value is not _UNSET})
+    return _evt("tool.completed", run_id, **fields)
 
 
 def evidence_added(run_id: int, agent_id: str, evidence_id: int, source_type: str,
