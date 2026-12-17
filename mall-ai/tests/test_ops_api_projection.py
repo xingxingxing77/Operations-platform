@@ -159,9 +159,9 @@ def test_snapshot_matches_fastapi_routes() -> None:
 
 def test_yaml_owner_coverage_and_target_counts() -> None:
     owners, yaml_routes = _yaml_routes(_load_contract())
-    assert len(owners) == 65
-    assert len(yaml_routes) == 67
-    assert sum(owner == "mall-admin" for owner in owners.values()) == 45
+    assert len(owners) == 67
+    assert len(yaml_routes) == 69
+    assert sum(owner == "mall-admin" for owner in owners.values()) == 47
     assert sum(owner == "mall-ai" for owner in owners.values()) == 20
 
     ai_paths = {path for path, owner in owners.items() if owner == "mall-ai"}
