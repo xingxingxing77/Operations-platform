@@ -5,10 +5,8 @@ import cn.dev33.satoken.stp.StpUtil;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.component.MallAiOpsClient;
 import com.dev.mall.ops.ActionRegistry;
-import com.dev.mall.ops.OpsDiagnosisService;
-import com.dev.mall.ops.OpsIncidentService;
+import com.dev.mall.ops.OpsAssistantContextReader;
 import com.dev.mall.ops.OpsObservabilityService;
-import com.dev.mall.ops.OpsRepairPlanService;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -65,24 +63,18 @@ public class OpsAssistantController {
     private static final Set<String> AGENT_IDS = Set.of(DEFAULT_AGENT);
     private static final String UNAVAILABLE = "ASSISTANT_UNAVAILABLE";
 
-    private final OpsRepairPlanService planService;
-    private final OpsIncidentService incidentService;
-    private final OpsDiagnosisService diagnosisService;
+    private final OpsAssistantContextReader contextReader;
     private final OpsObservabilityService observabilityService;
     private final MallAiOpsClient aiClient;
     private final ActionRegistry actionRegistry;
     private final ObjectMapper objectMapper;
 
-    public OpsAssistantController(OpsRepairPlanService planService,
-                                  OpsIncidentService incidentService,
-                                  OpsDiagnosisService diagnosisService,
+    public OpsAssistantController(OpsAssistantContextReader contextReader,
                                   OpsObservabilityService observabilityService,
                                   MallAiOpsClient aiClient,
                                   ActionRegistry actionRegistry,
                                   ObjectMapper objectMapper) {
-        this.planService = planService;
-        this.incidentService = incidentService;
-        this.diagnosisService = diagnosisService;
+        this.contextReader = contextReader;
         this.observabilityService = observabilityService;
         this.aiClient = aiClient;
         this.actionRegistry = actionRegistry;
@@ -288,26 +280,31 @@ public class OpsAssistantController {
         Map<String, Object> orderData = null;
 
         if (req.planId != null) {
-            CommonResult<Map<String, Object>> r = planService.repairPlanDetail(req.planId);
-            checkRead(r, "修复计划");
-            planData = r.getData();
+            final long planId = req.planId;
+            planData = readContext("修复计划", () -> contextReader.readPlan(planId));
+            checkFound(planData, "修复计划");
         }
         if (req.incidentNo != null) {
-            CommonResult<Map<String, Object>> r = incidentService.detail(req.incidentNo);
-            checkRead(r, "异常事件");
-            incidentData = r.getData();
+            final String incidentNo = req.incidentNo;
+            incidentData = readContext("异常事件", () -> contextReader.readIncident(incidentNo));
+            checkFound(incidentData, "异常事件");
         }
         if (req.runId != null) {
-            CommonResult<Map<String, Object>> r = diagnosisService.detail(req.runId);
-            checkRead(r, "诊断运行");
-            runData = r.getData();
+            final long runId = req.runId;
+            runData = readContext("诊断运行", () -> contextReader.readDiagnosis(runId));
+            checkFound(runData, "诊断运行");
         }
         if (req.orderSn != null) {
             CommonResult<Map<String, Object>> r = observabilityService.resolve(req.orderSn, null, null);
-            if (r.getCode() == 409L) {
+            if (r != null && r.getCode() == 409L) {
                 throw new ContextError(409L, "ASSISTANT_CONTEXT_MISMATCH: order_sn 命中多个订单");
             }
-            checkRead(r, "订单");
+            if (r != null && r.getCode() == 404L) {
+                throw new ContextError(404L, "ASSISTANT_CONTEXT_NOT_FOUND: 订单不存在");
+            }
+            if (r == null || r.getCode() != 200L || r.getData() == null) {
+                throw new ContextError(503L, UNAVAILABLE + ": 订单读取失败");
+            }
             orderData = r.getData();
         }
 
@@ -371,14 +368,16 @@ public class OpsAssistantController {
         return snap;
     }
 
-    private void checkRead(CommonResult<Map<String, Object>> r, String label) {
-        if (r == null) {
-            throw new ContextError(503L, UNAVAILABLE + ": " + label + "读取失败");
-        }
-        if (r.getCode() == 404L) {
+    private void checkFound(Map<String, Object> data, String label) {
+        if (data == null) {
             throw new ContextError(404L, "ASSISTANT_CONTEXT_NOT_FOUND: " + label + "不存在");
         }
-        if (r.getCode() != 200L || r.getData() == null) {
+    }
+
+    private <T> T readContext(String label, java.util.function.Supplier<T> reader) {
+        try {
+            return reader.get();
+        } catch (OpsAssistantContextReader.ReadFailure e) {
             throw new ContextError(503L, UNAVAILABLE + ": " + label + "读取失败");
         }
     }

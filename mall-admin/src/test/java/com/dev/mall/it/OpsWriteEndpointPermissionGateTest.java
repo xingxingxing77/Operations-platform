@@ -47,8 +47,18 @@ class OpsWriteEndpointPermissionGateTest {
 
     private static final Pattern GUARD = Pattern.compile("OpsPermissionChecker\\s*\\.\\s*granted\\s*\\(");
 
+    /**
+     * 只读 POST 白名单（唯一批准项）：X-P2 `/ops/assistant/chat` 是无任何写调用的只读问答口，
+     * 按契约只要求后台登录态；新增项必须同步安全审查并改此表，过期项会让本闸自红。
+     */
+    private static final java.util.Set<String> READ_ONLY_POST_ALLOWLIST = java.util.Set.of(
+            "OpsAssistantController.java#chat (/ops/assistant/chat)");
+
     /** 违规条目：控制器 + 方法名 + mapping 路径 */
     private record Write(String controller, String javaMethod, String path, boolean guarded) {
+        String label() {
+            return controller + "#" + javaMethod + " (" + path + ")";
+        }
     }
 
     @Test
@@ -64,9 +74,14 @@ class OpsWriteEndpointPermissionGateTest {
             }
         }
         long guarded = writes.stream().filter(Write::guarded).count();
-        List<String> bad = writes.stream().filter(w -> !w.guarded())
-                .map(w -> w.controller + "#" + w.javaMethod + " (" + w.path + ")")
+        List<String> unguarded = writes.stream().filter(w -> !w.guarded())
+                .map(Write::label)
                 .toList();
+        List<String> bad = unguarded.stream()
+                .filter(label -> !READ_ONLY_POST_ALLOWLIST.contains(label))
+                .toList();
+        assertThat(unguarded).as("只读 POST 白名单必须命中真实未加资源位守卫的接口（过期条目应删除）")
+                .containsExactlyInAnyOrderElementsOf(READ_ONLY_POST_ALLOWLIST);
         System.out.println("ops 写口守卫扫描面：写口 " + writes.size() + " 个，带资源位校验 " + guarded + " 个，违规 " + bad.size() + " 处");
 
         // 选择器自证：现数 12（审批家族 4 + diagnose/cancel/ticket/report/note/close/create/tick 补的 8）
