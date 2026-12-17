@@ -9,8 +9,8 @@
 | `mall-gateway` (8201) | ✅ 已接（提交 `10c3463`；brave+zipkin-reporter，`management.tracing/zipkin`，dev 采样 1.0） | ❌ 未接（网关层流控另立任务，见 D11） | ✅ |
 | `mall-portal` (8085) | ✅ 已接（`10c3463`；brave+zipkin-reporter，`management.tracing/zipkin`，dev 采样 1.0） | ✅ **已接并实测**（§3） | ✅ |
 | `mall-admin` (8080) | ✅ 已接（L1c；brave+zipkin-reporter，`management.tracing/zipkin`，dev 采样 1.0） | ✅ **已接并实测**（§3.7） | ✅（Boot Admin client 在） |
-| `mall-search` (8081) | ✅ 代码/配置已接（T-P3：brave+zipkin-reporter、`management.tracing.sampling.probability=1.0`、`management.zipkin.tracing.endpoint`；真栈上报待主会话验证） | ✅ **已接并实测**（§3.7） | ✅（Boot Admin client 在） |
-| `mall-ai` | ⚠️ 自定义 Zipkin v2 导出器（`mall-ai/app/tracing.py`）：仅部署/Nacos 配置 `mall.ops.trace.zipkin-endpoint` 时导出，且仅 `/ops/**` 带合法 `traceparent` 的请求起 span；endpoint 空 = 只传播不导出（当前部署真值本轮未复核） | ❌ 不适用（非 Java/Sentinel） | ✅（FastAPI `/health`、`/ready`，非 Boot actuator） |
+| `mall-search` (8081) | ✅ 已接并真栈实测（T-P3：brave+zipkin-reporter、`management.tracing.sampling.probability=1.0`、`management.zipkin.tracing.endpoint`；真实 `/esProduct/search` 后 Zipkin `/api/v2/services` 出现 `mall-search`，与 gateway 同 trace 形成跨服务边） | ✅ **已接并实测**（§3.7） | ✅（Boot Admin client 在） |
+| `mall-ai` | ⚠️ 自定义 Zipkin v2 导出器（`mall-ai/app/tracing.py`）：仅部署/Nacos 配置 `mall.ops.trace.zipkin-endpoint` 时导出，且仅 `/ops/**` 带合法 `traceparent` 的请求起 span；endpoint 空 = 只传播不导出（本次真栈未启动 mall-ai，部署/Nacos 真值待复核；协议未改） | ❌ 不适用（非 Java/Sentinel） | ✅（FastAPI `/health`、`/ready`，非 Boot actuator） |
 | `mall-auth` / `mall-demo` | ❌ 未接 | ❌ 未接 | ✅（Boot Admin client 在） |
 
 Java 侧的 tracing/sentinel 依赖与配置在模块本地 `application.yml`（版本由 Boot / SCA BOM 管，不写 `<version>`）；`mall-ai` 的 `mall.ops.trace.zipkin-endpoint` 走 Nacos / 环境变量，不在本地 yml。具体位置与验证命令见 `docs/operations/runbook.md` §13。
@@ -20,9 +20,9 @@ Java 侧的 tracing/sentinel 依赖与配置在模块本地 `application.yml`（
 - 采样 `management.tracing.sampling.probability=1.0`（dev 全量），propagation 走 W3C 默认；gateway / portal / admin / search 本地 `application.yml` 均按此配置，prod 由环境/Nacos 覆盖。
 - `gateway`/`portal` 的 Zipkin endpoint 写死 `http://localhost:9411/api/v2/spans`；`admin`/`search` 用环境占位 `${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}`（与现有服务同端口，不写凭据）。
 - 日志 traceId 靠 `logging.pattern.level` 注入（gateway / portal / admin 已配；`mall-search` T-P3 只加 tracing/zipkin 两键，未加 logging pattern）；**不需要改 `mall-common/logback-spring.xml`**（它 include Boot 的 `defaults.xml` + `console-appender.xml`）。
-- Zipkin 容器 `cm-zipkin`（`openzipkin/zipkin:3`，`127.0.0.1:9411:9411`）：当前仓库 `document/docker/docker-compose-commerce-mind.yml` 未设置 `STORAGE_TYPE` ⇒ 镜像默认 **memory** 存储，容器重启/重建即清空；ES 存储切换（`STORAGE_TYPE=elasticsearch` + `ES_HOSTS` 指向现有 `cm-es`）由主会话处理。⛔ 当前只用于开发期看链路，别当审计留痕。
+- Zipkin 容器 `cm-zipkin`（`openzipkin/zipkin:3`，`127.0.0.1:9411:9411`）：`document/docker/docker-compose-commerce-mind.yml` 已设 `STORAGE_TYPE=elasticsearch`、`ES_HOSTS: http://elasticsearch:9200`（指向现有 `cm-es`，ES 8.12；zipkin 3.6.1 实测可写入/读回）。2026-12-17 真栈验证：临时同配置容器 `t-p3-zipkin` 重启后 `/api/v2/services` 仍为 `mall-admin/mall-gateway/mall-portal/mall-search`，`service-map` 仍返回同批节点与边；索引由 Zipkin 在 ES 自建（`zipkin-span-YYYY-MM-DD`），不建 MySQL 库，不改变 `restart:"no"`/内存上限/仅本机绑口。⛔ 仍只用于开发期看链路，别当审计留痕。
 - 2026-09-20 实测（历史读数）：`/api/v2/services` → `["mall-gateway","mall-portal"]`；`/api/v2/dependencies` → `{"parent":"mall-gateway","child":"mall-portal","callCount":6}`。证据与当时踩的两条探测命令错误见 `logs/2026-09-20-seckill-comment-payment.md` §15。
-- T-P3（2026-12-17）补齐 `mall-search` 的 Brave→Zipkin 代码/配置；`mall-ai` 仅确认导出器口径与配置键（不改协议、不改代码）。实际 `/api/v2/services` 是否出现四个 Java 服务与 `mall-ai`、ES 档重启持久化仍留给主会话真栈验证（`docs/testing.md` §165 记未验证项）。
+- T-P3（2026-12-17）补齐 `mall-search` 的 Brave→Zipkin 代码/配置；`mall-ai` 仅确认导出器口径与配置键（不改协议、不改代码）。真栈实测（`docs/testing.md` §165）：经网关向 portal/search 发真实请求后，`/api/v2/services` 出现 `mall-admin / mall-gateway / mall-portal / mall-search`，admin `GET /ops/observability/service-map` 返回 4 个节点与边 `mall-gateway→mall-portal (2)`、`mall-gateway→mall-search (1)`；Zipkin（ES 存储）重启后同批节点/边仍可读。`mall-ai` 未在本轮真栈启动（按需项），其 endpoint 部署真值仍待环境复核。
 
 ## 3. Sentinel（本轮接入，四条判据全过）
 

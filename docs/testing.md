@@ -3853,9 +3853,9 @@ p95 改善 **-11.99%**（未达 ≥25%），429=0、n_ok 不回退、成本持�
 
 **未覆盖（🟡）**：三模块 Java IT 按用户要求本轮不跑；真多实例并发只由单测的共享假 store 证明，未做两进程实测；`ops_writer` 真账号连接未跑（按既有做法以 `table_privileges` 字典 + root 功能探针为证）。
 
-## 165. 2026-12-17 · T-P3 链路埋点覆盖与 Zipkin 存储口径（代码/配置/文档；真栈与持久化未跑）
+## 165. 2026-12-17 · T-P3 链路埋点覆盖与 Zipkin 存储持久化（代码/配置/文档 + 真栈局部验证）
 
-**范围**：`mall-search` 接入 Brave→Zipkin；`mall-ai` 导出配置口径复核；Zipkin 存储口径文档化。本轮未启动 Docker/JVM/MySQL、未跑真栈、未改 `document/docker/docker-compose-commerce-mind.yml`；真栈服务列表与重启持久化留给主会话验证。
+**范围与结论**：`mall-search` 接入 Brave→Zipkin；`mall-ai` 导出配置口径复核（未改协议/代码）；`cm-zipkin` 切 ES 存储（`STORAGE_TYPE=elasticsearch` + `ES_HOSTS=http://elasticsearch:9200`）并真栈验证。真栈启动 gateway/portal/admin/search 四个 Java 服务（mall-ai 为按需项未启动），真实请求后 Zipkin `/api/v2/services` 出现四服务、admin `service-map` 出现真实节点与跨服务边；Zipkin 容器重启后同批节点/边仍在。证据：`.qoder-tmp/t-p3-live-summary.json`、各服务实时日志 `.qoder-tmp/mall-*-live.log`。
 
 **已完成与可验证读数**：
 
@@ -3864,11 +3864,16 @@ p95 改善 **-11.99%**（未达 ≥25%），429=0、n_ok 不回退、成本持�
 | `mall-search` 依赖 | `mall-search/pom.xml` 增 `micrometer-tracing-bridge-brave` + `zipkin-reporter-brave`，版本由 BOM 管（不写版本号） | 离线编译/测试通过 |
 | `mall-search` 配置 | `application.yml` 增 `management.tracing.sampling.probability: 1.0` 与 `management.zipkin.tracing.endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}`（dev 全量，prod 由环境/Nacos 覆盖） | `mvn -o -pl mall-search test`：**exit 0 / Tests run: 48, Failures: 0, Errors: 0, Skipped: 0 / BUILD SUCCESS**（非集成测试；`@Tag("integration")` 的 ES 链路 IT 未跑） |
 | `mall-ai` 配置口径 | 不改 `app/tracing.py` 协议与代码；仍读 `mall.ops.trace.zipkin-endpoint`（缺省空 = 只传播不导出；`service-name` 缺省 `mall-ai`，`max-queue` 缺省 1000） | 代码路径核对：`app/config.py:87,197,395` + `app/tracing.py`；**Nacos/部署当前真值本轮未复核** |
-| Zipkin 存储口径 | 当前仓库 compose 的 `cm-zipkin` 未设置 `STORAGE_TYPE` ⇒ `openzipkin/zipkin:3` 默认 **memory**，容器重启/重建即空；ES 持久化切换由主会话处理（compose 未改） | 静态核对 `document/docker/docker-compose-commerce-mind.yml` `zipkin` 服务段；未启动容器 |
+| Zipkin 存储口径 | compose `zipkin` 服务已加 `STORAGE_TYPE=elasticsearch`、`ES_HOSTS=http://elasticsearch:9200`（`cm-es` ES 8.12）；不建 zipkin MySQL 库、不改 `restart:"no"`/内存/绑口 | 临时同配置容器 `t-p3-zipkin`（`ES_HOSTS=http://cm-es:9200`，同为 `commercemind_commercemind` 网络）实测 Zipkin **3.6.1** 写 ES 成功；写入 span 后 `/api/v2/services` 可见；`docker restart t-p3-zipkin` 后服务与 trace 仍可读（`PERSIST_OK`，合成探针 doc 已从 ES 清理） |
 | 文档 | `docs/backend/observability.md` §1 覆盖表补 gateway/portal/admin/search/mall-ai 真实状态与未验证项；`docs/operations/runbook.md` §13 补客户端配置键、`mall.ops.trace.zipkin-endpoint` 口径、存储限制与验证命令 | 已更新 |
 
-**未验证（留主会话真栈）**：
-- 起 gateway/portal/admin/search（及按需 mall-ai）并走真实请求后，`GET http://127.0.0.1:9411/api/v2/services` 是否出现对应服务名；`GET /ops/observability/service-map` 是否出现真实节点/边（本轮只做代码/配置与 `mall-search` 单测，未起 JVM 与 Zipkin）。
-- `cm-zipkin` 切 ES 存储（`STORAGE_TYPE=elasticsearch` + `ES_HOSTS`）后，`docker restart cm-zipkin` 是否保留先前 trace/span 与同一批服务（当前 compose 仍为 memory 默认档，未改）。
-- `mall-ai` 部署/Nacos 中 `mall.ops.trace.zipkin-endpoint` 实际值是否指向本机 Zipkin，以及 `mall-ai` 服务名在 `/api/v2/services` 出现（本轮未读 Nacos/未起 Python 服务）。
-- `mall-search` 运行态 Zipkin 上报未由单测覆盖（`MallSearchApplicationTests` 与 `SearchEsChainIT` 均为 `@Tag("integration")` 未运行）；本轮仅证明编译、依赖解析与 48 条非集成单测不回退。
+**主会话真栈验证（2026-12-17，同一轮补测）**：
+- 环境：原生 MySQL 3307 + Nacos 8848（`native_stack.py start mysql/nacos`），Docker `cm-es`（ES 8.12.0）+ 临时 `t-p3-zipkin`（`openzipkin/zipkin:3` = 3.6.1，ES 存储）；JVM：mall-gateway(:8201)、mall-portal(:8085)、mall-admin(:8080)、mall-search(:8081)，均带 `-Dfile.encoding=UTF-8` 与 `JASYPT_ENCRYPTOR_PASSWORD`；Redis 原生 6379 原在。服务启动：search 8.8s、gateway 6.8s、admin 10.6s、portal 18s 内端口开放。
+- 真实请求：`GET :8201/mall-portal/home/hotProductList -> 200`（真实商品数据）；`GET :8201/mall-search/esProduct/search?keyword=手机 -> 200`；`GET :8081/esProduct/search?keyword=手机 -> 200`。
+- 服务上报：`GET :9411/api/v2/services` 返回 `["mall-admin","mall-gateway","mall-portal","mall-search"]`（admin 由登录/service-map 调用产生真实 span）。
+- 读口实测：admin 登录后 `GET /ops/observability/service-map?window=15m` -> `200 code:200 partial=false`；`nodes` = `mall-admin / mall-gateway / mall-portal / mall-search` 4 个，`edges` = `mall-gateway→mall-portal (calls=2)`、`mall-gateway→mall-search (calls=1)`，`coverage.traces_scanned=19`、`truncated=false`。`GET /ops/observability/service-metrics?service=mall-gateway&window=15m` -> 15 个固定桶、15 个 `others_series` 桶、`dependencies` = portal(2)/search(1)，`partial=false`。
+- 持久化：`docker restart t-p3-zipkin` 后重查 `/api/v2/services` 与 admin `service-map`，四服务与两条边仍在；合成探针 `t-p3-probe-svc` 的 ES 文档已删除，误写索引 `zipkin-span-1970-01-21` 已删。
+- 验证中修复：`OpsObservabilityService.scanWindow` 曾按 `fetch.traces().size() >= remaining` 把跨服务重复 trace 误判成截断，导致真实/IT 均出现 `partial=true`；已删该启发式（提交 `48ec2026`），`OpsServiceMapIT` 5/5 + `OpsServiceMetricsIT` 6/6 复绿。
+- 清理：四个 JVM 按端口反查 PID 停止（8080/8081/8085/8201 已关）；临时 `t-p3-zipkin` 已停止删除、`cm-es` 已停止；原生 MySQL/Nacos 已 `stop`（3307/8848 已关）；Docker Desktop 已 `docker desktop stop`；Redis 6379 既有共用实例未动；未触碰旧历史 `cm-zipkin` 容器。
+- 未验证（如实留尾）：`mall-ai` 未在本轮真栈启动，`mall.ops.trace.zipkin-endpoint` 的 Nacos/部署真值未读；`mall-ai` 服务名未出现在本轮 `/api/v2/services`；`mall-search` 的 `SearchEsChainIT` 等集成标签测试未跑（仅 48 条非集成单测全绿）。
+- 合并后全量门禁：`mvn -o test` **1038 全绿**（common 95 + admin 505 + search 48 + portal 364 + gateway 26，EXIT 0，`.qoder-tmp/final-gate-t-p1p2p3.log`）。

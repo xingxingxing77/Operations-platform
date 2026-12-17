@@ -208,7 +208,9 @@ services:
   #   `management.zipkin.tracing.endpoint: http://localhost:9411/api/v2/spans` + `sampling.probability: 1.0`
   #   ⇒ 没有这一件，这两个服务声明了的 span 一直在静默丢弃（`ConnectException` 是良性但没人看得到链路）。
   #   宿主端口与配置同号（9411）⇒ 那两处 yml 一行都不用改。
-  #   存储用镜像默认的 `memory`（不落盘）⇒ 容器重建即清空，dev 可接受（要留档的是 `logs/java/` 不是 span）。
+  #   存储切到现有 `cm-es`（`STORAGE_TYPE=elasticsearch` + `ES_HOSTS=http://elasticsearch:9200`），
+  #   span 跨 `cm-zipkin` 重启保留（T-P3）；索引由 Zipkin 在 ES 自建，不建 zipkin MySQL 库，也不改其它容器。
+  #   ⚠️ 需先/同时起 `cm-es`（本文件只按需 `up -d elasticsearch zipkin`）；停 `cm-zipkin` 不丢远程序列化 span。
   #   ⚠️ 本机原有一枚历史 `zipkin`（2026-09-20 `docker run --name zipkin -p 9411:9411 openzipkin/zipkin`，
   #      无 compose 标签、`restart: unless-stopped`）⇒ 引擎重启会自起并抢 0.0.0.0:9411、把本件挤掉。
   #      已把它 `restart` 置 `no` 并保持停止；彻底清理由用户 `docker rm zipkin`（见 logs/批302）。
@@ -219,6 +221,8 @@ services:
     restart: "no"
     environment:
       TZ: Asia/Shanghai
+      STORAGE_TYPE: elasticsearch
+      ES_HOSTS: http://elasticsearch:9200
       # 🔴 给 limit 必须同时给堆：不给 -Xmx 则默认堆 = 容器可见内存的 25%，而 span 全在堆里
       JAVA_OPTS: -Xms192m -Xmx320m -XX:MaxMetaspaceSize=112m -XX:+UseSerialGC
     networks: [commercemind]
