@@ -143,6 +143,45 @@
       "window_start" : "2026-12-13T10:00:00",
       "within_threshold" : null
     },
+    "incident_metrics" : {
+      "avg_handle_minutes_delta" : -10.25,
+      "avg_handle_minutes_prev" : 120.5,
+      "avg_handle_trend" : [ {
+        "avg_handle_minutes" : null,
+        "bucket" : "2026-12-08T00:00:00"
+      }, {
+        "avg_handle_minutes" : null,
+        "bucket" : "2026-12-09T00:00:00"
+      }, {
+        "avg_handle_minutes" : null,
+        "bucket" : "2026-12-10T00:00:00"
+      }, {
+        "avg_handle_minutes" : null,
+        "bucket" : "2026-12-11T00:00:00"
+      }, {
+        "avg_handle_minutes" : null,
+        "bucket" : "2026-12-12T00:00:00"
+      }, {
+        "avg_handle_minutes" : null,
+        "bucket" : "2026-12-13T00:00:00"
+      }, {
+        "avg_handle_minutes" : 150.0,
+        "bucket" : "2026-12-14T00:00:00"
+      } ],
+      "last_week_events" : 2,
+      "open_by_severity" : {
+        "1" : 1,
+        "2" : 2,
+        "3" : 0,
+        "4" : 0
+      },
+      "open_delta_yesterday" : 1,
+      "open_yesterday" : 2,
+      "week_delta_events" : 2,
+      "week_events" : 4,
+      "week_resolved" : 3,
+      "week_resolved_rate" : 0.75
+    },
     "kpis" : {
       "active_incidents" : 2,
       "created_today" : 4,
@@ -166,6 +205,11 @@
       "verified" : 3
     },
     "service_health" : [ ],
+    "severity_distribution" : [ {
+      "bucket" : "2026-12-14T09:45:00",
+      "count" : 2,
+      "severity" : 1
+    } ],
     "trend" : [ {
       "bucket" : "2026-12-14 09:00",
       "resolved" : 1,

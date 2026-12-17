@@ -28,7 +28,7 @@ import java.util.TreeSet;
  * 运维总览的业务层（F-P3-2 从 {@code OpsDashboardController} 原样搬出）。
  *
  * <p>一次返回六段数据 —— kpis / trend / type_distribution / service_health / repair_outcomes / recent，
- * 外加 L4b 的 diagnosis_runtime / pipeline_health / evaluation_summary。只读，没有任何写库语句。
+ * 外加 L4b 的 diagnosis_runtime / pipeline_health / evaluation_summary、http_error_rate 与 E-P3 的 incident_metrics。只读，没有任何写库语句。
  *
  * <p>窗口锚点取数据库的 NOW()，不使用宿主时钟：数据库时区与 JVM 时区相差数小时时（容器通常跑在 UTC），
  * 用 LocalDateTime.now() 当锚点会让"窗口内"的判断静默错位。桶骨架由该锚点算出，行归属也在 SQL 侧截断，
@@ -49,9 +49,10 @@ public class OpsDashboardService {
 
     /** range 参数对应的窗口小时数，只支持 24h 与 7d 两档。 */
     private static final Map<String, Integer> RANGE_HOURS = Map.of("24h", 24, "7d", 24 * 7);
-    /** distWindow 参数 ⇒（窗口跨度分钟, 桶宽分钟）。三档都切 12 个桶：60/5、360/30、720/60。 */
+    /** distWindow 参数 ⇒（窗口跨度分钟, 桶宽分钟）。四档都切 12 个桶：60/5、180/15、360/30、720/60。 */
     private static final Map<String, OpsDashboardRepository.DistWindow> DIST_WINDOWS = Map.of(
             "1h", new OpsDashboardRepository.DistWindow(60, 5),
+            "3h", new OpsDashboardRepository.DistWindow(180, 15),
             "6h", new OpsDashboardRepository.DistWindow(360, 30),
             "12h", new OpsDashboardRepository.DistWindow(720, 60));
 
@@ -78,7 +79,7 @@ public class OpsDashboardService {
 
         @Override
         public String getMessage() {
-            return "DASHBOARD_DIST_WINDOW_INVALID: distWindow 只能是 1h、6h 或 12h";
+            return "DASHBOARD_DIST_WINDOW_INVALID: distWindow 只能是 1h、3h、6h 或 12h";
         }
     };
 
@@ -130,6 +131,7 @@ public class OpsDashboardService {
             data.put("kpis", repository.kpis(conn, now, windowStart, successRate));
             data.put("trend", repository.trend(conn, now, rangeHours));
             data.put("type_distribution", repository.typeDistribution(conn, now, dist));
+            data.put("severity_distribution", repository.severityDistribution(conn, now, dist));
             data.put("service_health", serviceHealth());
             data.put("repair_outcomes", repairOutcomes(repair));
             data.put("recent", repository.recent(conn));
@@ -142,6 +144,8 @@ public class OpsDashboardService {
             data.put("http_error_rate", OpsHttpErrorRate.evaluate(
                     repository.httpErrorRateSnapshots(conn, rateWindowStart, now),
                     rateWindowStart, now, errorRateThreshold));
+            // 异常事件中心扩展指标（E-P3）：严重度拆分 / 较昨日 / 处理耗时变化与 7 日趋势 / 本周事件
+            data.put("incident_metrics", repository.incidentMetrics(conn, now, rangeHours));
         } catch (Exception e) {
             LOGGER.error("DASHBOARD_AGGREGATION_FAILED（详见服务端日志）", e);
             return CommonResult.failed("DASHBOARD_AGGREGATION_FAILED");

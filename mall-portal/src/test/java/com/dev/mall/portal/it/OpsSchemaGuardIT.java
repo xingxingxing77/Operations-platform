@@ -133,8 +133,13 @@ class OpsSchemaGuardIT {
                 + " ON cc.constraint_schema = tc.constraint_schema AND cc.constraint_name = tc.constraint_name"
                 + " WHERE tc.constraint_schema = DATABASE() AND tc.constraint_type = 'CHECK'"
                 + " AND tc.enforced = 'YES'"))
-                .as("四条 CHECK 全在且 enforced=YES（MySQL 8.0.16 起才强制；本镜像读数见 versionIsAtLeast8016）")
-                .isEqualTo(4);
+                .as("五条 CHECK 全在且 enforced=YES（MySQL 8.0.16 起才强制；E-P5 新增 domain_override CHECK）")
+                .isEqualTo(5);
+        assertThat(one("SELECT check_clause FROM information_schema.check_constraints"
+                + " WHERE constraint_schema = DATABASE() AND constraint_name = 'chk_ops_incident_domain_override'"))
+                .as("domain_override 的 CHECK 子句在位")
+                .contains("domain_override")
+                .contains("\\'A\\'");
     }
 
     @Test

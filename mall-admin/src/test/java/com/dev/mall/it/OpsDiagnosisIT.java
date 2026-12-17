@@ -309,8 +309,52 @@ class OpsDiagnosisIT {
                 .andExpect(jsonPath("$.data[0].duration_ms").value(2000))
                 .andExpect(jsonPath("$.data[0].started_at").exists())
                 .andExpect(jsonPath("$.data[0].finished_at").exists())
+                .andExpect(jsonPath("$.data[0].tokens").value(org.hamcrest.Matchers.nullValue()))
                 .andExpect(jsonPath("$.data[1].agent_id").value("payment"))
-                .andExpect(jsonPath("$.data[1].status").value("FAILED"));
+                .andExpect(jsonPath("$.data[1].status").value("FAILED"))
+                .andExpect(jsonPath("$.data[1].tokens").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test
+    @DisplayName("/agents tokens：从 llm.completed 按 agentId 累加 totalTokens；无事件/无 usage 保持 null")
+    void agentsTokensAggregateFromLlmCompleted() throws Exception {
+        seedIncident();
+        long runId = seedRun(3);
+        seedEvent(runId, 1, "agent.started", "order", "order-investigation",
+                "{\"runId\":" + runId + ",\"agentId\":\"order\",\"role\":\"INVESTIGATOR\","
+                        + "\"taskId\":\"order-investigation\"}", "2026-01-01 00:00:00");
+        seedEvent(runId, 2, "llm.completed", "order", null,
+                "{\"runId\":" + runId + ",\"agentId\":\"order\",\"role\":\"INVESTIGATOR\","
+                        + "\"stage\":\"investigate\",\"model\":\"m\",\"promptTokens\":60,"
+                        + "\"completionTokens\":40,\"totalTokens\":100,\"latencyMs\":120,"
+                        + "\"finishReason\":\"stop\"}", "2026-01-01 00:00:01");
+        seedEvent(runId, 3, "llm.completed", "order", null,
+                "{\"runId\":" + runId + ",\"agentId\":\"order\",\"role\":\"INVESTIGATOR\","
+                        + "\"stage\":\"followup\",\"model\":\"m\",\"promptTokens\":20,"
+                        + "\"completionTokens\":30,\"totalTokens\":50,\"latencyMs\":80,"
+                        + "\"finishReason\":\"stop\"}", "2026-01-01 00:00:02");
+        seedEvent(runId, 4, "agent.started", "payment", "payment-investigation",
+                "{\"runId\":" + runId + ",\"agentId\":\"payment\",\"role\":\"INVESTIGATOR\","
+                        + "\"taskId\":\"payment-investigation\"}", "2026-01-01 00:00:00");
+        seedEvent(runId, 5, "llm.completed", "payment", null,
+                "{\"runId\":" + runId + ",\"agentId\":\"payment\",\"role\":\"INVESTIGATOR\","
+                        + "\"stage\":\"investigate\",\"model\":\"m\",\"promptTokens\":null,"
+                        + "\"completionTokens\":null,\"totalTokens\":null,\"latencyMs\":30,"
+                        + "\"finishReason\":\"error\"}", "2026-01-01 00:00:03");
+        seedEvent(runId, 6, "agent.started", "stock", "stock-investigation",
+                "{\"runId\":" + runId + ",\"agentId\":\"stock\",\"role\":\"INVESTIGATOR\","
+                        + "\"taskId\":\"stock-investigation\"}", "2026-01-01 00:00:00");
+
+        mockMvc.perform(get("/ops/diagnoses/" + runId + "/agents"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.length()").value(3))
+                .andExpect(jsonPath("$.data[0].agent_id").value("order"))
+                .andExpect(jsonPath("$.data[0].tokens").value(150))
+                .andExpect(jsonPath("$.data[1].agent_id").value("payment"))
+                .andExpect(jsonPath("$.data[1].tokens").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.data[2].agent_id").value("stock"))
+                .andExpect(jsonPath("$.data[2].tokens").value(org.hamcrest.Matchers.nullValue()));
     }
 
     // ------------------------------------------------------------------ /messages 视图

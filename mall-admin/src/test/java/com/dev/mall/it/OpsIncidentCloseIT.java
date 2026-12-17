@@ -169,12 +169,18 @@ class OpsIncidentCloseIT {
     void resolvedIncidentClosesAndLands() throws Exception {
         String incidentNo = createIncident(SN_A, "关单靶事件");
         setStatus(incidentNo, 4, "'" + RESOLVED_AT + "'");
+        update("UPDATE ops_incident SET owner_admin_id = 3 WHERE incident_no = '" + incidentNo + "'");
 
         mockMvc.perform(closeRequest(incidentNo, "{\"reason\":\"已线下退款并核对流水\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.incident_no").value(incidentNo))
-                .andExpect(jsonPath("$.data.status").value(6));
+                .andExpect(jsonPath("$.data.status").value(6))
+                .andExpect(jsonPath("$.data.resolved_at")
+                        .value(org.hamcrest.Matchers.startsWith("2026-01-02T03:04:05")))
+                .andExpect(jsonPath("$.data.owner_admin_id").value(3))
+                .andExpect(jsonPath("$.data.owner_username").value("admin"))
+                .andExpect(jsonPath("$.data.owner_nick_name").value("系统管理员"));
 
         assertThat(scalar("SELECT status FROM ops_incident WHERE incident_no = '" + incidentNo + "'"))
                 .as("可关态 ⇒ status 落库 6 CLOSED").isEqualTo(6L);
@@ -203,7 +209,12 @@ class OpsIncidentCloseIT {
         // 正向对照：写进去的终态再用读接口确认一遍（读不到就是没写进去，不能只拿 200 当交付）
         mockMvc.perform(get("/ops/incidents/" + incidentNo))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.incident.status").value(6));
+                .andExpect(jsonPath("$.data.incident.status").value(6))
+                .andExpect(jsonPath("$.data.incident.resolved_at")
+                        .value(org.hamcrest.Matchers.startsWith("2026-01-02T03:04:05")))
+                .andExpect(jsonPath("$.data.incident.owner_admin_id").value(3))
+                .andExpect(jsonPath("$.data.incident.owner_username").value("admin"))
+                .andExpect(jsonPath("$.data.incident.owner_nick_name").value("系统管理员"));
     }
 
     @Test
@@ -215,7 +226,8 @@ class OpsIncidentCloseIT {
         mockMvc.perform(closeRequest(incidentNo, "{\"reason\":\"确认是误报，关闭归档\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.status").value(6));
+                .andExpect(jsonPath("$.data.status").value(6))
+                .andExpect(jsonPath("$.data.resolved_at").value(org.hamcrest.Matchers.notNullValue()));
 
         assertThat(scalar("SELECT status FROM ops_incident WHERE incident_no = '" + incidentNo + "'"))
                 .as("FALSE_POSITIVE 也是合法来源（04 §A2）").isEqualTo(6L);

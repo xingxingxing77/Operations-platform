@@ -126,7 +126,7 @@ components:
       properties:
         id: { type: integer, description: "仅详情（列表 ⛔ 回）" }
         incident_no: { type: string, example: INC-20261015-7K3M9Q2B }
-        domain: { type: string, enum: [A, B, C, D, E, UNKNOWN], description: "v1.20：服务端按指纹规则前缀派生（MANUAL→A），零 DDL；⛔ 前端猜" }
+        domain: { type: string, enum: [A, B, C, D, E, UNKNOWN], description: "有效业务域：COALESCE(domain_override, 指纹规则前缀派生（MANUAL→A）)；人工报障可用 domain 指定 A-E，否则按指纹派生；⛔ 前端猜" }
         type: { type: string }
         severity: { type: integer, description: "1 Critical / 2 High / 3 Medium / 4 Low" }
         status: { type: integer, description: "1 OPEN / 2 IN_PROGRESS / 3 WAITING_REPAIR / 4 RESOLVED / 5 ESCALATED / 6 CLOSED / 7 FALSE_POSITIVE" }
@@ -134,8 +134,12 @@ components:
         order_sn: { type: string, nullable: true }
         title: { type: string }
         detected_at: { type: string, format: date-time }
+        resolved_at: { type: string, format: date-time, nullable: true, description: "终态时间（MTTR 终点）；未解决/未关闭为 null。列表行、详情、报障与关单回读同列同形" }
         last_seen_at: { type: string, format: date-time, nullable: true }
         detect_count: { type: integer }
+        owner_admin_id: { type: integer, nullable: true, description: "负责人 ums_admin.id；NULL=未指派。列表/详情/报障/关单/指派回读同形" }
+        owner_username: { type: string, nullable: true, description: "负责人 ums_admin.username（LEFT JOIN 回读）" }
+        owner_nick_name: { type: string, nullable: true, description: "负责人 ums_admin.nick_name（LEFT JOIN 回读；前端优先显示昵称，空则用户名）" }
         plan_status: { type: integer, nullable: true, description: "仅列表：当前活动计划 status" }
 
     Evidence:
@@ -175,6 +179,21 @@ components:
         plan_generation_reason: { type: string, nullable: true }
         last_progress_at: { type: string, format: date-time, nullable: true, description: "最近心跳（= heartbeat_at）" }
         health_reason: { type: string, nullable: true, enum: [QUEUE_TIMEOUT, EXECUTION_DEADLINE_EXCEEDED, LEASE_EXPIRED] }
+
+    DiagnosisRunListItem:
+      type: object
+      description: "全局运行列表行（GET /ops/diagnoses）；字段与 GET /ops/incidents/{incidentNo}/diagnoses 行对齐"
+      properties:
+        run_id: { type: integer, description: "运行 id" }
+        id: { type: integer, description: "兼容键，与 run_id 同值（与按事件列表的 id 键兼容）" }
+        incident_id: { type: integer }
+        incident_no: { type: string, description: "事件号（联表 ops_incident）" }
+        status: { type: integer, description: "存储值 1 QUEUED / 2 RUNNING / 3 DONE / 4 FAILED / 5 INSUFFICIENT_EVIDENCE / 6 CANCELLING / 7 CANCELLED（与按事件列表同形）" }
+        create_time: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time, nullable: true }
+        model_version: { type: string, nullable: true }
+        step_count: { type: integer, description: "普通诊断事件数：event_class=1；不含账务事件（event_class=2）；无事件为 0" }
+        duration_ms: { type: integer, nullable: true, description: "finished_at - create_time 的毫秒差；未终态为 null（⛔ 补 0）" }
 
     PlanSummary:
       type: object
@@ -222,7 +241,7 @@ components:
       properties:
         id: { type: integer }
         actor: { type: string, description: "人工轨=Sa-Token 主体；服务轨=svc:recovery-worker 等（前端可据此区分人/机）" }
-        action: { type: string, description: "CREATE/APPROVE/REJECT/EXECUTE/VERIFY/CLOSE/ESCALATE/RECOVER/RECOVER_PENDING/NOTE…" }
+        action: { type: string, description: "CREATE/ASSIGN/APPROVE/REJECT/EXECUTE/VERIFY/CLOSE/ESCALATE/RECOVER/RECOVER_PENDING/NOTE…" }
         before_state:
           type: string
           nullable: true
@@ -273,7 +292,7 @@ paths:
       x-mallops-status: implemented
       parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
       responses:
-        '200': { description: "data = [{id,status,create_time,finished_at,model_version}]" }
+        '200': { description: "data = [{id,status,create_time,finished_at,model_version,step_count,duration_ms}]；step_count 只数 event_class=1 事件（不含账务事件），无事件为 0；duration_ms = finished_at - create_time 毫秒差，未终态为 null" }
 
   /ops/incidents/{incidentNo}/audit:
     x-mallops-service: mall-admin
@@ -433,7 +452,15 @@ paths:
     get:
       tags: [incidents]
       summary: 异常列表（五域筛选）
-      description: "v1.20：domain 由服务端按指纹规则前缀派生（MANUAL→A）；筛选与字段同一表达式；status 见 Incident。"
+      description: >-
+        v1.20：domain 由服务端按指纹规则前缀派生（MANUAL→A）；筛选与字段同一表达式；status 见 Incident。
+        E-P1：列表行补 resolved_at（终态时间，未解决/未关闭为 null；与 detected_at 同形）；分页信封 data 补
+        severity_counts（键固定 "1" "2" "3" "4"，缺档补 0；忽略当前 severity 筛选，但遵守
+        domain/status/type/keyword 四个筛选条件；total/list 仍按全部当前筛选（含 severity）计算，
+        页码越界或筛选结果为空时 severity_counts 仍按上述条件输出，不因空页变全 0）。
+        E-P2：列表行补 owner_admin_id / owner_username / owner_nick_name（ums_admin 左连接；未指派三键为 null）。
+        E-P5：domain 为有效业务域 = COALESCE(domain_override, 指纹规则前缀派生)；domain 筛选与字段同一表达式；
+        domain_override 是内部列，不对外暴露；既有行 domain_override IS NULL 时结果与旧派生逐字相同。
       x-mallops-batch: B2
       x-mallops-status: implemented
       parameters:
@@ -446,7 +473,7 @@ paths:
         - { name: pageSize, in: query, schema: { type: integer, default: 10, maximum: 100 } }
       responses:
         '200':
-          description: OK
+          description: "data 为分页信封，list 行含 resolved_at；severity_counts 口径见接口说明。"
           content:
             application/json:
               schema:
@@ -454,12 +481,26 @@ paths:
                   - $ref: '#/components/schemas/CommonResult'
                   - type: object
                     properties:
-                      data: { allOf: [ { $ref: '#/components/schemas/CommonPage' }, { type: object, properties: { list: { type: array, items: { $ref: '#/components/schemas/Incident' } } } } ] }
+                      data:
+                        allOf:
+                          - $ref: '#/components/schemas/CommonPage'
+                          - type: object
+                            properties:
+                              list: { type: array, items: { $ref: '#/components/schemas/Incident' } }
+                              severity_counts:
+                                type: object
+                                description: "当前筛选（除 severity 外）下的各严重度数量；四键恒在、缺档补 0"
+                                required: ['1', '2', '3', '4']
+                                properties:
+                                  '1': { type: integer }
+                                  '2': { type: integer }
+                                  '3': { type: integer }
+                                  '4': { type: integer }
 
     post:
       tags: [incidents]
       summary: 人工报障（source=2）
-      description: "04 §A2；卡 M13 第一枚写口（MO-D104-WO-2.2）。落库列清单逐字 = upgrade-ops-user.sql 的 G-41 列级 INSERT 授权 ⇒ status 取 DDL 默认 1 OPEN、severity 取默认 2 High（⛔ 创建口插不出终态，v1.16 十三轮 P1-1）。归并指纹沿用检测器文法 {rule}:{对象主键}:{对象表名}，人工轨的 rule 位固定 MANUAL ⇒ MANUAL:{oms_order.id}:oms_order（第二段是主键，⛔ order_sn）。同指纹还在活动集 {1,2,3,5} ⇒ INSERT 撞 uk_ops_incident_fp_active ⇒ 读回落既有事件（created=false，⛔ 新建第二行，⛔ 顺手补 detect_count/last_seen_at：那两列的 UPDATE 授权在检测器账号 G-21，admin 只有 UPDATE(status,resolved_at)）；那条已终态 ⇒ 生成列 fingerprint_active 为 NULL ⇒ 建新事件。description 落成一条证据（source_type=1、collected_by=human、reference_id=oms_order:{id}），⛔ 静默丢掉；事件另写一条 CREATE 审计，actor 只从 Sa-Token 会话取，⛔ 采信请求体自报身份。判据 = OpsIncidentWriteIT 八格"
+      description: "04 §A2；卡 M13 第一枚写口（MO-D104-WO-2.2）。落库列清单 = upgrade-ops-user.sql 的 G-41 列级 INSERT + G-137 的 domain_override ⇒ status 取 DDL 默认 1 OPEN、severity 缺省取 DDL 默认 2 High（可由请求体 severity=1~4 显式指定；⛔ 创建口插不出终态，v1.16 十三轮 P1-1）。E-P5 可选键：domain 只能 A/B/C/D/E（严格大写，非法 ⇒ 400 INCIDENT_DOMAIN_INVALID），写入 domain_override；severity 只能 1~4 整数（非法 ⇒ 400 INCIDENT_SEVERITY_INVALID）；两键都缺省时完全退回旧三键行为（severity=2、domain 按指纹 MANUAL 派生 A）。参数校验先于打开数据库连接（order_sn 不存在与非法 domain/severity 同时给时先报参数错）。归并指纹沿用检测器文法 {rule}:{对象主键}:{对象表名}，人工轨的 rule 位固定 MANUAL ⇒ MANUAL:{oms_order.id}:oms_order（第二段是主键，⛔ order_sn）。同指纹还在活动集 {1,2,3,5} ⇒ INSERT 撞 uk_ops_incident_fp_active ⇒ 读回落既有事件（created=false，⛔ 新建第二行，⛔ 顺手补 detect_count/last_seen_at：那两列的 UPDATE 授权在检测器账号 G-21，admin 只有 UPDATE(status,resolved_at)）；归并不覆盖既有事件的 severity/domain_override，响应照实返回既有值；那条已终态 ⇒ 生成列 fingerprint_active 为 NULL ⇒ 建新事件。description 落成一条证据（source_type=1、collected_by=human、reference_id=oms_order:{id}），⛔ 静默丢掉；事件另写一条 CREATE 审计（detail 在 {incident_no, order_sn, trigger} 基础上，请求给了 domain/severity 时追加对应键；actor 只从 Sa-Token 会话取，⛔ 采信请求体自报身份）。判据 = OpsIncidentWriteIT 旧三键兼容 + E-P5 四键/五键用例"
       x-mallops-batch: WO-2.2
       x-mallops-status: implemented
       requestBody:
@@ -473,16 +514,25 @@ paths:
                 order_sn: { type: string, description: "要能解析到 oms_order.id；解析不到 ⇒ 结构化拒绝（归并指纹第二段要的是主键）" }
                 title: { type: string }
                 description: { type: string, description: "报障正文 ⇒ 写进证据行 payload" }
+                domain: { type: string, enum: [A, B, C, D, E], description: "可选；人工报障指定业务域，严格大写，非法 ⇒ 400 INCIDENT_DOMAIN_INVALID；缺省按指纹派生（MANUAL→A）" }
+                severity: { type: integer, minimum: 1, maximum: 4, description: "可选；严重度 1~4（整数，⛔ 字符串/小数），非法 ⇒ 400 INCIDENT_SEVERITY_INVALID；缺省取 DDL 默认 2" }
       responses:
         '200':
           description: >-
-            data = 事件行九键（incident_no/type/severity/status/title/order_sn/detected_at/last_seen_at/detect_count，
-            与 list 的 IncidentVo 同形、行里没有 id）+ created（true=新建 / false=同指纹活动态归并回既有）。
+            data = 事件行（incident_no/type/severity/status/title/order_sn/detected_at/last_seen_at/detect_count/
+            domain/resolved_at/owner_admin_id/owner_username/owner_nick_name，与 list 的 IncidentVo 同形、行里没有 id）
+            + created（true=新建 / false=同指纹活动态归并回既有）。
+            resolved_at 与列表同列回读：新建事件为 null，归并回既有事件时按既有行原值返回。
+            负责人三字段同列回读：新建/未指派为 null，既有事件按当前负责人返回。
+            domain 为有效业务域（COALESCE(domain_override, 指纹派生)）：新事件按请求 domain 或派生值返回，
+            归并回既有事件时按既有行原值返回（不覆盖）。
             事件号文法 INC-yyyyMMdd-{8 位 Crockford Base32}（决策 1.1，与检测器 new_incident_no 同形；
             撞 uk_ops_incident_no ⇒ 重生成，≤5 次后如实报错）。
             错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：title 空 ⇒ code=400 +
             INCIDENT_TITLE_REQUIRED；order_sn 解析不到订单 ⇒ code=400 + INCIDENT_ORDER_SN_UNRESOLVED；
-            两条拒绝路径均零行入库。
+            domain 非法（非 A/B/C/D/E 或非严格大写）⇒ code=400 + INCIDENT_DOMAIN_INVALID；
+            severity 非 1~4 整数 ⇒ code=400 + INCIDENT_SEVERITY_INVALID；
+            全部拒绝路径均零行入库。
 
   /ops/incidents/{incidentNo}/notes:
     x-mallops-service: mall-admin
@@ -574,13 +624,58 @@ paths:
       responses:
         '200':
           description: >-
-            data = 关单后的事件行九键（incident_no/type/severity/status/title/order_sn/detected_at/
-            last_seen_at/detect_count，与 list 的 IncidentVo 同形；status=6）。
+            data = 关单后的事件行（incident_no/type/severity/status/title/order_sn/detected_at/
+            last_seen_at/detect_count/domain/resolved_at/owner_admin_id/owner_username/owner_nick_name，
+            与 list 的 IncidentVo 同形；status=6，resolved_at 为已写库的终态时间，负责人三字段按当前负责人回读）。
             错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：reason 空/缺失 ⇒ code=400 +
             INCIDENT_REASON_REQUIRED；incidentNo 解析不到事件 ⇒ code=404 + INCIDENT_NOT_FOUND；
             当前态不在 {RESOLVED, FALSE_POSITIVE} ⇒ code=409 + INCIDENT_NOT_CLOSABLE（message 点名当前态）；
             读后写窗口内状态被并发改变（CAS 0 行）⇒ code=409 + INCIDENT_NOT_CLOSABLE（message 标「并发」）；
             全部拒绝路径均零行入库、零行审计。
+
+  /ops/incidents/{incidentNo}/assign:
+    x-mallops-service: mall-admin
+    post:
+      tags: [incidents]
+      summary: 事件负责人指派（owner_admin_id；null 取消指派）
+      description: >-
+        E-P2：事件负责人只能经本口指派/取消（不改 fingerprint 与状态机）。请求体必填 owner_admin_id：
+        整数（ums_admin.id）或 null（取消指派）；缺键、非整数、负数、类型不对 ⇒ 400 INCIDENT_OWNER_INVALID；
+        owner_admin_id 不在 ums_admin.id 中 ⇒ 400 INCIDENT_OWNER_NOT_FOUND。权限与 notes/close 同档：
+        登录后台账号且通过 OpsPermissionChecker.Kind.EXECUTE；actor 只从 Sa-Token 会话取 admin:{id}，⛔ 采信请求体自报身份。
+        事务：同一连接先 SELECT id, owner_admin_id ... FOR UPDATE（不存在 ⇒ 404 INCIDENT_NOT_FOUND 并回滚）；
+        目标与当前相同 ⇒ 不 UPDATE、不写审计，回读行 + changed=false、duplicate=false；
+        不同 ⇒ 仅 UPDATE owner_admin_id（G-135 只授这一列），写一条 ops_audit_event：
+        action=ASSIGN、before_state=NULL、after_state=NULL、detail={incident_no, owner_admin_id,
+        previous_owner_admin_id, trigger}；event_key = incident:{id}:ASSIGN:{actor}:{transition 摘要}，
+        命中 uk_ops_audit_event_key（同一 transition 重放）⇒ 回读既有审计行、duplicate=true；
+        提交前回读整行（含 owner 三字段与 resolved_at），失败回滚 + WRITE_FAILED。
+      x-mallops-batch: E-P2
+      x-mallops-status: implemented
+      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner_admin_id]
+              properties:
+                owner_admin_id:
+                  type: integer
+                  nullable: true
+                  description: "负责人 ums_admin.id；null=取消指派；负数/非整数/缺键 ⇒ INCIDENT_OWNER_INVALID"
+      responses:
+        '200':
+          description: >-
+            data = 指派后的事件行（与 list 的 Incident 同形，含 resolved_at 与
+            owner_admin_id/owner_username/owner_nick_name）+ changed（true=本次改了负责人 /
+            false=目标与当前相同，未 UPDATE 未写审计）+ duplicate（true=同一 transition 的 ASSIGN
+            审计命中唯一键，未重复入账）。
+        '400': { description: "400 INCIDENT_OWNER_INVALID（缺键/非整数/负数/类型不对）或 INCIDENT_OWNER_NOT_FOUND（ums_admin.id 不存在）" }
+        '401': { description: "401 OPS_LOGIN_REQUIRED（未登录 / 会话缺少后台用户信息）" }
+        '403': { description: "403 OPS_PERMISSION_DENIED（缺运维执行资源位）" }
+        '404': { description: "404 INCIDENT_NOT_FOUND（事件不存在）" }
 
   /ops/incidents/{incidentNo}:
     x-mallops-service: mall-admin
@@ -592,7 +687,7 @@ paths:
       parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
       responses:
         '200':
-          description: OK
+          description: "data = {incident, latest_plan, latest_diagnosis}；incident 为事件全列（含有效 domain（COALESCE(domain_override, 指纹派生)）、resolved_at 与 owner_admin_id/owner_username/owner_nick_name，未终结/未指派为 null；内部 domain_override 不对外暴露）。"
           content:
             application/json:
               schema:
@@ -638,6 +733,38 @@ paths:
             code=404 + OPS_RUN_NOT_FOUND；portal 不可用或回非 200 / 缺 ticket ⇒ code=503 + OPS_TICKET_UNAVAILABLE。
             两条拒绝路径均不写库、不下发空票。
 
+  /ops/diagnoses:
+    x-mallops-service: mall-admin
+    get:
+      tags: [diagnosis]
+      summary: 全局诊断运行列表（跨事件筛选 + 分页）
+      description: "后台登录态；按 create_time DESC, id DESC 排序。status 接受状态名（QUEUED/RUNNING/DONE/FAILED/INSUFFICIENT_EVIDENCE/CANCELLING/CANCELLED）或存储值 1~7，非法 ⇒ 400 OPS_RUN_STATUS_INVALID；incidentNo 精确匹配事件号（无匹配返回空页，不是 404）；pageSize 上限 100 由 RequestParamGuardInterceptor 拦截。"
+      x-mallops-batch: W-P1
+      x-mallops-status: implemented
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, description: "运行状态名或存储值 1~7；非法 ⇒ 400 OPS_RUN_STATUS_INVALID" } }
+        - { name: incidentNo, in: query, required: false, schema: { type: string, description: "精确匹配事件号" } }
+        - { name: pageNum, in: query, required: false, schema: { type: integer, default: 1 } }
+        - { name: pageSize, in: query, required: false, schema: { type: integer, default: 20, maximum: 100 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: '#/components/schemas/CommonPage'
+                          - type: object
+                            properties:
+                              list:
+                                type: array
+                                items: { $ref: '#/components/schemas/DiagnosisRunListItem' }
+
   /ops/diagnoses/{runId}:
     x-mallops-service: mall-admin
     get:
@@ -657,6 +784,24 @@ paths:
                   - type: object
                     properties: { data: { $ref: '#/components/schemas/DiagnosisRun' } }
 
+  /ops/diagnoses/{runId}/events:
+    x-mallops-service: mall-admin
+    get:
+      tags: [diagnosis]
+      summary: 运行事件时间线（只读；seq 游标增量）
+      description: "后台登录态；只下发 event_class=1 普通诊断事件（账务事件 event_class=2 不下发），按 seq ASC。ts 取 ops_diagnosis_event.create_time 的本地时间 ISO 字符串（⛔ 读取时刻；create_time 为空给 null）；payload 原样回库内脱敏 JSON。sinceSeq 默认 0，负数 ⇒ 400 OPS_SINCE_SEQ_INVALID；limit 默认 200、范围 1~500，越界 ⇒ 400 OPS_LIMIT_INVALID；run 不存在 ⇒ 404 OPS_RUN_NOT_FOUND。"
+      x-mallops-batch: W-P2
+      x-mallops-status: implemented
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: integer } }
+        - { name: sinceSeq, in: query, required: false, schema: { type: integer, default: 0, minimum: 0, description: "返回 seq > sinceSeq 的事件" } }
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 200, minimum: 1, maximum: 500, description: "越界 ⇒ 400 OPS_LIMIT_INVALID" } }
+      responses:
+        '200':
+          description: "OK（data: {run_id, last_event_seq, events:[{seq,event_type,agent_id,task_id,payload,ts}]}；events 只含 event_class=1、seq 升序；W-P4 起事件类型含 llm.completed：payload 含 agentId/role/stage/model/promptTokens/completionTokens/totalTokens/latencyMs/finishReason 与可选 costCny/pricingVersion/pricingReason/promptDigest/responseDigest，无 usage 时 token 为 null）"
+        '400': { description: "OPS_SINCE_SEQ_INVALID / OPS_LIMIT_INVALID" }
+        '404': { description: "OPS_RUN_NOT_FOUND（CommonResult 包装）" }
+
   /ops/diagnoses/{runId}/agents:
     x-mallops-service: mall-admin
     get:
@@ -667,7 +812,7 @@ paths:
       parameters: [ { name: runId, in: path, required: true, schema: { type: integer } } ]
       responses:
         '200':
-          description: "OK（data: agent_id/role/domain/status/objective/tool_calls/evidence_ids/duration_ms/tokens/parent_task_id/started_at/finished_at）；查无 run 走 HTTP 200 + code=404 OPS_RUN_NOT_FOUND（CommonResult 口径）"
+          description: "OK（data: agent_id/role/domain/status/objective/tool_calls/evidence_ids/duration_ms/tokens/parent_task_id/started_at/finished_at）；tokens 从 llm.completed 事件按 agentId 累加 totalTokens，无事件或无 usage 时保持 null（⛔ 0）；查无 run 走 HTTP 200 + code=404 OPS_RUN_NOT_FOUND（CommonResult 口径）"
 
   /ops/diagnoses/{runId}/messages:
     x-mallops-service: mall-admin
@@ -683,6 +828,19 @@ paths:
       responses:
         '200':
           description: "OK（CommonPage<{seq,from,to,task_id,kind,summary,ts}>）"
+
+  /ops/diagnoses/{runId}/export:
+    x-mallops-service: mall-admin
+    get:
+      tags: [diagnosis]
+      summary: 运行导出（脱敏 JSON 包；只读）
+      description: "后台登录态，与 GET /ops/diagnoses/{runId} 同守卫。返回 {schema_version, exported_at, run, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, events}；导出复用详情/Agent/消息/事件组装口径：run 含详情非敏感标量字段与 step_count/duration_ms，messages 全量按 seq 升序，events 只含 event_class=1 全量（字段与 /events 一致、按 seq 升序、ts 为事件 create_time），agents 为读时组装结果；递归过滤凭据类与原始 prompt/response 键，token 计数与 digest 保留；run 不存在 ⇒ 404 OPS_RUN_NOT_FOUND；不写审计。⛔ 不提供 DELETE /ops/diagnoses/{runId}：诊断运行属审计证据，保留期由运维数据保留策略处理。"
+      x-mallops-batch: W-P5
+      x-mallops-status: implemented
+      parameters: [ { name: runId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200': { description: "OK（data: {schema_version, exported_at, run:{run_id,incident_id,status,model_version,create_time,started_at,finished_at,terminal_reason,step_count,duration_ms,...}, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, events}）" }
+        '404': { description: "OPS_RUN_NOT_FOUND（CommonResult 包装）" }
 
   /ops/diagnoses/{runId}/cancel:
     x-mallops-service: mall-admin
@@ -861,18 +1019,37 @@ paths:
           description: "窗口；并决定 trend 桶粒度（24h⇒小时/24 桶，7d⇒天/7 桶）。桶字段名是 bucket（v1.3 由 date 改）"
         - name: distWindow
           in: query
-          schema: { type: string, enum: [1h, 6h, 12h], default: 6h }
-          description: "⛔ 只影响 type_distribution：1h⇒5min、6h⇒30min、12h⇒1h，三档各 12 桶，空桶按 0（⛔ 不插值、⛔ 不省略）"
+          schema: { type: string, enum: [1h, 3h, 6h, 12h], default: 6h }
+          description: "⛔ 只影响 type_distribution 与 severity_distribution：1h⇒5min、3h⇒15min、6h⇒30min、12h⇒1h，四档各 12 桶，空桶按 0（⛔ 不插值、⛔ 不省略）"
       responses:
         '200':
           description: >-
             六段 data = kpis{open_incidents,opened_today,repair_success_rate,avg_handle_minutes} /
             trend[{bucket,created,resolved,false_positive}] / type_distribution[{bucket,type,count}] /
+            severity_distribution[{bucket,severity,count}] /
             service_health[{service,status,latency_ms,availability}] /
             repair_outcomes{verified,failed,already_paid_other,not_effective,inconclusive,total_terminal} /
             recent[{incident_no,title,severity,status,detected_at}] /
             http_error_rate{window_hours,window_start,window_end,source,threshold,state,reason,rate,within_threshold,
-            server_errors,total,coverage_seconds,complete,trend[{bucket,rate,total,server_errors}]}。
+            server_errors,total,coverage_seconds,complete,trend[{bucket,rate,total,server_errors}]} /
+            incident_metrics{open_by_severity{"1","2","3","4"},open_yesterday,open_delta_yesterday,
+            avg_handle_minutes_prev,avg_handle_minutes_delta,avg_handle_trend[{bucket,avg_handle_minutes}],
+            week_events,week_resolved,last_week_events,week_delta_events,week_resolved_rate}。
+            severity_distribution 口径（E-P4，只受 distWindow 影响、不受 range 影响，按 detected_at 归桶）：
+            固定 4 个严重度（1~4）× 12 桶 = 48 行，按 severity 升序、桶升序；空桶 count=0（⛔ 省略、⛔ 插值）；
+            与 type_distribution 共用同一窗口/桶骨架（first/end/lastStart 同一套计算），type_distribution 形状不变。
+            incident_metrics 口径（E-P3，全部以 DB NOW() 为锚点，空样本一律 null 不补 0）：
+            open_by_severity 只数活动态 status∈{1,2,3,5} 按 severity 分组，四键固定输出、缺档补 0，总和 = kpis.open_incidents；
+            open_yesterday = detected_at <= now-1day AND (resolved_at IS NULL OR resolved_at > now-1day) 的未关闭数
+            （已知边界：历史终态但 resolved_at 为 NULL 的行按「当时仍未关闭」计）；open_delta_yesterday = kpis.open_incidents - open_yesterday；
+            avg_handle_minutes_prev = 上一等长窗口 [now-2*rangeHours, now-rangeHours) 内 resolved_at 落窗、
+            detected_at 非空的 TIMESTAMPDIFF(MINUTE, detected_at, resolved_at) 均值（四舍五入 2 位，无样本 null）；
+            avg_handle_minutes_delta = kpis.avg_handle_minutes - avg_handle_minutes_prev（任一 null ⇒ null，四舍五入 2 位）；
+            avg_handle_trend 固定最近 7 个自然日（含今天，按 resolved_at 的 DB 日期分桶、桶升序，bucket 为
+            YYYY-MM-DD 00:00:00 转 ISO 本地串），空日 avg_handle_minutes=null（⛔ 补 0），不受 range 影响；
+            week_events = 本周一 00:00（DB 本地日期）到 now 内 detected_at 的事件数；week_resolved = 这批事件中 resolved_at 非空数；
+            last_week_events = 上周一 00:00 到本周一 00:00（左闭右开）内 detected_at 的事件数；
+            week_delta_events = week_events - last_week_events；week_resolved_rate = week_events==0 ? null : week_resolved/week_events（⛔ 分母 0 写 0）。
             http_error_rate 口径：固定 24h 窗口，读 ops_observation_snapshot 里 source=jvm/object_id=mall-admin 的
             http.total 与 http.server_errors 累计计数做差（Δerrors/Δtotal，⛔ 不读进程生命周期的 server_error_rate）；
             同一 process_started_at 段内才做差，负增量按缺项失败关闭；分母 0 ⇒ state=no_traffic、rate=null（⛔ 不写 0%）；
@@ -888,7 +1065,7 @@ paths:
             ⛔ 代码里点名端口；探活超时 2s、整段缓存 30s；拿不到读数 ⇒ status=UNKNOWN 且 latency_ms/availability 为 null
             （可用性现库无台账 ⇒ 恒 null，⛔ 编一个 0.999）。
             错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：range 非法 code=400 + DASHBOARD_RANGE_INVALID；
-            distWindow 非法 code=400 + DASHBOARD_DIST_WINDOW_INVALID；聚合本身失败 code=500 + DASHBOARD_AGGREGATION_FAILED
+            distWindow 非法（只接受 1h、3h、6h 或 12h）code=400 + DASHBOARD_DIST_WINDOW_INVALID；聚合本身失败 code=500 + DASHBOARD_AGGREGATION_FAILED
             （⛔ 回全 0 空壳，那会把「读不到」念成「0 起事件」）
 
   /ops/workflows:

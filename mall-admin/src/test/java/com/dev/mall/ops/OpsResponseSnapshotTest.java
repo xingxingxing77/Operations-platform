@@ -94,12 +94,33 @@ class OpsResponseSnapshotTest {
                 .thenReturn(List.of(map("bucket", "2026-12-14 09:00", "total", 2L, "resolved", 1L)));
         when(repository.typeDistribution(eq(conn), eq(now), any()))
                 .thenReturn(List.of(map("type", "PAY_ORDER_MISMATCH", "count", 2L)));
+        when(repository.severityDistribution(eq(conn), eq(now), any()))
+                .thenReturn(List.of(map("bucket", "2026-12-14T09:45:00", "severity", 1, "count", 2L)));
         when(repository.recent(conn))
                 .thenReturn(List.of(map("incident_no", "INC-1", "status", 2, "title", "probe")));
         when(repository.diagnosisRuntime(conn, windowStart, now))
                 .thenReturn(map("runs", 5L, "failed", 1L));
         when(repository.pipelineHealth(conn, now))
                 .thenReturn(map("mysql", "ok", "redis", "ok"));
+        when(repository.incidentMetrics(conn, now, 24)).thenReturn(map(
+                "open_by_severity", map("1", 1L, "2", 2L, "3", 0L, "4", 0L),
+                "open_yesterday", 2L,
+                "open_delta_yesterday", 1L,
+                "avg_handle_minutes_prev", 120.5,
+                "avg_handle_minutes_delta", -10.25,
+                "avg_handle_trend", List.of(
+                        map("bucket", "2026-12-08T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-09T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-10T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-11T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-12T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-13T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-14T00:00:00", "avg_handle_minutes", 150.0)),
+                "week_events", 4L,
+                "week_resolved", 3L,
+                "last_week_events", 2L,
+                "week_delta_events", 2L,
+                "week_resolved_rate", 0.75));
 
         OpsDashboardService service = new OpsDashboardService(repository, null, "", 0.05d);
 
@@ -117,7 +138,8 @@ class OpsResponseSnapshotTest {
         when(repository.incidentWithDomain(conn, "INC-1")).thenReturn(map(
                 "id", 5L, "incident_no", "INC-1", "status", 2, "severity", 2,
                 "type", "PAY_ORDER_MISMATCH", "title", "probe", "order_sn", "SN-1",
-                "detected_at", detectedAt, "create_time", detectedAt));
+                "detected_at", detectedAt, "create_time", detectedAt,
+                "owner_admin_id", 7L, "owner_username", "ops-owner", "owner_nick_name", "运维负责人"));
         when(repository.latestPlan(conn, 5L)).thenReturn(map(
                 "id", 7L, "status", 3, "action", "reconcile_order_payment", "version", 2));
         when(repository.latestDiagnosis(conn, 5L)).thenReturn(map(
@@ -168,7 +190,15 @@ class OpsResponseSnapshotTest {
         when(repository.countIncidents(eq(conn), any(), any())).thenReturn(1L);
         when(repository.listIncidents(eq(conn), any(), any(), eq(20), eq(0)))
                 .thenReturn(List.of(map("id", 5L, "incident_no", "INC-1", "status", 2,
-                        "severity", 2, "title", "probe", "create_time", Timestamp.valueOf("2026-12-14 09:00:00"))));
+                        "severity", 2, "title", "probe", "resolved_at", null,
+                        "owner_admin_id", 7L, "owner_username", "ops-owner", "owner_nick_name", "运维负责人",
+                        "create_time", Timestamp.valueOf("2026-12-14 09:00:00"))));
+        Map<String, Long> severityCounts = new LinkedHashMap<>();
+        severityCounts.put("1", 1L);
+        severityCounts.put("2", 0L);
+        severityCounts.put("3", 0L);
+        severityCounts.put("4", 0L);
+        when(repository.severityCounts(eq(conn), any(), any())).thenReturn(severityCounts);
 
         assertSnapshot("incident-list",
                 new OpsIncidentService(dataSource, repository).list(null, null, null, null, null, 1, 20));
@@ -206,6 +236,26 @@ class OpsResponseSnapshotTest {
 
         assertSnapshot("incident-audit",
                 new OpsIncidentService(dataSource, repository).audit("INC-1"));
+    }
+
+    @Test
+    @DisplayName("事件诊断列表 · diagnoses：行补 step_count / duration_ms（未终态 duration_ms 为 null）")
+    void incidentDiagnosesSnapshot() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection conn = mock(Connection.class);
+        OpsIncidentRepository repository = mock(OpsIncidentRepository.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(repository.incidentIdByNo(conn, "INC-1")).thenReturn(Map.of("id", 5L));
+        Timestamp createdAt = Timestamp.valueOf("2026-12-14 09:00:00");
+        Timestamp finishedAt = Timestamp.valueOf("2026-12-14 09:00:05");
+        when(repository.diagnoses(conn, 5L)).thenReturn(List.of(
+                map("id", 9L, "status", 3, "create_time", createdAt, "finished_at", finishedAt,
+                        "model_version", "m1", "step_count", 3L, "duration_ms", 5000L),
+                map("id", 10L, "status", 2, "create_time", createdAt, "finished_at", null,
+                        "model_version", "m1", "step_count", 1L, "duration_ms", null)));
+
+        assertSnapshot("incident-diagnoses",
+                new OpsIncidentService(dataSource, repository).diagnoses("INC-1"));
     }
 
     @Test

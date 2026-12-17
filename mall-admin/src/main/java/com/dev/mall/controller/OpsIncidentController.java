@@ -1,6 +1,5 @@
 package com.dev.mall.controller;
 
-import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.dto.UserDto;
@@ -24,11 +23,12 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 异常事件接口：列表、详情、证据、诊断、审计五个只读入口，加上人工报障、处理备注、关单三个写入入口。
+ * 异常事件接口：列表、详情、证据、诊断、审计五个只读入口，加上人工报障、处理备注、指派、关单四个写入入口。
  *
  * <p>F-P3-4 起本类只做三件事：取登录人、查 EXECUTE 资源位、把请求转交
  * {@link OpsIncidentService}。事务编排、报障归并/重试、备注与关单的幂等、五个读口的查询编排都在
- * 业务类；全部 SQL 在 {@code OpsIncidentRepository}。类名、网址、方法签名、参数与返回形状与拆分前一致。
+ * 业务类；全部 SQL 在 {@code OpsIncidentRepository}。既有方法签名、参数与返回形状与拆分前一致；
+ * E-P2 按方案新增负责人指派入口。
  *
  * <p>整个控制器受配置开关 {@code mall.ops.enabled} 控制：开关关闭时不注册任何路由，请求返回 404。
  */
@@ -51,7 +51,7 @@ public class OpsIncidentController {
     @Operation(summary = "异常事件列表（筛选 + 分页）")
     @RequestMapping(value = "", method = RequestMethod.GET)
     @ResponseBody
-    public CommonResult<CommonPage<Map<String, Object>>> list(
+    public CommonResult<Map<String, Object>> list(
             @RequestParam(value = "status", required = false) Integer status,
             @RequestParam(value = "severity", required = false) Integer severity,
             @RequestParam(value = "type", required = false) String type,
@@ -105,6 +105,28 @@ public class OpsIncidentController {
             return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         return incidentService.note(incidentNo, body, actor(adminId));
+    }
+
+    /** 指派事件负责人：请求体 owner_admin_id 为整数或 null（null 取消指派），写审计 action=ASSIGN。 */
+    @Operation(summary = "事件负责人指派（同值 no-op；同 transition 重放审计幂等）")
+    @RequestMapping(value = "/{incidentNo}/assign", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> assign(@PathVariable("incidentNo") String incidentNo,
+                                                    @RequestBody(required = false) Map<String, Object> body) {
+        // 与 notes/close 同档：登录后台账号 + EXECUTE 资源位，失败关闭；actor 只从会话取，⛔ 采信请求体自报身份
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
+        }
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
+        }
+        Long adminId = opsUser.getId();
+        if (adminId == null) {
+            // 会话里有用户对象却缺 id：按未登录处理，避免写出 admin:null
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
+        }
+        return incidentService.assign(incidentNo, body, actor(adminId));
     }
 
     /** 关单：请求体只有 reason，目标状态固定为 6 CLOSED，合法来源只有 4 RESOLVED 与 7 FALSE_POSITIVE。 */

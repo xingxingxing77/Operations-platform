@@ -28,13 +28,14 @@ import java.util.Map;
  * MallOps 诊断的触发入口与多 Agent 运行视图。
  *
  * <p>F-P3-3 起本类只做三件事：取登录人、查 EXECUTE 资源位、把请求转交
- * {@link OpsDiagnosisService}。事务编排、建 run、审计、取消结果码映射、签票与三个读时视图
+ * {@link OpsDiagnosisService}。事务编排、建 run、审计、取消结果码映射、签票与四个读时视图
  * 都在业务类；全部 SQL 在 {@code OpsDiagnosisRepository}。类名、网址、方法签名、参数与
  * 返回形状与拆分前一致。
  *
- * <p>对外六个接口：创建运行（202 表示已受理，不代表已完成；同一故障事件同时只允许一个活动运行，
- * 重复或并发请求返回已存在的那次运行）、运行详情、各 Agent 状态、任务委派消息（后两者在读取时
- * 从 ops_diagnosis_event 事件流即时拼装）、取消运行、签发诊断 SSE 用的短期票。
+ * <p>对外九个接口：创建运行（202 表示已受理，不代表已完成；同一故障事件同时只允许一个活动运行，
+ * 重复或并发请求返回已存在的那次运行）、全局运行列表、运行详情、运行事件时间线、各 Agent 状态、
+ * 任务委派消息（时间线、各 Agent 状态与消息在读取时从 ops_diagnosis_event 事件流拼装）、运行导出、
+ * 取消运行、签发诊断 SSE 用的短期票。⛔ 不提供 DELETE /ops/diagnoses/{runId}（诊断运行属审计证据）。
  *
  * <p>整个类由配置开关 mall.ops.enabled 控制：开关关闭时该路由不注册，访问得到 404。
  */
@@ -85,12 +86,41 @@ public class OpsDiagnosisController {
 
     // ------------------------------------------------------------------ 查询接口（GET）
 
+    /**
+     * 全局运行列表（跨事件），供诊断工作台左侧列表使用：可按运行状态（状态名或存储值）与事件号精确筛选，
+     * 按 create_time DESC, id DESC 分页；空结果返回空页。pageSize 上界由 RequestParamGuardInterceptor 统一拦截。
+     */
+    @Operation(summary = "全局诊断运行列表（跨事件筛选 + 分页）")
+    @RequestMapping(value = "/diagnoses", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<CommonPage<Map<String, Object>>> listRuns(
+            @RequestParam(value = "status", required = false) String status,
+            @RequestParam(value = "incidentNo", required = false) String incidentNo,
+            @RequestParam(value = "pageNum", required = false, defaultValue = "1") Integer pageNum,
+            @RequestParam(value = "pageSize", required = false, defaultValue = "20") Integer pageSize) {
+        return diagnosisService.listRuns(status, incidentNo, pageNum, pageSize);
+    }
+
     /** 运行详情，供轮询使用：返回状态、假设、缺失证据、诊断结论、步骤轨迹，以及从事件流即时拼装的 Agent 概要。 */
     @Operation(summary = "诊断运行详情（轮询兜底）")
     @RequestMapping(value = "/diagnoses/{runId}", method = RequestMethod.GET)
     @ResponseBody
     public CommonResult<Map<String, Object>> detail(@PathVariable("runId") Long runId) {
         return diagnosisService.detail(runId);
+    }
+
+    /**
+     * 运行事件时间线只读口：按 seq 游标增量读取普通诊断事件（event_class=1），ts 取事件原始 create_time。
+     * 这不是 SSE 流（不要求一次性票），只是普通后台读口；run 不存在回 404 OPS_RUN_NOT_FOUND。
+     */
+    @Operation(summary = "运行事件时间线（只读；seq 游标增量）")
+    @RequestMapping(value = "/diagnoses/{runId}/events", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> events(
+            @PathVariable("runId") Long runId,
+            @RequestParam(value = "sinceSeq", required = false, defaultValue = "0") Long sinceSeq,
+            @RequestParam(value = "limit", required = false, defaultValue = "200") Integer limit) {
+        return diagnosisService.events(runId, sinceSeq, limit);
     }
 
     /** 各 Agent 的状态视图：读取时由 agent.started、agent.handoff、tool.completed、evidence.added、agent.completed、agent.failed 六类事件拼装。 */
@@ -113,6 +143,17 @@ public class OpsDiagnosisController {
             @RequestParam(value = "pageNum", required = false, defaultValue = "1") Integer pageNum,
             @RequestParam(value = "pageSize", required = false, defaultValue = "20") Integer pageSize) {
         return diagnosisService.messages(runId, pageNum, pageSize);
+    }
+
+    /**
+     * 运行导出（只读脱敏 JSON 包）：后台登录态，与运行详情同守卫；复用详情/Agent/消息/事件组装函数。
+     * ⛔ 不提供 DELETE /ops/diagnoses/{runId}（诊断运行属审计证据，保留期由运维数据保留策略处理）。
+     */
+    @Operation(summary = "运行导出（脱敏 JSON 包；只读）")
+    @RequestMapping(value = "/diagnoses/{runId}/export", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> export(@PathVariable("runId") Long runId) {
+        return diagnosisService.export(runId);
     }
 
     // ------------------------------------------------------------------ 取消运行（POST）

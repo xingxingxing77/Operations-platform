@@ -301,7 +301,7 @@ C1_EVENT_TYPES = {
     "agent.message", "agent.completed", "agent.failed", "hypothesis_updated",
     "evidence_collected", "node_started", "node_completed", "diagnosis_completed",
     "repair_plan_created", "run_completed", "run_insufficient_evidence", "run_cancelling",
-    "run_cancelled", "run_failed", "heartbeat",
+    "run_cancelled", "run_failed", "heartbeat", "llm.completed",
 }
 
 
@@ -328,6 +328,8 @@ def test_event_constructor_vocabulary_is_frozen_to_c1():
         ops_events.run_cancelled(7, "user")["event"],
         ops_events.run_failed(7, "CHANNEL_UNAVAILABLE")["event"],
         ops_events.heartbeat(7)["event"],
+        ops_events.llm_completed(7, "coordinator", "COORDINATOR", "coordinate", "m",
+                                 1, 2, 3, 4, "stop")["event"],
     }
     assert built == C1_EVENT_TYPES
     assert set(ops_events.EVENT_TYPES) == C1_EVENT_TYPES
@@ -349,6 +351,54 @@ def test_event_payload_keys_follow_c1_camel_case():
     assert ops_events.diagnosis_completed(7, 0.82, ["H4"], ["channel_query"])["data"] == \
         {"runId": 7, "confidence": 0.82, "rootCauseCandidates": ["H4"], "missingEvidence": ["channel_query"]}
     assert "seq" not in ops_events.run_queued(7)["data"]
+
+
+def test_llm_completed_constructor_fields_and_null_tokens():
+    """llm.completed 构造器：九个固定字段 + 可选费用/digest；无 usage 时 token 为 null（⛔ 0）。"""
+    evt = ops_events.llm_completed(
+        7, "coordinator", "COORDINATOR", "coordinate", "it-model",
+        12, 8, 20, 345, "stop",
+        costCny="0.0001", pricingVersion="v1", promptDigest="abc123", responseDigest="def456")
+    assert evt["event"] == "llm.completed"
+    assert evt["data"] == {
+        "runId": 7, "agentId": "coordinator", "role": "COORDINATOR", "stage": "coordinate",
+        "model": "it-model", "promptTokens": 12, "completionTokens": 8, "totalTokens": 20,
+        "latencyMs": 345, "finishReason": "stop", "costCny": "0.0001",
+        "pricingVersion": "v1", "promptDigest": "abc123", "responseDigest": "def456"}
+
+    no_usage = ops_events.llm_completed(
+        7, "A", "INVESTIGATOR", "investigate", "it-model",
+        None, None, None, 5, "error", costCny=None, pricingVersion=None,
+        pricingReason="no_usage", promptDigest="p1", responseDigest=None)["data"]
+    assert no_usage["promptTokens"] is None
+    assert no_usage["completionTokens"] is None
+    assert no_usage["totalTokens"] is None
+    assert no_usage["finishReason"] == "error"
+    assert no_usage["costCny"] is None and no_usage["pricingVersion"] is None
+    assert no_usage["responseDigest"] is None
+
+
+def test_tool_completed_optional_source_and_status_fields():
+    """构造器保留旧五键（含 runId 外壳），新增可选来源/状态键只在显式传入时写入。"""
+    old = ops_events.tool_completed(7, "order", "order_timeline", "status=0", 420)["data"]
+    assert old == {"runId": 7, "agentId": "order", "tool": "order_timeline",
+                   "digest": "status=0", "ms": 420}
+
+    full = ops_events.tool_completed(
+        7, "B", "active_pay_query", "status=0", 420,
+        dependency="portal-payments", ok=False, attempts=2, round=1,
+        phase="followup", evidence_id=91)["data"]
+    assert full == {"runId": 7, "agentId": "B", "tool": "active_pay_query", "digest": "status=0",
+                    "ms": 420, "dependency": "portal-payments", "ok": False, "attempts": 2,
+                    "round": 1, "phase": "followup", "evidence_id": 91}
+
+    # 显式传 None 时键存在且值为 null（与"未传入"区分）
+    with_null_evidence = ops_events.tool_completed(
+        7, "A", "db_readonly:order_snapshot", "ok", 5,
+        dependency="db", ok=True, attempts=1, round=0,
+        phase="initial", evidence_id=None)["data"]
+    assert "evidence_id" in with_null_evidence and with_null_evidence["evidence_id"] is None
+    assert with_null_evidence["phase"] == "initial" and with_null_evidence["round"] == 0
 
 
 FIXED_TS = dt.datetime(2026, 10, 15, 18, 30, 0)
@@ -1536,6 +1586,14 @@ async def test_graph_emits_tool_and_evidence_events():
         ("E", "db_readonly:order_history"), ("E", "trade_events"),
         ("B", "active_pay_query"), ("B", "db_readonly:payment_facts")}, tool_evts
     assert all(d["tool"] and d["digest"] and isinstance(d["ms"], int) and d["ms"] >= 0 for d in tool_evts)
+    # W-P3：来源分组与状态字段齐全（dependency 缺省由 _dependency_of 补齐；初始轮 round=0/phase=initial）
+    required_new = {"dependency", "ok", "attempts", "round", "phase", "evidence_id"}
+    assert all(required_new <= set(d) for d in tool_evts), tool_evts
+    assert all(d["dependency"] == ops_tools._dependency_of(d["tool"]) for d in tool_evts)
+    assert all(d["ok"] is True and d["attempts"] == 1 and d["round"] == 0
+               and d["phase"] == "initial" for d in tool_evts)
+    snapshot_evt = next(d for d in tool_evts if d["tool"] == "db_readonly:order_snapshot")
+    assert isinstance(snapshot_evt["evidence_id"], int) and snapshot_evt["evidence_id"] > 0
 
     # ② 证据事件：与真实写入的证据一一对应（数量相等、每条 evidenceId 是真实 id、字段齐全）
     real_ids = set(log.rows_by_id())
@@ -1555,6 +1613,81 @@ async def test_graph_emits_tool_and_evidence_events():
             read_agents[d["agentId"]]["evidence_ids"].append(d["evidenceId"])
     assert read_agents["A"]["tool_calls"] >= 1 and read_agents["E"]["tool_calls"] >= 1
     assert read_agents["A"]["evidence_ids"] and read_agents["E"]["evidence_ids"]
+
+
+async def test_tool_completed_event_marks_failed_tool_and_retry_attempts():
+    """失败工具 ok=false 与重试 attempts>1 必须如实进 tool.completed 载荷（不伪装成成功）。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    collected: list = []
+
+    def persist(evt):
+        collected.append(evt)
+        return len(collected)
+
+    writer = ops_events.OpsEventWriter(run_id=1, persist=persist, now=lambda: FIXED_TS)
+
+    async def failing_pay_query(order_sn):
+        return {"ok": False, "reason": "channel-timeout", "attempts": 2}
+
+    empty_final = json.dumps(
+        {"domain": "B", "findings": [], "unresolved": [], "missing_evidence": []},
+        ensure_ascii=False)
+
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("b-inv", "B"))],
+        "B": [_req(("active_pay_query", {"order_sn": "SO-G-1"})), lambda: empty_final],
+        "analyst": [lambda: _hyp_doc(hypotheses=[])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, events=writer, pay_query=failing_pay_query)
+    await h.run()
+
+    tool_evts = [e["data"] for e in collected if e["event"] == "tool.completed"]
+    failed = [d for d in tool_evts if d["agentId"] == "B" and d["tool"] == "active_pay_query"]
+    assert failed, tool_evts
+    evt = failed[0]
+    assert evt["ok"] is False
+    assert evt["attempts"] == 2
+    assert evt["dependency"] == "portal-payments"
+    assert evt["round"] == 0 and evt["phase"] == "initial"
+    assert "evidence_id" in evt and evt["evidence_id"] is None
+    assert evt["digest"] and isinstance(evt["ms"], int)
+
+
+async def test_tool_completed_events_distinguish_initial_and_followup_phase():
+    """补查轮（rounds=1）重派域 C 的 tool.completed 标 round=1/phase=followup，初始轮标 initial。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    collected: list = []
+
+    def persist(evt):
+        collected.append(evt)
+        return len(collected)
+
+    writer = ops_events.OpsEventWriter(run_id=1, persist=persist, now=lambda: FIXED_TS)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "C": [_req(("db_readonly:stock_snapshot", {"sku_id": 98})), lambda: _final_doc("C", log.ids_for("C")[0])],
+        "analyst": [
+            lambda: _hyp_doc(hypotheses=[_hyp("H3", "unknown", [])],
+                             followup={"domain": "C", "missing_evidence_kinds": ["stock_delta"],
+                                       "questions": ["库存实扣是否到位"], "reason": "缺库存读数"}),
+            lambda: _hyp_doc(hypotheses=[_hyp("H3", "supported", [log.ids_for("C")[0]])]),
+        ],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, events=writer)
+    final = await h.run()
+    assert final["rounds"] == 1
+
+    tool_evts = [e["data"] for e in collected if e["event"] == "tool.completed"]
+    initial = [d for d in tool_evts if d["agentId"] in ("A", "B", "E")]
+    followup = [d for d in tool_evts if d["agentId"] == "C"]
+    assert initial, tool_evts
+    assert followup, tool_evts
+    assert all(d["round"] == 0 and d["phase"] == "initial" for d in initial)
+    assert all(d["round"] == 1 and d["phase"] == "followup" for d in followup)
+    assert all(d["dependency"] == ops_tools._dependency_of(d["tool"]) for d in initial + followup)
 
 
 async def test_graph_agent_message_events_pair_with_state_messages():
@@ -1913,6 +2046,171 @@ async def test_stream_text_executor_passes_max_tokens_to_real_request():
     out = await ops_job.stream_text_executor(FakeLlm(), max_tokens=1200)(
         [{"role": "user", "content": "x"}])
     assert out == "ab" and seen["max_tokens"] == 1200
+
+
+def _w4_queues(log) -> dict:
+    """W-P4 记录器测试用的完整三域剧本（A/B/E 都成功，每次调用都能结算）。"""
+    return {
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"),
+                                    _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+              lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+              lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": "reconcile_order_payment",
+                                "params": {"order_id": 11, "amount": "198.00"}, "reason": "x"})],
+    }
+
+
+async def test_run_diagnosis_emits_llm_completed_per_model_call_with_usage():
+    """W-P4：每次实际模型调用各发一条 llm.completed；有 usage 时 token/费用/摘要齐全，无原文。"""
+    rt, log = _make_rt_and_log()
+    result = await ops_job.run_diagnosis(
+        9, runtime=rt, executor=RoleQueueExecutor(_w4_queues(log)),
+        usage_getter=lambda: {"prompt_tokens": 10, "completion_tokens": 5},
+        length_retry_getter=lambda: "stop",
+        evidence_log=log, model_version="it-model")
+    assert result["result"] == "DONE"
+    llm_evts = [e["data"] for e in rt.calls["events"] if e["event"] == "llm.completed"]
+    assert len(llm_evts) == result["budget_calls"] == 9
+
+    counts: dict = {}
+    for data in llm_evts:
+        key = (data["agentId"], data["role"], data["stage"])
+        counts[key] = counts.get(key, 0) + 1
+        assert data["model"] == "it-model"
+        assert data["promptTokens"] == 10
+        assert data["completionTokens"] == 5
+        assert data["totalTokens"] == 15
+        assert isinstance(data["latencyMs"], int) and data["latencyMs"] >= 0
+        assert data["finishReason"] == "stop"
+        assert data["costCny"] == "0.0001" and data["pricingVersion"] == "v1"
+        assert data["pricingReason"] == "priced"
+        assert isinstance(data["promptDigest"], str) and len(data["promptDigest"]) == 12
+        assert isinstance(data["responseDigest"], str) and len(data["responseDigest"]) == 12
+    assert counts == {
+        ("coordinator", "COORDINATOR", "coordinate"): 1,
+        ("A", "INVESTIGATOR", "investigate"): 2,
+        ("B", "INVESTIGATOR", "investigate"): 2,
+        ("E", "INVESTIGATOR", "investigate"): 2,
+        ("analyst", "ANALYST", "analyze"): 1,
+        ("planner", "PLANNER", "plan_draft"): 1,
+    }, counts
+
+    # ⛔ 不保存提示词/响应原文：只发短 digest 与计数
+    blob = json.dumps([e for e in rt.calls["events"] if e["event"] == "llm.completed"],
+                      ensure_ascii=False)
+    assert "Incident（最小化）" not in blob
+    assert "reconcile_order_payment" not in blob
+    assert "diagnosis_completed" not in blob
+
+
+async def test_run_diagnosis_llm_completed_without_usage_keeps_tokens_null():
+    """无 usage（usage_getter 返回 None）⇒ 三个 token 字段为 null（⛔ 0），费用为 null。"""
+    rt, log = _make_rt_and_log()
+    result = await ops_job.run_diagnosis(
+        9, runtime=rt, executor=RoleQueueExecutor(_w4_queues(log)),
+        usage_getter=lambda: None, evidence_log=log, model_version="it-model")
+    assert result["result"] == "DONE"
+    llm_evts = [e["data"] for e in rt.calls["events"] if e["event"] == "llm.completed"]
+    assert len(llm_evts) == result["budget_calls"] == 9
+    for data in llm_evts:
+        assert data["promptTokens"] is None
+        assert data["completionTokens"] is None
+        assert data["totalTokens"] is None
+        assert data["costCny"] is None and data["pricingVersion"] is None
+        assert data["pricingReason"] == "no_usage"
+        assert isinstance(data["latencyMs"], int) and data["latencyMs"] >= 0
+
+
+async def test_run_diagnosis_emits_one_llm_completed_per_retry_call():
+    """回喂重试是实际发出的新调用：分析师重试一次 ⇒ 分析师 llm.completed 恰两条。"""
+    rt, log = _make_rt_and_log()
+    queues = _w4_queues(log)
+    queues["analyst"] = [
+        "这不是 JSON",
+        lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])]),
+    ]
+    result = await ops_job.run_diagnosis(
+        9, runtime=rt, executor=RoleQueueExecutor(queues),
+        usage_getter=lambda: {"prompt_tokens": 4, "completion_tokens": 2},
+        length_retry_getter=lambda: "stop",
+        evidence_log=log, model_version="it-model")
+    assert result["result"] == "DONE"
+    llm_evts = [e["data"] for e in rt.calls["events"] if e["event"] == "llm.completed"]
+    assert len(llm_evts) == result["budget_calls"] == 10
+    analyst_evts = [d for d in llm_evts if d["agentId"] == "analyst"]
+    assert len(analyst_evts) == 2
+    assert all(d["role"] == "ANALYST" and d["stage"] == "analyze" for d in analyst_evts)
+    assert all(d["totalTokens"] == 6 for d in analyst_evts)
+
+
+async def test_recorded_llm_executor_emits_error_finish_without_raw_content():
+    """异常路径：finishReason="error"、耗时照记、token 为 null；载荷不含提示词/响应原文。"""
+    rt, _ = _make_rt_and_log()
+    raw_prompt = "PROMPT-RAW-SENTINEL-931"
+    raw_reply = "RESPONSE-RAW-SENTINEL-842"
+    persisted: list = []
+    writer = ops_events.OpsEventWriter(run_id=9, persist=lambda e: persisted.append(e) or len(persisted))
+
+    async def failing_executor(messages):
+        assert raw_prompt in messages[-1]["content"]
+        raise RuntimeError(raw_reply)
+
+    wrapped = ops_job._recorded_llm_executor(
+        failing_executor, run_id=9, writer=writer, runtime=rt, model_version="it-model",
+        usage_getter=lambda: None, finish_reason_getter=lambda: "stop")
+    token = ops_events.LLM_CALL_CONTEXT.set(
+        {"agentId": "A", "role": "INVESTIGATOR", "stage": "investigate"})
+    try:
+        with pytest.raises(RuntimeError):
+            await wrapped([{"role": "user", "content": raw_prompt}])
+    finally:
+        ops_events.LLM_CALL_CONTEXT.reset(token)
+
+    assert len(persisted) == 1
+    event = persisted[0]
+    assert event["event"] == "llm.completed"
+    data = event["data"]
+    assert data["agentId"] == "A" and data["role"] == "INVESTIGATOR"
+    assert data["stage"] == "investigate"
+    assert data["finishReason"] == "error"
+    assert data["promptTokens"] is None and data["completionTokens"] is None
+    assert data["totalTokens"] is None
+    assert isinstance(data["latencyMs"], int) and data["latencyMs"] >= 0
+    assert data["responseDigest"] is None
+    assert isinstance(data["promptDigest"], str) and len(data["promptDigest"]) == 12
+    blob = json.dumps(persisted, ensure_ascii=False)
+    assert raw_prompt not in blob and raw_reply not in blob
+
+
+async def test_recorded_llm_executor_marks_unpriced_without_price_config():
+    """无单价配置时 costCny/pricingVersion 为 null 且 pricingReason="unpriced"（⛔ 造数）。"""
+    rt, _ = _make_rt_and_log()
+    rt.price_per_1k_cny = ""
+    persisted: list = []
+    writer = ops_events.OpsEventWriter(run_id=9, persist=lambda e: persisted.append(e) or len(persisted))
+
+    async def ok_executor(messages):
+        return "ok"
+
+    wrapped = ops_job._recorded_llm_executor(
+        ok_executor, run_id=9, writer=writer, runtime=rt, model_version="it-model",
+        usage_getter=lambda: {"prompt_tokens": 10, "completion_tokens": 5},
+        finish_reason_getter=lambda: "stop")
+    token = ops_events.LLM_CALL_CONTEXT.set(
+        {"agentId": "A", "role": "INVESTIGATOR", "stage": "investigate"})
+    try:
+        assert await wrapped([{"role": "user", "content": "x"}]) == "ok"
+    finally:
+        ops_events.LLM_CALL_CONTEXT.reset(token)
+    data = persisted[0]["data"]
+    assert data["totalTokens"] == 15
+    assert data["costCny"] is None and data["pricingVersion"] is None
+    assert data["pricingReason"] == "unpriced"
 
 
 async def test_run_diagnosis_happy_path_claims_runs_finishes():

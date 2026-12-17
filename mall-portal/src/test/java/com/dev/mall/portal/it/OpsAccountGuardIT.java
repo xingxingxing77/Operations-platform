@@ -397,6 +397,28 @@ class OpsAccountGuardIT {
     }
 
     @Test
+    void readerAndWriterAdminReadOnlyOwnerDisplayColumns() {
+        provision();
+        // E-P2：G-136 给 reader / writer_admin 只读 ums_admin 的 id/username/nick_name（负责人展示名）
+        for (String[] acct : List.of(new String[]{"ops_reader", readerPwd},
+                new String[]{"ops_writer_admin", writerAdminPwd})) {
+            assertThat(errorOf(acct[0], acct[1], "SELECT id, username, nick_name FROM mall.ums_admin LIMIT 1"))
+                    .as(acct[0] + " 正向：负责人展示三列可读").isNull();
+            assertThat(columnPrivilegeMap(acct[0], "ums_admin"))
+                    .as(acct[0] + " 的 ums_admin 列级授权面")
+                    .contains("id:SELECT", "nick_name:SELECT", "username:SELECT")
+                    .doesNotContain("password", "email", "icon");
+            assertDenied(errorOf(acct[0], acct[1], "SELECT password FROM mall.ums_admin LIMIT 1"),
+                    "for column 'password'");
+            assertDenied(errorOf(acct[0], acct[1], "SELECT email FROM mall.ums_admin LIMIT 1"),
+                    "for column 'email'");
+        }
+        // ops_writer（检测器）不获该读面：最小权限边界仍成立
+        assertDenied(errorOf("ops_writer", writerPwd, "SELECT id FROM mall.ums_admin LIMIT 1"),
+                "for table 'ums_admin'");
+    }
+
+    @Test
     void writerAdminReadsTheReportOrderFace() {
         provision();
         long orderId = seedReportOrder();
