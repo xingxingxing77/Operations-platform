@@ -983,3 +983,131 @@ async def ops_manual_plan_draft(request: Request, body: ManualPlanBody) -> JSONR
                 data.get("replayed"))
     return JSONResponse(content={"code": 200, "message": "success", "data": data},
                         headers={"X-Trace-Id": trace_id})
+
+
+# ---------------------------------------------------------------------------
+# X-P2 只读运维助手：选项回读 + 只读问答（admin 内部代理，浏览器不直连）
+# ---------------------------------------------------------------------------
+
+def _assistant_error(trace_id: str, status: int, code: str, message: str | None = None,
+                     *, agent: str | None = None, model: str | None = None,
+                     degraded: bool = False) -> JSONResponse:
+    data = None
+    if degraded:
+        data = {"reply": None, "suggested_steps": [], "agent": agent, "model": model,
+                "degraded": True, "error_code": code}
+    return JSONResponse(
+        status_code=status,
+        headers={"X-Trace-Id": trace_id},
+        content={"code": status, "message": message or code, "data": data},
+    )
+
+
+@router.get("/ops/assistant/options", response_model=None)
+async def ops_assistant_options(request: Request) -> JSONResponse:
+    """返回配置驱动的 Agent/模型选项；缺模型配置时明确 available=false 与原因。"""
+    trace_id = uuid4().hex
+    if not _internal_token_ok(request):
+        return _unauthorized(trace_id)
+    from app import ops_assistant
+    data = ops_assistant.options(request.app.state.settings)
+    return JSONResponse(content={"code": 200, "message": "success", "data": data},
+                        headers={"X-Trace-Id": trace_id})
+
+
+@router.post("/ops/assistant/chat", response_model=None)
+async def ops_assistant_chat(request: Request) -> JSONResponse:
+    """只读运维助手问答；不写库、不保存提示词/回复原文，不可用回固定降级体。"""
+    trace_id = uuid4().hex
+    if not _internal_token_ok(request):
+        return _unauthorized(trace_id)
+    from app import ops_assistant
+
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001 —— 非法 JSON 统一按参数错
+        return _assistant_error(trace_id, 400, "ASSISTANT_MESSAGE_INVALID",
+                                "ASSISTANT_MESSAGE_INVALID: 请求体必须是 JSON 对象")
+    if not isinstance(payload, dict):
+        return _assistant_error(trace_id, 400, "ASSISTANT_MESSAGE_INVALID",
+                                "ASSISTANT_MESSAGE_INVALID: 请求体必须是 JSON 对象")
+    message = payload.get("message")
+    if not isinstance(message, str) or not message.strip() or len(message) > 2000:
+        return _assistant_error(trace_id, 400, "ASSISTANT_MESSAGE_INVALID",
+                                "ASSISTANT_MESSAGE_INVALID: message 必须是 1~2000 字符")
+    context = payload.get("context")
+    if context is None:
+        context = {}
+    if not isinstance(context, dict):
+        return _assistant_error(trace_id, 400, "ASSISTANT_CONTEXT_INVALID",
+                                "ASSISTANT_CONTEXT_INVALID: context 必须是对象")
+    agent = payload.get("agent") or ops_assistant.DEFAULT_AGENT
+    agent_ids = {str(a.get("id")) for a in ops_assistant.AGENTS}
+    if not isinstance(agent, str) or agent not in agent_ids:
+        return _assistant_error(trace_id, 400, "ASSISTANT_SELECTION_INVALID",
+                                "ASSISTANT_SELECTION_INVALID: 未知 Agent")
+    settings = request.app.state.settings
+    opts = ops_assistant.options(settings)
+    model = payload.get("model") or opts.get("default_model")
+    if not opts.get("available"):
+        LOGGER.info("trace_id=%s assistant_chat agent=%s model=%s msg_len=%d status=503 reason=%s",
+                    trace_id, agent, model, len(message), opts.get("reason"))
+        return _assistant_error(trace_id, 503, "ASSISTANT_UNAVAILABLE",
+                                "AI 服务暂不可用，请稍后重试", agent=agent, model=model,
+                                degraded=True)
+    model_ids = {str(m.get("id")) for m in (opts.get("models") or [])
+                 if isinstance(m, dict)}
+    if not isinstance(model, str) or model not in model_ids:
+        return _assistant_error(trace_id, 400, "ASSISTANT_SELECTION_INVALID",
+                                "ASSISTANT_SELECTION_INVALID: 未知模型")
+    raw_actions = payload.get("allowed_actions") or []
+    if not isinstance(raw_actions, list):
+        return _assistant_error(trace_id, 400, "ASSISTANT_CONTEXT_INVALID",
+                                "ASSISTANT_CONTEXT_INVALID: allowed_actions 必须是数组")
+    allowed_actions = {str(a).strip() for a in raw_actions
+                       if isinstance(a, str) and str(a).strip()}
+    timeout = float(getattr(settings, "ops_assistant_timeout_seconds", 30.0))
+
+    executor = getattr(request.app.state, "ops_assistant_executor", None)
+    if executor is None:
+        llm = getattr(request.app.state, "llm_no_retry", None)
+        if llm is None:
+            return _assistant_error(trace_id, 503, "ASSISTANT_UNAVAILABLE",
+                                    "AI 服务暂不可用，请稍后重试", agent=agent, model=model,
+                                    degraded=True)
+
+        async def executor(messages):  # type: ignore[no-redef]
+            chunks: list[str] = []
+            async for piece in llm.stream_text(messages, max_tokens=1024):
+                if piece:
+                    chunks.append(piece)
+            return "".join(chunks)
+
+    try:
+        data = await ops_assistant.answer(
+            message, context, executor=executor, model=model, agent=agent,
+            allowed_actions=allowed_actions, timeout_seconds=timeout)
+    except ops_assistant.AssistantRateLimited:
+        LOGGER.info("trace_id=%s assistant_chat agent=%s model=%s msg_len=%d status=429",
+                    trace_id, agent, model, len(message))
+        return _assistant_error(trace_id, 429, "ASSISTANT_RATE_LIMITED",
+                                "AI 服务繁忙，请稍后重试", agent=agent, model=model,
+                                degraded=True)
+    except ops_assistant.AssistantUnavailable as exc:
+        LOGGER.info("trace_id=%s assistant_chat agent=%s model=%s msg_len=%d status=503 code=%s",
+                    trace_id, agent, model, len(message), exc.code)
+        return _assistant_error(trace_id, 503, "ASSISTANT_UNAVAILABLE",
+                                "AI 服务暂不可用，请稍后重试", agent=agent, model=model,
+                                degraded=True)
+    except Exception as exc:  # noqa: BLE001 —— 不把异常原文回给调用方
+        LOGGER.warning("trace_id=%s assistant_chat internal_error=%s", trace_id, type(exc).__name__)
+        return _assistant_error(trace_id, 503, "ASSISTANT_UNAVAILABLE",
+                                "AI 服务暂不可用，请稍后重试", agent=agent, model=model,
+                                degraded=True)
+
+    LOGGER.info("trace_id=%s assistant_chat agent=%s model=%s msg_len=%d context_keys=%s "
+                "reply_len=%d steps=%d status=200",
+                trace_id, agent, model, len(message), sorted(str(k) for k in context.keys())[:8],
+                len(data.get("reply") or ""), len(data.get("suggested_steps") or []))
+    return JSONResponse(content={"code": 200, "message": "success", "data": data},
+                        headers={"X-Trace-Id": trace_id})

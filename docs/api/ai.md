@@ -23,6 +23,7 @@
 | 11 | `POST /mall-ai/ops/workflows` | `X-AI-Ticket`（一次性票 = 运营会话；缺/坏 ⇒ 401 `code:40101`） | 🔴 **M12 工作流建 run**（MO-M12wf-7，见 §29）：`{incident_id, order_id, scenario?, step_params?}` → **202** + `Location: /ops/workflows/{id}`，`data{run_id, run_no, scenario, total_steps, actor}`。⛔ actor 只从会话取（请求体自报一律忽略） |
 | 12 | `GET /mall-ai/ops/workflows` · `GET /mall-ai/ops/workflows/{id}` | 同 11 | 🔴 列 run / 详情（run + steps，只读；见 §29）。run 不存在 ⇒ 404 `code:40400` |
 | 13 | `POST /mall-ai/ops/workflows/{id}/tick` | 同 11 | 🔴 推进一步（复用 `ops_workflow_runner.tick`，⛔ 不新增执行语义；见 §29）。`{step_params?}` → `data{run_id, kind, step_no, detail, actor}` |
+| 14 | `GET /mall-ai/ops/assistant/options` · `POST /mall-ai/ops/assistant/chat` | `X-Mall-Internal-Token`（只给 admin 代理，浏览器不直连；见 §32） | 🔴 **X-P2 只读运维助手**：选项回读配置（缺模型 ⇒ available=false, models=[]）；问答入参 `{message(1..2000), context, agent, model, allowed_actions}`，只读无写口、不保存提示词/回复原文；不可用/超时 ⇒ 503 固定降级体 |
 
 **A6.1 四道闸门**（批76；白名单真源在 Java 的 `AiQueryGate`）：① `v_ai_*` 视图/列白名单（两片视图合计 14 列）② 只读账号（缺配置 ⇒ 拒，⛔ 不回落主账号）③ `limit ≤ 200`（超上界**拒**而非截断）+ 语句超时 5s ④ 脱敏黑名单（列名含 `member/phone/nick/password/icon/ip/content` 即拒）。P99 增耗口径 = **四道闸门的纯开销**（用户 2026-09-30 裁定），实测 **0.0026 ms**。
 
@@ -1209,3 +1210,19 @@ MO-M12wf-3~6 已全绿，本批只做 HTTP 接线）。**三 path 四操作**：
 - `mall-ai/tests/test_ops_action_readiness.py` **2 格**（enabled 非只读动作 = 执行器 = 验证器，且都有产品入口；只读旗标不进规划）。
 
 ⚠️ **未验**：真实 mall-ai + 真库的 `skip → 审计行 → 下一 tick 起第 4 步` 端到端未跑（当前是网关 fake + admin 代理桩；`advance_step(PENDING→SKIPPED)` 的落库行为由既有 `test_ops_workflow_daemon.py` 真库档承底）。归 P6 活体切片。
+
+## 32. X-P2 只读运维助手（`/ops/assistant/options` · `/ops/assistant/chat`）
+
+**admin 侧**由 `OpsAssistantController` 提供登录态下的 `GET /ops/assistant/options` 与 `POST /ops/assistant/chat`（契约在 `docs/api/ops-api.yaml`）；**mall-ai 侧**由 `routes_ops.py` 提供同名内部端点，只认 `X-Mall-Internal-Token`。
+
+| 项 | 值 |
+|---|---|
+| 选项 | `GET /ops/assistant/options` → `available/reason/agents/models/default_agent/default_model`；配置键 = `llm_model` + `llm_base_url` + `llm_api_key`，缺一即 `available:false, reason:"LLM_NOT_CONFIGURED", models:[]`；admin 代理不可达回 `available:false, reason:"ASSISTANT_UNAVAILABLE"`（不编造模型） |
+| 问答 | `POST /ops/assistant/chat`：admin 校验登录态、`message` 1~2000、`context` 仅认 `plan_id/incident_no/run_id/order_sn` 四键并调用现有读口校验存在与归属（不存在 404 `ASSISTANT_CONTEXT_NOT_FOUND`；计划与事件不关联/订单号歧义 409 `ASSISTANT_CONTEXT_MISMATCH`；类型不对 400 `ASSISTANT_CONTEXT_INVALID`）；上下文裁剪脱敏后转发 |
+| 输出 | 成功 `data{reply, reply_truncated, context, evidence[], suggested_steps[], agent, model, degraded:false, error_code:null}`；`evidence` 由 admin 基于已校验对象构造（plan/incident/diagnosis/audit/order + 页面路径）；`suggested_steps[].action` 必须命中 `ActionRegistry` 注册表，未注册动作在 admin 与 mall-ai 两侧过滤，步骤恒 `read_only:true` |
+| 只读边界 | `mall-ai/app/ops_assistant.py` 固定只读系统提示与只读工具白名单（16 个只读查询/检索名），无审批/执行/建计划/工作流写入口；不写库、不落审计/业务表、不保存提示词或回复原文；日志只记 trace_id、长度、上下文键名与状态码 |
+| 降级 | 上游异常/超时/模型未配置/限流 → `503 ASSISTANT_UNAVAILABLE`（限流 429 `ASSISTANT_RATE_LIMITED`），`data{reply:null, suggested_steps:[], degraded:true, error_code}`，不返回假回答；上下文证据仍随降级体返回，⛔ 泄漏上游异常原文 |
+
+判据：
+- `mall-ai/tests/test_ops_assistant.py` **22 格**（选项/缺配置、上下文脱敏裁剪、只读工具白名单、输出解析与动作过滤、超时/限流/异常、HTTP 鉴权与参数/降级、日志不含原文）；
+- `mall-admin` `OpsAssistantControllerTest` **7 格** + `OpsAssistantProxyIT` **5/5**（真实运维库夹具：上下文校验/归属、证据与动作过滤、选项缺配置降级、上游异常/限流降级、问答不写审计表）。

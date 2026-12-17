@@ -121,6 +121,88 @@ components:
         recovery_policy: { type: string, description: "超时/半成功/响应丢失三类各自怎么收口；⛔ 无安全补偿 ⇒ escalate_human" }
         lock_rule: { type: string }
 
+    AssistantOptions:
+      type: object
+      required: [available, agents, models]
+      properties:
+        available: { type: boolean, description: "模型配置是否可用；false 时不得用假模型兜底" }
+        reason: { type: string, nullable: true, example: LLM_NOT_CONFIGURED }
+        agents:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, example: sre-readonly }
+              name: { type: string }
+              read_only: { type: boolean }
+        models:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              label: { type: string }
+        default_agent: { type: string, nullable: true }
+        default_model: { type: string, nullable: true }
+
+    AssistantContext:
+      type: object
+      description: "只认 plan_id / incident_no / run_id / order_sn 四键；未知键忽略。admin 服务端校验对象真实存在与关联关系"
+      properties:
+        plan_id: { type: integer, format: int64, minimum: 1 }
+        incident_no: { type: string, minLength: 1, maxLength: 64 }
+        run_id: { type: integer, format: int64, minimum: 1 }
+        order_sn: { type: string, minLength: 1, maxLength: 64 }
+
+    AssistantEvidence:
+      type: object
+      required: [type, id, label, ref]
+      properties:
+        type: { type: string, enum: [plan, incident, diagnosis, audit, order] }
+        id: { type: string }
+        label: { type: string }
+        ref: { type: string, description: "前端可跳转路径，由服务端基于已校验对象构造" }
+
+    AssistantStep:
+      type: object
+      required: [label, read_only]
+      properties:
+        label: { type: string, maxLength: 200 }
+        read_only: { type: boolean }
+        action: { type: string, description: "可选；必须命中 GET /ops/actions 注册表，未注册动作在两侧都被过滤" }
+
+    AssistantChatRequest:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string, minLength: 1, maxLength: 2000 }
+        context:
+          $ref: '#/components/schemas/AssistantContext'
+        agent: { type: string, default: sre-readonly }
+        model: { type: string }
+
+    AssistantChatData:
+      type: object
+      required: [reply, context, evidence, suggested_steps, agent, model, degraded]
+      properties:
+        reply: { type: string, nullable: true, description: "degraded=true 时为 null，⛔ 伪造回答" }
+        reply_truncated: { type: boolean }
+        context:
+          type: object
+          description: "服务端回显本次已通过校验的上下文键值"
+        evidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssistantEvidence'
+        suggested_steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssistantStep'
+        agent: { type: string }
+        model: { type: string, nullable: true }
+        degraded: { type: boolean }
+        error_code: { type: string, nullable: true, example: ASSISTANT_UNAVAILABLE }
+
     Incident:
       type: object
       properties:
@@ -408,6 +490,62 @@ paths:
         '200': { description: "data = {order,history,returns,incidents,executions,matched}；404 ORDER_NOT_FOUND" }
         '409': { description: "ORDER_SN_AMBIGUOUS（data = {matched, order_sn, candidates[]}）" }
 
+
+  /ops/assistant/options:
+    x-mallops-service: mall-ai
+    get:
+      tags: [assistant]
+      summary: 只读运维助手 Agent/模型选项（配置回读）
+      x-mallops-batch: X-P2
+      x-mallops-status: implemented
+      responses:
+        '200':
+          description: "available=false 且 models=[] 表示模型配置缺失或 mall-ai 不可达（reason 给出原因）；不返回假模型"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AssistantOptions' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /ops/assistant/chat:
+    x-mallops-service: mall-ai
+    post:
+      tags: [assistant]
+      summary: 只读运维助手问答（服务端校验并裁剪上下文，只读无写入口）
+      description: |
+        登录用户通过 admin 代理到 mall-ai 只读问答口；admin 先校验计划/事件/诊断运行/订单存在与归属，
+        构造有界脱敏上下文与服务端证据，再按注册动作表过滤 `suggested_steps[].action`。
+        不写库、不保存提示词或回复原文；模型未配置/超时/异常回固定降级体（reply=null, degraded=true），
+        ⛔ 编造回答。
+      x-mallops-batch: X-P2
+      x-mallops-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantChatRequest'
+      responses:
+        '200':
+          description: "只读回答 + 已校验上下文 + 服务端证据 + 过滤后的只读建议步骤"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AssistantChatData' }
+        '400': { description: "ASSISTANT_MESSAGE_INVALID / ASSISTANT_CONTEXT_INVALID / ASSISTANT_SELECTION_INVALID" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: "ASSISTANT_CONTEXT_NOT_FOUND（计划/事件/诊断运行/订单不存在）" }
+        '409': { description: "ASSISTANT_CONTEXT_MISMATCH（计划不属于该事件；或订单号命中多单）" }
+        '429': { description: "ASSISTANT_RATE_LIMITED（data.degraded=true, reply=null, suggested_steps=[]）" }
+        '503': { description: "ASSISTANT_UNAVAILABLE（模型未配置/上游不可用/超时；data.degraded=true, reply=null，不编造回答）" }
 
   /ops/actions:
     x-mallops-service: mall-admin

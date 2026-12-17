@@ -142,6 +142,17 @@ public class MallAiOpsClient {
                 Map.of("Idempotency-Key", idempotencyKey == null ? "" : idempotencyKey));
     }
 
+    /** X-P2 只读运维助手：Agent/模型选项回读（配置驱动，不返假模型）。 */
+    public AiResponse assistantOptions(String actor) throws Exception {
+        return send("GET", "/ops/assistant/options", actor, null);
+    }
+
+    /** X-P2 只读运维助手问答：只读上下文已由 admin 服务端校验裁剪后转发。 */
+    public AiResponse assistantChat(String actor, Map<String, Object> body) throws Exception {
+        return send("POST", "/ops/assistant/chat", actor,
+                mapper.writeValueAsString(body == null ? Map.of() : body));
+    }
+
     /** L6-3 知识库检索代理（浏览器不直连 AI/ES）。`queryString` 已由调用方做过 URL 编码。 */
     public AiResponse runbookSearch(String actor, String queryString) throws Exception {
         return send("GET", "/ops/internal/runbook/search"

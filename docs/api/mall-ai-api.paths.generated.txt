@@ -4,6 +4,8 @@ POST /analysis/comment
 POST /analysis/reply-suggestion
 POST /analysis/summary
 POST /analysis/summary/invalidate
+POST /ops/assistant/chat
+GET /ops/assistant/options
 POST /ops/diagnose
 GET /ops/diagnosis/{run_id}/events
 GET /ops/internal/runbook/chunks/{chunk_id}
