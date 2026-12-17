@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+    商家操作审计日志（B-MT6）。显式列别名：mall-admin 未开 map-underscore-to-camel-case。
+    只追加、不更新不删；平台读口按时间倒序，空条件不参与过滤。
+-->
+<mapper namespace="com.dev.mall.dao.MerchantAuditDao">
+
+    <resultMap id="auditRowMap" type="com.dev.mall.dto.MerchantAuditLog">
+        <id column="id" property="id"/>
+        <result column="merchant_id" property="merchantId"/>
+        <result column="operator_user_id" property="operatorUserId"/>
+        <result column="operator_username" property="operatorUsername"/>
+        <result column="action" property="action"/>
+        <result column="target_id" property="targetId"/>
+        <result column="http_status" property="httpStatus"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <sql id="allColumns">
+        id, merchant_id, operator_user_id, operator_username, action, target_id, http_status, create_time
+    </sql>
+
+    <insert id="insert" parameterType="com.dev.mall.dto.MerchantAuditLog">
+        INSERT INTO ums_merchant_audit_log
+            (merchant_id, operator_user_id, operator_username, action, target_id, http_status, create_time)
+        VALUES
+            (#{merchantId}, #{operatorUserId}, #{operatorUsername}, #{action}, #{targetId}, #{httpStatus}, #{createTime})
+    </insert>
+
+    <select id="selectPage" resultMap="auditRowMap">
+        SELECT <include refid="allColumns"/>
+        FROM ums_merchant_audit_log
+        <where>
+            <if test="merchantId != null">
+                AND merchant_id = #{merchantId}
+            </if>
+            <if test="operatorUsername != null and operatorUsername != ''">
+                AND operator_username = #{operatorUsername}
+            </if>
+            <if test="action != null and action != ''">
+                AND action = #{action}
+            </if>
+            <if test="targetId != null and targetId != ''">
+                AND target_id = #{targetId}
+            </if>
+        </where>
+        ORDER BY create_time DESC, id DESC
+    </select>
+</mapper>

@@ -50,10 +50,12 @@ final class SearchItMiddleware {
             // FAQ 语料（只 INSERT，零 DDL ⇒ 表数仍 78）
             "upgrade-cms-help.sql",
             // B-MT1/B-MT2：商家主数据两表（+2 表）与 ums_menu.realm；搜索文档要 join ums_merchant 取店名
-            "upgrade-merchant-mt1.sql");
+            "upgrade-merchant-mt1.sql",
+            // B-MT6：商家操作审计日志（+1 表）
+            "upgrade-merchant-mt6.sql");
 
-    /** 灌完全部 SCHEMA_SCRIPTS 后库里的表数（与 mall-portal 的 ContainerSmokeIT 的实测读数一致）；+2 = MT1 商家两表 */
-    private static final int EXPECTED_TABLES = 82;
+    /** 灌完全部 SCHEMA_SCRIPTS 后库里的表数（与 mall-portal 的 ContainerSmokeIT 的实测读数一致）；+2 = MT1 商家两表、+1 = MT6 审计表 */
+    private static final int EXPECTED_TABLES = 83;
 
     private static volatile boolean started;
 

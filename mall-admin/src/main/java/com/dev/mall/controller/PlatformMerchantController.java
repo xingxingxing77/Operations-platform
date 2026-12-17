@@ -1,8 +1,11 @@
 package com.dev.mall.controller;
 
+import com.dev.mall.common.annotation.PlatformOnly;
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.dto.MerchantAuditLog;
 import com.dev.mall.model.UmsMerchant;
+import com.dev.mall.service.MerchantAuditService;
 import com.dev.mall.service.MerchantService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -20,10 +23,14 @@ import org.springframework.web.bind.annotation.*;
 @Controller
 @Tag(name = "PlatformMerchantController", description = "平台商家管理")
 @RequestMapping("/admin/merchant")
+@PlatformOnly
 public class PlatformMerchantController {
 
     @Autowired
     private MerchantService merchantService;
+
+    @Autowired
+    private MerchantAuditService merchantAuditService;
 
     @Operation(summary = "商家列表")
     @RequestMapping(value = "/list", method = RequestMethod.GET)
@@ -48,5 +55,19 @@ public class PlatformMerchantController {
     @ResponseBody
     public CommonResult<Integer> disable(@PathVariable Long id) {
         return CommonResult.success(merchantService.disable(id));
+    }
+
+    @Operation(summary = "商家操作审计日志（只读；平台管理员）")
+    @RequestMapping(value = "/audit", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<CommonPage<MerchantAuditLog>> audit(
+            @RequestParam(value = "merchantId", required = false) Long merchantId,
+            @RequestParam(value = "operatorUsername", required = false) String operatorUsername,
+            @RequestParam(value = "action", required = false) String action,
+            @RequestParam(value = "targetId", required = false) String targetId,
+            @RequestParam(value = "pageSize", defaultValue = "10") Integer pageSize,
+            @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum) {
+        return CommonResult.success(
+                merchantAuditService.list(merchantId, operatorUsername, action, targetId, pageSize, pageNum));
     }
 }
