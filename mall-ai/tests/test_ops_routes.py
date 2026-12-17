@@ -32,7 +32,7 @@ RUN_ID = 123
 C1_VOCABULARY = ("run_queued", "agent.started", "agent.handoff", "tool.completed",
                  "evidence.added", "agent.message", "agent.completed", "agent.failed",
                  "run_completed", "run_insufficient_evidence", "run_cancelling",
-                 "run_cancelled", "diagnosis_completed")
+                 "run_cancelled", "diagnosis_completed", "llm.completed")
 
 # 一批最小事件（diagnosis_completed 只是阶段完成，真正的终态是 run_completed）
 EVENTS = [

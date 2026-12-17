@@ -564,7 +564,11 @@ public class OpsDiagnosisService {
 
     // ------------------------------------------------------------------ 视图组装与工具方法
 
-    /** 把事件流折叠成 Agent 列表：started 建条目，handoff 补目标，tool 与 evidence 事件累加计数，completed/failed 定终态并计算耗时。 */
+    /**
+     * 把事件流折叠成 Agent 列表：started 建条目，handoff 补目标，tool 与 evidence 事件累加计数，
+     * llm.completed 按 agentId 累加 totalTokens 写入 tokens（无该键/无 usage 时保持 null），
+     * completed/failed 定终态并计算耗时。
+     */
     private List<Map<String, Object>> assembleAgents(List<Map<String, Object>> events) {
         Map<String, Map<String, Object>> agents = new LinkedHashMap<>();
         for (Map<String, Object> row : events) {
@@ -602,6 +606,15 @@ public class OpsDiagnosisService {
                 Map<String, Object> agent = agents.get(text(payload, "agentId"));
                 if (agent != null) {
                     agent.put("tool_calls", (Integer) agent.get("tool_calls") + 1);
+                }
+            } else if ("llm.completed".equals(type)) {
+                Map<String, Object> agent = agents.get(text(payload, "agentId"));
+                JsonNode totalTokens = payload.get("totalTokens");
+                if (agent != null && totalTokens != null && totalTokens.isNumber()) {
+                    Object current = agent.get("tokens");
+                    long sum = (current instanceof Number ? ((Number) current).longValue() : 0L)
+                            + totalTokens.asLong();
+                    agent.put("tokens", sum);
                 }
             } else if ("evidence.added".equals(type)) {
                 Map<String, Object> agent = agents.get(text(payload, "agentId"));

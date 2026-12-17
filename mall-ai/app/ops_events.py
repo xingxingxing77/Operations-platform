@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+from contextvars import ContextVar
 from typing import Any, Callable, Iterable
 
 #: 系统内允许的事件类型名单；新增事件类型必须先加入此表再使用
@@ -24,8 +25,13 @@ EVENT_TYPES: tuple[str, ...] = (
     "agent.message", "agent.completed", "agent.failed", "hypothesis_updated",
     "evidence_collected", "node_started", "node_completed", "diagnosis_completed",
     "repair_plan_created", "run_completed", "run_insufficient_evidence", "run_cancelling",
-    "run_cancelled", "run_failed", "heartbeat",
+    "run_cancelled", "run_failed", "heartbeat", "llm.completed",
 )
+
+#: 当前正在进行的模型调用上下文（agentId/role/stage），由图节点在调用 executor 前设置、
+#: job 侧的调用记录器读取后填入 llm.completed 载荷；不改变 executor(messages) 的既有签名。
+LLM_CALL_CONTEXT: ContextVar[dict[str, str] | None] = ContextVar("ops_llm_call_context",
+                                                                default=None)
 
 
 #: 内存缓冲保留上限：长 run 的事件不无限占内存。生产 SSE 从事件表按 seq 重放，
@@ -76,6 +82,25 @@ def tool_completed(run_id: int, agent_id: str, tool: str, digest: str, ms: int, 
                 "round": round, "phase": phase, "evidence_id": evidence_id}
     fields.update({key: value for key, value in optional.items() if value is not _UNSET})
     return _evt("tool.completed", run_id, **fields)
+
+
+def llm_completed(run_id: int, agent_id: str, role: str, stage: str, model: str,
+                  prompt_tokens: int | None, completion_tokens: int | None,
+                  total_tokens: int | None, latency_ms: int,
+                  finish_reason: str | None, **extra) -> dict:
+    """一次模型调用完成（W-P4；每次实际发出调用各一条，含重试/回喂）。
+
+    无 usage 时三个 token 字段为 null（⛔ 0）；不保存提示词/响应原文，只允许调用方补
+    ``costCny/pricingVersion/promptDigest/responseDigest`` 等可观测字段。
+    """
+    fields: dict[str, Any] = {
+        "agentId": agent_id, "role": role, "stage": stage, "model": model,
+        "promptTokens": prompt_tokens, "completionTokens": completion_tokens,
+        "totalTokens": total_tokens, "latencyMs": int(latency_ms),
+        "finishReason": finish_reason,
+    }
+    fields.update(extra)
+    return _evt("llm.completed", run_id, **fields)
 
 
 def evidence_added(run_id: int, agent_id: str, evidence_id: int, source_type: str,

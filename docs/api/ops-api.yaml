@@ -718,7 +718,7 @@ paths:
         - { name: limit, in: query, required: false, schema: { type: integer, default: 200, minimum: 1, maximum: 500, description: "越界 ⇒ 400 OPS_LIMIT_INVALID" } }
       responses:
         '200':
-          description: "OK（data: {run_id, last_event_seq, events:[{seq,event_type,agent_id,task_id,payload,ts}]}；events 只含 event_class=1、seq 升序）"
+          description: "OK（data: {run_id, last_event_seq, events:[{seq,event_type,agent_id,task_id,payload,ts}]}；events 只含 event_class=1、seq 升序；W-P4 起事件类型含 llm.completed：payload 含 agentId/role/stage/model/promptTokens/completionTokens/totalTokens/latencyMs/finishReason 与可选 costCny/pricingVersion/pricingReason/promptDigest/responseDigest，无 usage 时 token 为 null）"
         '400': { description: "OPS_SINCE_SEQ_INVALID / OPS_LIMIT_INVALID" }
         '404': { description: "OPS_RUN_NOT_FOUND（CommonResult 包装）" }
 
@@ -732,7 +732,7 @@ paths:
       parameters: [ { name: runId, in: path, required: true, schema: { type: integer } } ]
       responses:
         '200':
-          description: "OK（data: agent_id/role/domain/status/objective/tool_calls/evidence_ids/duration_ms/tokens/parent_task_id/started_at/finished_at）；查无 run 走 HTTP 200 + code=404 OPS_RUN_NOT_FOUND（CommonResult 口径）"
+          description: "OK（data: agent_id/role/domain/status/objective/tool_calls/evidence_ids/duration_ms/tokens/parent_task_id/started_at/finished_at）；tokens 从 llm.completed 事件按 agentId 累加 totalTokens，无事件或无 usage 时保持 null（⛔ 0）；查无 run 走 HTTP 200 + code=404 OPS_RUN_NOT_FOUND（CommonResult 口径）"
 
   /ops/diagnoses/{runId}/messages:
     x-mallops-service: mall-admin
