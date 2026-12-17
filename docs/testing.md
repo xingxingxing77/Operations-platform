@@ -3852,3 +3852,23 @@ p95 改善 **-11.99%**（未达 ≥25%），429=0、n_ok 不回退、成本持�
 **D92 真库读数（原生 MySQL 3307 / mall，2026-12-06 13:5x）**：① 当场备份 1,318,975 B（含 `ops_alert_outbox` 实证），daily 目录保留；② 对象数 **105→106**（基表 103→104 + 视图 2）、4 列 / 主键 `(member_id,window_start)` / `idx_ai_rate_window` 在位、`table_privileges` 回读 **6 行**；③ 关键七表行数零漂移、sku 98/102 证据值仍 `-24`/`-8`、原子探针同会话两次 upsert 的 `LAST_INSERT_ID` 依次 **1→2**、探针行删除后新表 0 行；④ 门禁 pytest **1286 passed / 33 skipped**。
 
 **未覆盖（🟡）**：三模块 Java IT 按用户要求本轮不跑；真多实例并发只由单测的共享假 store 证明，未做两进程实测；`ops_writer` 真账号连接未跑（按既有做法以 `table_privileges` 字典 + root 功能探针为证）。
+
+## 165. 2026-12-17 · T-P3 链路埋点覆盖与 Zipkin 存储口径（代码/配置/文档；真栈与持久化未跑）
+
+**范围**：`mall-search` 接入 Brave→Zipkin；`mall-ai` 导出配置口径复核；Zipkin 存储口径文档化。本轮未启动 Docker/JVM/MySQL、未跑真栈、未改 `document/docker/docker-compose-commerce-mind.yml`；真栈服务列表与重启持久化留给主会话验证。
+
+**已完成与可验证读数**：
+
+| 项 | 改法/口径 | 本轮读数 |
+|---|---|---|
+| `mall-search` 依赖 | `mall-search/pom.xml` 增 `micrometer-tracing-bridge-brave` + `zipkin-reporter-brave`，版本由 BOM 管（不写版本号） | 离线编译/测试通过 |
+| `mall-search` 配置 | `application.yml` 增 `management.tracing.sampling.probability: 1.0` 与 `management.zipkin.tracing.endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}`（dev 全量，prod 由环境/Nacos 覆盖） | `mvn -o -pl mall-search test`：**exit 0 / Tests run: 48, Failures: 0, Errors: 0, Skipped: 0 / BUILD SUCCESS**（非集成测试；`@Tag("integration")` 的 ES 链路 IT 未跑） |
+| `mall-ai` 配置口径 | 不改 `app/tracing.py` 协议与代码；仍读 `mall.ops.trace.zipkin-endpoint`（缺省空 = 只传播不导出；`service-name` 缺省 `mall-ai`，`max-queue` 缺省 1000） | 代码路径核对：`app/config.py:87,197,395` + `app/tracing.py`；**Nacos/部署当前真值本轮未复核** |
+| Zipkin 存储口径 | 当前仓库 compose 的 `cm-zipkin` 未设置 `STORAGE_TYPE` ⇒ `openzipkin/zipkin:3` 默认 **memory**，容器重启/重建即空；ES 持久化切换由主会话处理（compose 未改） | 静态核对 `document/docker/docker-compose-commerce-mind.yml` `zipkin` 服务段；未启动容器 |
+| 文档 | `docs/backend/observability.md` §1 覆盖表补 gateway/portal/admin/search/mall-ai 真实状态与未验证项；`docs/operations/runbook.md` §13 补客户端配置键、`mall.ops.trace.zipkin-endpoint` 口径、存储限制与验证命令 | 已更新 |
+
+**未验证（留主会话真栈）**：
+- 起 gateway/portal/admin/search（及按需 mall-ai）并走真实请求后，`GET http://127.0.0.1:9411/api/v2/services` 是否出现对应服务名；`GET /ops/observability/service-map` 是否出现真实节点/边（本轮只做代码/配置与 `mall-search` 单测，未起 JVM 与 Zipkin）。
+- `cm-zipkin` 切 ES 存储（`STORAGE_TYPE=elasticsearch` + `ES_HOSTS`）后，`docker restart cm-zipkin` 是否保留先前 trace/span 与同一批服务（当前 compose 仍为 memory 默认档，未改）。
+- `mall-ai` 部署/Nacos 中 `mall.ops.trace.zipkin-endpoint` 实际值是否指向本机 Zipkin，以及 `mall-ai` 服务名在 `/api/v2/services` 出现（本轮未读 Nacos/未起 Python 服务）。
+- `mall-search` 运行态 Zipkin 上报未由单测覆盖（`MallSearchApplicationTests` 与 `SearchEsChainIT` 均为 `@Tag("integration")` 未运行）；本轮仅证明编译、依赖解析与 48 条非集成单测不回退。

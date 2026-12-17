@@ -93,6 +93,13 @@ mall:
     max-value-chars: 1000 #入参里的关键词之类，比 portal 再收一点
     sensitive-keys: ''
 management:
+  tracing:
+    sampling:
+      probability: 1.0 # T-P3：dev 全量采样；prod 由 Nacos/环境覆盖
+  zipkin:
+    tracing:
+      # T-P3：Zipkin v2 上报地址（默认同端口 9411，与 gateway/portal/admin 一致；⛔ 不写凭据）
+      endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}
   endpoints:
     web:
       exposure:
