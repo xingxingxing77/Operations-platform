@@ -632,9 +632,25 @@ SELECT id, status, queue_deadline_at, started_at, deadline_at, convergence_deadl
   触发请求的 traceparent 由 admin 建 run 时写入 `ops_diagnosis_run.trace_id`；worker 领取后写
   `ops_trace_link`（`relation_type=async_new_trace`、`source_event_id=run:<id>`、`run_id`、`order_id`、`object_type=incident`），
   `INSERT IGNORE` 幂等；触发 trace 缺失/非法 ⇒ 只导出根 span，⛔ 编源 span。
-- **部署现状（2026-10-25）**：本机 `cm-zipkin`（ES 存储）已起并收 span；`ops_trace_link` 与
-  `ops_diagnosis_run.trace_id` 已执行（schema-changes 第 26/27 行）；admin 的
-  `mall.ops.trace.store-url` 与 mall-ai 的 `mall.ops.trace.zipkin-endpoint` 已在 Nacos 配好。
+- **部署现状（2026-10-25 记录；T-P3 2026-12-17 复核口径）**：
+  - `ops_trace_link` 与 `ops_diagnosis_run.trace_id` 已执行（schema-changes 第 26/27 行）；admin 的
+    `mall.ops.trace.store-url` 与 mall-ai 的 `mall.ops.trace.zipkin-endpoint` 原记录称已在 Nacos 配好，
+    **当前 Nacos/运行态真值本轮未复核**（由主会话真栈验证）。
+  - **客户端覆盖（T-P3）**：`mall-gateway` / `mall-portal` / `mall-admin` / `mall-search` 本地 `application.yml`
+    均有 `management.tracing.sampling.probability`（dev `1.0`，prod 由 Nacos/环境覆盖）与
+    `management.zipkin.tracing.endpoint`（gateway/portal 写死 `http://localhost:9411/api/v2/spans`；
+    admin/search 用 `${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}`）；`mall-ai` 不改协议，仍读
+    `mall.ops.trace.zipkin-endpoint`（缺省空 = 只传播不导出；部署值指向 Zipkin 根地址或 `/api/v2/spans`，
+    如 `http://127.0.0.1:9411`；`mall.ops.trace.service-name` 缺省 `mall-ai`、`mall.ops.trace.max-queue` 缺省 1000）。
+  - **Zipkin 存储口径（T-P3）**：当前仓库 `document/docker/docker-compose-commerce-mind.yml` 的 `cm-zipkin`
+    （`openzipkin/zipkin:3`、`restart: "no"`、`127.0.0.1:9411:9411`、mem_limit 640m、`JAVA_OPTS: -Xms192m -Xmx320m`）
+    **未设置 `STORAGE_TYPE` ⇒ 镜像默认 memory 存储**，容器重启/重建即清空（只用于开发期看链路，⛔ 当审计留痕）。
+    ES 持久化切换（`STORAGE_TYPE=elasticsearch` + `ES_HOSTS` 指向现有 `cm-es`）由主会话处理；
+    切换前读口以 `coverage`/`errors` 与空/截断如实展示。
+  - **验证方法（T-P3，主会话真栈执行）**：`curl -s http://127.0.0.1:9411/api/v2/services` 应出现实际在跑服务名
+    （gateway/portal/admin/search；mall-ai 仅在 endpoint 配好且走过 `/ops/**` 请求后出现）；
+    `curl -s "http://127.0.0.1:9411/api/v2/traces?serviceName=mall-search&limit=5"` 或
+    `GET /ops/observability/service-map` 查真实节点/边；ES 档下 `docker restart cm-zipkin` 后同批 trace 仍可读。
 
 **DDL**：`document/sql/upgrade-ops-tables.sql` §3.19 `ops_trace_link` + `upgrade-ops-user.sql` G-123~G-125；
 `ops_diagnosis_run.trace_id` 见 `upgrade-ops-l1c-run-trace.sql`。
