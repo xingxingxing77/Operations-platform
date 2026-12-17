@@ -150,6 +150,9 @@ class OpsIncidentWriteIT {
         assertThat(data.get("owner_username").isNull()).isTrue();
         assertThat(data.has("owner_nick_name")).as("报障回读行必须带 owner_nick_name").isTrue();
         assertThat(data.get("owner_nick_name").isNull()).isTrue();
+        assertThat(data.get("severity").asInt()).as("旧三键请求 severity 取默认 2").isEqualTo(2);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE incident_no = '" + incidentNo
+                + "' AND domain_override IS NULL")).as("旧三键请求不写 domain_override").isEqualTo(1L);
 
         assertThat(scalar("SELECT source FROM ops_incident WHERE incident_no = '" + incidentNo + "'"))
                 .as("source=2 人工").isEqualTo(2L);
@@ -200,6 +203,8 @@ class OpsIncidentWriteIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.total").value(1))
                 .andExpect(jsonPath("$.data.list[0].domain").value("B"));
+        assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE incident_no = 'INC-ITWO5-B3'"
+                + " AND domain_override IS NULL")).as("既有行 domain_override 为 NULL 仍按指纹派生").isEqualTo(1L);
     }
 
     @Test
@@ -360,11 +365,118 @@ class OpsIncidentWriteIT {
         assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE order_id = " + ORDER_A)).isEqualTo(1L);
     }
 
+    @Test
+    @DisplayName("⑪可选 domain/severity：{domain:'C',severity:1} 落库且在回读/列表/详情一致，审计 detail 追加两键")
+    void reportAcceptsOptionalDomainAndSeverity() throws Exception {
+        JsonNode data = reportWithExtras(SN_A, "业务域覆盖靶", "带业务域与严重度",
+                "\"domain\":\"C\",\"severity\":1");
+        String incidentNo = data.get("incident_no").asText();
+        assertThat(data.get("created").asBoolean()).isTrue();
+        assertThat(data.get("severity").asInt()).as("显式 severity=1").isEqualTo(1);
+        assertThat(data.get("domain").asText()).as("显式覆盖 domain=C").isEqualTo("C");
+        assertThat(scalar("SELECT severity FROM ops_incident WHERE incident_no = '" + incidentNo + "'"))
+                .isEqualTo(1L);
+        assertThat(text("SELECT domain_override FROM ops_incident WHERE incident_no = '" + incidentNo + "'"))
+                .as("domain_override 落库").isEqualTo("C");
+
+        String detail = text("SELECT detail FROM ops_audit_event WHERE action = 'CREATE' AND incident_id ="
+                + " (SELECT id FROM ops_incident WHERE incident_no = '" + incidentNo + "')");
+        JsonNode detailJson = JSON.readTree(detail);
+        assertThat(detailJson.get("incident_no").asText()).isEqualTo(incidentNo);
+        assertThat(detailJson.get("order_sn").asText()).isEqualTo(SN_A);
+        assertThat(detailJson.get("domain").asText()).as("审计 detail 追加 domain").isEqualTo("C");
+        assertThat(detailJson.get("severity").asInt()).as("审计 detail 追加 severity").isEqualTo(1);
+
+        mockMvc.perform(get("/ops/incidents").param("domain", "C").param("keyword", SN_A))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.list[0].domain").value("C"))
+                .andExpect(jsonPath("$.data.list[0].severity").value(1));
+        mockMvc.perform(get("/ops/incidents").param("domain", "A").param("keyword", SN_A))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(0));
+        mockMvc.perform(get("/ops/incidents/" + incidentNo))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.incident.domain").value("C"))
+                .andExpect(jsonPath("$.data.incident.severity").value(1));
+    }
+
+    @Test
+    @DisplayName("⑫非法 domain/severity：固定错码且零写入；不存在的 order_sn + 非法 domain 先报 DOMAIN_INVALID")
+    void invalidDomainAndSeverityAreRejectedWithoutWrites() throws Exception {
+        String priorityBody = "{\"order_sn\":\"IT-WO22-NO-SUCH-ORDER\",\"title\":\"优先级试枪\","
+                + "\"domain\":\"Z\"}";
+        mockMvc.perform(post("/ops/incidents").contentType(MediaType.APPLICATION_JSON).content(priorityBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.containsString("INCIDENT_DOMAIN_INVALID")));
+        String prioritySeverity = "{\"order_sn\":\"IT-WO22-NO-SUCH-ORDER\",\"title\":\"优先级试枪\","
+                + "\"severity\":5}";
+        mockMvc.perform(post("/ops/incidents").contentType(MediaType.APPLICATION_JSON).content(prioritySeverity))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.containsString("INCIDENT_SEVERITY_INVALID")));
+
+        String[][] cases = {
+                {"{\"order_sn\":\"" + SN_A + "\",\"title\":\"非法参数靶\",\"domain\":\"Z\"}", "INCIDENT_DOMAIN_INVALID"},
+                {"{\"order_sn\":\"" + SN_A + "\",\"title\":\"非法参数靶\",\"domain\":\"a\"}", "INCIDENT_DOMAIN_INVALID"},
+                {"{\"order_sn\":\"" + SN_A + "\",\"title\":\"非法参数靶\",\"domain\":1}", "INCIDENT_DOMAIN_INVALID"},
+                {"{\"order_sn\":\"" + SN_A + "\",\"title\":\"非法参数靶\",\"severity\":0}", "INCIDENT_SEVERITY_INVALID"},
+                {"{\"order_sn\":\"" + SN_A + "\",\"title\":\"非法参数靶\",\"severity\":5}", "INCIDENT_SEVERITY_INVALID"},
+                {"{\"order_sn\":\"" + SN_A + "\",\"title\":\"非法参数靶\",\"severity\":\"high\"}", "INCIDENT_SEVERITY_INVALID"},
+                {"{\"order_sn\":\"" + SN_A + "\",\"title\":\"非法参数靶\",\"severity\":1.5}", "INCIDENT_SEVERITY_INVALID"},
+                {"{\"order_sn\":\"" + SN_A + "\",\"title\":\"非法参数靶\",\"severity\":true}", "INCIDENT_SEVERITY_INVALID"},
+        };
+        for (String[] c : cases) {
+            mockMvc.perform(post("/ops/incidents").contentType(MediaType.APPLICATION_JSON).content(c[0]))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(400))
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString(c[1])));
+        }
+        assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE order_id IN (" + SEG + ")"))
+                .as("全部非法参数拒绝路径不得留下半行").isZero();
+    }
+
+    @Test
+    @DisplayName("⑬同指纹活动态归并：新请求不同 domain/severity 不覆盖既有行，created=false 回既有值，不新增证据/审计")
+    void mergeDoesNotOverwriteExistingDomainOrSeverity() throws Exception {
+        JsonNode first = reportWithExtras(SN_A, "归并域分级靶", "第一枪", "\"domain\":\"C\",\"severity\":1");
+        String incidentNo = first.get("incident_no").asText();
+        JsonNode second = reportWithExtras(SN_A, "归并域分级靶（不同域与级）", "第二枪",
+                "\"domain\":\"D\",\"severity\":4");
+
+        assertThat(second.get("created").asBoolean()).as("活动态归并 ⇒ created=false").isFalse();
+        assertThat(second.get("incident_no").asText()).isEqualTo(incidentNo);
+        assertThat(second.get("severity").asInt()).as("既有 severity 不被覆盖").isEqualTo(1);
+        assertThat(second.get("domain").asText()).as("既有有效 domain 不被覆盖").isEqualTo("C");
+        assertThat(scalar("SELECT severity FROM ops_incident WHERE incident_no = '" + incidentNo + "'"))
+                .isEqualTo(1L);
+        assertThat(text("SELECT domain_override FROM ops_incident WHERE incident_no = '" + incidentNo + "'"))
+                .isEqualTo("C");
+        assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE fingerprint = 'MANUAL:" + ORDER_A + ":oms_order'"))
+                .as("同指纹只占一个活动坑").isEqualTo(1L);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_incident_evidence WHERE incident_id ="
+                + " (SELECT id FROM ops_incident WHERE incident_no = '" + incidentNo + "')"))
+                .as("归并不新增证据").isEqualTo(1L);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id ="
+                + " (SELECT id FROM ops_incident WHERE incident_no = '" + incidentNo + "')"))
+                .as("归并不新增审计").isEqualTo(1L);
+    }
+
     // ---------------- 辅助方法 ----------------
 
     private JsonNode report(String orderSn, String title, String description) throws Exception {
         return JSON.readTree(reportRaw("{\"order_sn\":\"" + orderSn + "\",\"title\":\"" + title
                 + "\",\"description\":\"" + description + "\"}")).get("data");
+    }
+
+    private JsonNode reportWithExtras(String orderSn, String title, String description, String extras) throws Exception {
+        String json = "{\"order_sn\":\"" + orderSn + "\",\"title\":\"" + title
+                + "\",\"description\":\"" + description + "\","
+                + extras + "}";
+        return JSON.readTree(reportRaw(json)).get("data");
     }
 
     /** 发起报障并断言基本契约：HTTP 200、业务码 200、data 里带 incident_no；本类所有用例都以它为前置，先钉住状态码与响应信封形状 */

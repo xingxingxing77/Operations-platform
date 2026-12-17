@@ -126,7 +126,7 @@ components:
       properties:
         id: { type: integer, description: "仅详情（列表 ⛔ 回）" }
         incident_no: { type: string, example: INC-20261015-7K3M9Q2B }
-        domain: { type: string, enum: [A, B, C, D, E, UNKNOWN], description: "v1.20：服务端按指纹规则前缀派生（MANUAL→A），零 DDL；⛔ 前端猜" }
+        domain: { type: string, enum: [A, B, C, D, E, UNKNOWN], description: "有效业务域：COALESCE(domain_override, 指纹规则前缀派生（MANUAL→A）)；人工报障可用 domain 指定 A-E，否则按指纹派生；⛔ 前端猜" }
         type: { type: string }
         severity: { type: integer, description: "1 Critical / 2 High / 3 Medium / 4 Low" }
         status: { type: integer, description: "1 OPEN / 2 IN_PROGRESS / 3 WAITING_REPAIR / 4 RESOLVED / 5 ESCALATED / 6 CLOSED / 7 FALSE_POSITIVE" }
@@ -444,6 +444,8 @@ paths:
         domain/status/type/keyword 四个筛选条件；total/list 仍按全部当前筛选（含 severity）计算，
         页码越界或筛选结果为空时 severity_counts 仍按上述条件输出，不因空页变全 0）。
         E-P2：列表行补 owner_admin_id / owner_username / owner_nick_name（ums_admin 左连接；未指派三键为 null）。
+        E-P5：domain 为有效业务域 = COALESCE(domain_override, 指纹规则前缀派生)；domain 筛选与字段同一表达式；
+        domain_override 是内部列，不对外暴露；既有行 domain_override IS NULL 时结果与旧派生逐字相同。
       x-mallops-batch: B2
       x-mallops-status: implemented
       parameters:
@@ -483,7 +485,7 @@ paths:
     post:
       tags: [incidents]
       summary: 人工报障（source=2）
-      description: "04 §A2；卡 M13 第一枚写口（MO-D104-WO-2.2）。落库列清单逐字 = upgrade-ops-user.sql 的 G-41 列级 INSERT 授权 ⇒ status 取 DDL 默认 1 OPEN、severity 取默认 2 High（⛔ 创建口插不出终态，v1.16 十三轮 P1-1）。归并指纹沿用检测器文法 {rule}:{对象主键}:{对象表名}，人工轨的 rule 位固定 MANUAL ⇒ MANUAL:{oms_order.id}:oms_order（第二段是主键，⛔ order_sn）。同指纹还在活动集 {1,2,3,5} ⇒ INSERT 撞 uk_ops_incident_fp_active ⇒ 读回落既有事件（created=false，⛔ 新建第二行，⛔ 顺手补 detect_count/last_seen_at：那两列的 UPDATE 授权在检测器账号 G-21，admin 只有 UPDATE(status,resolved_at)）；那条已终态 ⇒ 生成列 fingerprint_active 为 NULL ⇒ 建新事件。description 落成一条证据（source_type=1、collected_by=human、reference_id=oms_order:{id}），⛔ 静默丢掉；事件另写一条 CREATE 审计，actor 只从 Sa-Token 会话取，⛔ 采信请求体自报身份。判据 = OpsIncidentWriteIT 八格"
+      description: "04 §A2；卡 M13 第一枚写口（MO-D104-WO-2.2）。落库列清单 = upgrade-ops-user.sql 的 G-41 列级 INSERT + G-137 的 domain_override ⇒ status 取 DDL 默认 1 OPEN、severity 缺省取 DDL 默认 2 High（可由请求体 severity=1~4 显式指定；⛔ 创建口插不出终态，v1.16 十三轮 P1-1）。E-P5 可选键：domain 只能 A/B/C/D/E（严格大写，非法 ⇒ 400 INCIDENT_DOMAIN_INVALID），写入 domain_override；severity 只能 1~4 整数（非法 ⇒ 400 INCIDENT_SEVERITY_INVALID）；两键都缺省时完全退回旧三键行为（severity=2、domain 按指纹 MANUAL 派生 A）。参数校验先于打开数据库连接（order_sn 不存在与非法 domain/severity 同时给时先报参数错）。归并指纹沿用检测器文法 {rule}:{对象主键}:{对象表名}，人工轨的 rule 位固定 MANUAL ⇒ MANUAL:{oms_order.id}:oms_order（第二段是主键，⛔ order_sn）。同指纹还在活动集 {1,2,3,5} ⇒ INSERT 撞 uk_ops_incident_fp_active ⇒ 读回落既有事件（created=false，⛔ 新建第二行，⛔ 顺手补 detect_count/last_seen_at：那两列的 UPDATE 授权在检测器账号 G-21，admin 只有 UPDATE(status,resolved_at)）；归并不覆盖既有事件的 severity/domain_override，响应照实返回既有值；那条已终态 ⇒ 生成列 fingerprint_active 为 NULL ⇒ 建新事件。description 落成一条证据（source_type=1、collected_by=human、reference_id=oms_order:{id}），⛔ 静默丢掉；事件另写一条 CREATE 审计（detail 在 {incident_no, order_sn, trigger} 基础上，请求给了 domain/severity 时追加对应键；actor 只从 Sa-Token 会话取，⛔ 采信请求体自报身份）。判据 = OpsIncidentWriteIT 旧三键兼容 + E-P5 四键/五键用例"
       x-mallops-batch: WO-2.2
       x-mallops-status: implemented
       requestBody:
@@ -497,6 +499,8 @@ paths:
                 order_sn: { type: string, description: "要能解析到 oms_order.id；解析不到 ⇒ 结构化拒绝（归并指纹第二段要的是主键）" }
                 title: { type: string }
                 description: { type: string, description: "报障正文 ⇒ 写进证据行 payload" }
+                domain: { type: string, enum: [A, B, C, D, E], description: "可选；人工报障指定业务域，严格大写，非法 ⇒ 400 INCIDENT_DOMAIN_INVALID；缺省按指纹派生（MANUAL→A）" }
+                severity: { type: integer, minimum: 1, maximum: 4, description: "可选；严重度 1~4（整数，⛔ 字符串/小数），非法 ⇒ 400 INCIDENT_SEVERITY_INVALID；缺省取 DDL 默认 2" }
       responses:
         '200':
           description: >-
@@ -505,11 +509,15 @@ paths:
             + created（true=新建 / false=同指纹活动态归并回既有）。
             resolved_at 与列表同列回读：新建事件为 null，归并回既有事件时按既有行原值返回。
             负责人三字段同列回读：新建/未指派为 null，既有事件按当前负责人返回。
+            domain 为有效业务域（COALESCE(domain_override, 指纹派生)）：新事件按请求 domain 或派生值返回，
+            归并回既有事件时按既有行原值返回（不覆盖）。
             事件号文法 INC-yyyyMMdd-{8 位 Crockford Base32}（决策 1.1，与检测器 new_incident_no 同形；
             撞 uk_ops_incident_no ⇒ 重生成，≤5 次后如实报错）。
             错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：title 空 ⇒ code=400 +
             INCIDENT_TITLE_REQUIRED；order_sn 解析不到订单 ⇒ code=400 + INCIDENT_ORDER_SN_UNRESOLVED；
-            两条拒绝路径均零行入库。
+            domain 非法（非 A/B/C/D/E 或非严格大写）⇒ code=400 + INCIDENT_DOMAIN_INVALID；
+            severity 非 1~4 整数 ⇒ code=400 + INCIDENT_SEVERITY_INVALID；
+            全部拒绝路径均零行入库。
 
   /ops/incidents/{incidentNo}/notes:
     x-mallops-service: mall-admin
@@ -664,7 +672,7 @@ paths:
       parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
       responses:
         '200':
-          description: "data = {incident, latest_plan, latest_diagnosis}；incident 为事件全列（含 resolved_at 与 owner_admin_id/owner_username/owner_nick_name，未终结/未指派为 null）。"
+          description: "data = {incident, latest_plan, latest_diagnosis}；incident 为事件全列（含有效 domain（COALESCE(domain_override, 指纹派生)）、resolved_at 与 owner_admin_id/owner_username/owner_nick_name，未终结/未指派为 null；内部 domain_override 不对外暴露）。"
           content:
             application/json:
               schema:

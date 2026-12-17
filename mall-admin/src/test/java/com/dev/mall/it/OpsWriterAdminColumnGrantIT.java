@@ -66,10 +66,10 @@ class OpsWriterAdminColumnGrantIT {
             try {
                 String incidentNo = "INC-GRANT-" + UUID.randomUUID().toString().substring(0, 12);
                 long incidentId;
-                // 允许：G-41 的列级 INSERT（不含 status / fingerprint_active 等生成列）
+                // 允许：G-41 的列级 INSERT + G-137 的 domain_override（不含 status / fingerprint_active 等生成列）
                 try (PreparedStatement ps = c.prepareStatement(
-                        "INSERT INTO ops_incident (incident_no, fingerprint, type, title, detected_at, source)"
-                                + " VALUES (?, ?, 'MANUAL_REPORT', 'grant-probe', NOW(), 1)",
+                        "INSERT INTO ops_incident (incident_no, fingerprint, type, title, detected_at, source,"
+                                + " domain_override) VALUES (?, ?, 'MANUAL_REPORT', 'grant-probe', NOW(), 1, 'C')",
                         Statement.RETURN_GENERATED_KEYS)) {
                     ps.setString(1, incidentNo);
                     ps.setString(2, "grant-probe:" + UUID.randomUUID());
@@ -77,6 +77,14 @@ class OpsWriterAdminColumnGrantIT {
                     try (ResultSet rs = ps.getGeneratedKeys()) {
                         assertThat(rs.next()).as("允许的列级 INSERT 必须拿到自增 id").isTrue();
                         incidentId = rs.getLong(1);
+                    }
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "SELECT domain_override FROM ops_incident WHERE incident_no = ?")) {
+                    ps.setString(1, incidentNo);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        assertThat(rs.next()).isTrue();
+                        assertThat(rs.getString(1)).as("G-137 写入的 domain_override 可回读").isEqualTo("C");
                     }
                 }
 

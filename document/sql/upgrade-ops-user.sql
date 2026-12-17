@@ -437,6 +437,9 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
 --    G-136 只为负责人展示名读 ums_admin 三列（id/username/nick_name），⛔ password/email/icon 等无关列。
  ('grant', 'G-135', "GRANT UPDATE (owner_admin_id) ON mall.ops_incident TO 'ops_writer_admin'@'%'"),
  ('grant', 'G-136', "GRANT SELECT (id, username, nick_name) ON mall.ums_admin TO 'ops_reader'@'%', 'ops_writer_admin'@'%'"),
+-- 🔴 E-P5（2026-12-17）：人工报障可选 domain_override 列级 INSERT（不改 G-41 原文；G-41 仍管其余九列）。
+--    检测器 ops_writer 不写该列；G-137 只授 INSERT，不授 UPDATE。
+ ('grant', 'G-137', "GRANT INSERT (domain_override) ON mall.ops_incident TO 'ops_writer_admin'@'%'"),
  ('grant', 'G-64', "GRANT SELECT, UPDATE (fence) ON mall.ops_repair_execution TO 'ops_definer'@'%'");
 
 -- 🔴 实测坑（必须留在脚本里）：例程的**定义者自己**也要 EXECUTE，否则任何调用者（含 root）都报 1370
@@ -2164,6 +2167,10 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  -- 🔴 E-P2：指派口只多 owner_admin_id 一列 UPDATE；title 仍被拒，证明是列级授权而非放开整表。
  ('ops_writer_admin','ops_incident','owner_admin_id','Update','present','G-135 列级 UPDATE（指派口）'),
  ('ops_writer_admin','ops_incident','title','Update','absent','G-42 只授 status/resolved_at；G-135 只授 owner_admin_id'),
+ -- 🔴 E-P5：人工报障业务域覆盖列只给 admin 列级 INSERT；检测器不写、任何账号不可 UPDATE 该列。
+ ('ops_writer_admin','ops_incident','domain_override','Insert','present','G-137 列级 INSERT（人工报障 domain）'),
+ ('ops_writer_admin','ops_incident','domain_override','Update','absent','G-137 只授 INSERT；G-42/G-135 不含该列'),
+ ('ops_writer','ops_incident','domain_override','Insert','absent','G-20 不含 domain_override（检测器不写）'),
  -- 🔴 E-P2：负责人展示名 LEFT JOIN 读 ums_admin 恰好三列（present 阳性对照）；password 等无关列仍 absent。
  ('ops_reader','ums_admin','id','Select','present','G-136 列级 SELECT（负责人回读）'),
  ('ops_reader','ums_admin','username','Select','present','G-136 列级 SELECT（负责人展示名）'),

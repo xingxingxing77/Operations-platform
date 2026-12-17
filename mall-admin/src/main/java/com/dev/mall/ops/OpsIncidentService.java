@@ -116,6 +116,30 @@ public class OpsIncidentService {
         }
     };
 
+    private static final IErrorCode DOMAIN_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_DOMAIN_INVALID: domain 只能是 A、B、C、D、E（严格大写）";
+        }
+    };
+
+    private static final IErrorCode SEVERITY_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_SEVERITY_INVALID: severity 必须是 1~4 的整数";
+        }
+    };
+
     private static final IErrorCode OWNER_INVALID = new IErrorCode() {
         @Override
         public long getCode() {
@@ -147,6 +171,8 @@ public class OpsIncidentService {
      */
     private static final String MANUAL_RULE_SLOT = "MANUAL";
     private static final String MANUAL_OBJECT_TABLE = "oms_order";
+    /** 人工报障允许显式指定的业务域；大小写严格，只认大写 A~E。 */
+    private static final List<String> REPORT_DOMAINS = List.of("A", "B", "C", "D", "E");
     /** 人工报障的事件类型：type 列非空，检测器那一侧的类型来自规则表，人工报障没有规则，因此固定为这一档。 */
     private static final String MANUAL_REPORT_TYPE = "MANUAL_REPORT";
     /** event_key 中文本摘要取多少位十六进制字符：event_key 列上限 128，需给前缀留出余量。 */
@@ -231,20 +257,39 @@ public class OpsIncidentService {
     }
 
     /**
-     * 人工报障：请求体三键 {@code {order_sn, title, description}}，写入一条 source=2 的事件。
+     * 人工报障：请求体三键 {@code {order_sn, title, description}}，可选 {@code domain}/{@code severity}，
+     * 写入一条 source=2 的事件。
      *
      * <p>是否归并到既有事件由数据库判断：按检测器文法填一枚 {@code MANUAL:{订单主键}:oms_order} 指纹，
      * 同一指纹仍在活动状态集合里时，插入会撞唯一键 {@code uk_ops_incident_fp_active}（错误码 1062），
-     * 于是回读既有事件并返回 created=false；若回读不到活动事件（事件刚转终态），重新插入。
-     * 事件行、一条证据（collected_by=human，承载 description）和一条 CREATE 审计在同一事务内写入。
+     * 于是回读既有事件并返回 created=false；既有事件的 severity/domain_override 不被新请求覆盖。
+     * 若回读不到活动事件（事件刚转终态），重新插入。事件行、一条证据（collected_by=human，承载 description）
+     * 和一条 CREATE 审计在同一事务内写入。domain/severity 校验在打开连接前完成。
      */
     public CommonResult<Map<String, Object>> report(Map<String, Object> body, String actor) {
         String orderSn = trimToNull(body == null ? null : body.get("order_sn"));
         String title = trimToNull(body == null ? null : body.get("title"));
         String description = trimToNull(body == null ? null : body.get("description"));
-        // 标题校验必须排在打开连接之前：无权限/空标题的拒绝路径不碰数据库
+        String domainOverride = trimToNull(body == null ? null : body.get("domain"));
+        // 所有参数校验必须排在打开连接之前：拒绝路径（含 order_sn 不存在 + 非法 domain）不碰数据库
         if (title == null) {
             return CommonResult.failed(TITLE_REQUIRED);
+        }
+        if (domainOverride != null && !REPORT_DOMAINS.contains(domainOverride)) {
+            return CommonResult.failed(DOMAIN_INVALID);
+        }
+        Object rawSeverity = body == null ? null : body.get("severity");
+        Integer severity = null;
+        if (rawSeverity != null) {
+            if (!(rawSeverity instanceof Integer || rawSeverity instanceof Long
+                    || rawSeverity instanceof Short || rawSeverity instanceof Byte)) {
+                return CommonResult.failed(SEVERITY_INVALID);
+            }
+            long value = ((Number) rawSeverity).longValue();
+            if (value < 1 || value > 4) {
+                return CommonResult.failed(SEVERITY_INVALID);
+            }
+            severity = (int) value;
         }
         try (Connection c = dataSource.getConnection()) {
             Map<String, Object> order = repository.orderIdBySn(c, orderSn);
@@ -262,11 +307,11 @@ public class OpsIncidentService {
                     String incidentNo = newIncidentNo();
                     try {
                         long incidentId = repository.insertIncident(c, incidentNo, fingerprint,
-                                MANUAL_REPORT_TYPE, orderId, orderSn, title);
+                                MANUAL_REPORT_TYPE, orderId, orderSn, title, severity, domainOverride);
                         repository.insertEvidence(c, incidentId, MANUAL_OBJECT_TABLE + ":" + orderId,
                                 json(evidencePayload(orderSn, title, description)));
                         repository.insertCreateAudit(c, incidentId, actor,
-                                json(reportDetail(incidentNo, orderSn)),
+                                json(reportDetail(incidentNo, orderSn, domainOverride, severity)),
                                 "incident:" + incidentId + ":CREATE:" + actor + ":manual-report");
                         // 回读放在提交之前：同一连接能看到刚写的事件，回读失败时整笔回滚，不会出现「报失败但已建单」
                         Map<String, Object> data = repository.incidentRow(c, incidentNo);
@@ -321,11 +366,18 @@ public class OpsIncidentService {
         return payload;
     }
 
-    private static Map<String, Object> reportDetail(String incidentNo, String orderSn) {
+    private static Map<String, Object> reportDetail(String incidentNo, String orderSn,
+                                                    String domainOverride, Integer severity) {
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("incident_no", incidentNo);
         detail.put("order_sn", orderSn);
         detail.put("trigger", "POST /ops/incidents");
+        if (domainOverride != null) {
+            detail.put("domain", domainOverride);
+        }
+        if (severity != null) {
+            detail.put("severity", severity);
+        }
         return detail;
     }
 
