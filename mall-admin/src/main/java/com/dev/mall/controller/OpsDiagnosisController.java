@@ -32,9 +32,10 @@ import java.util.Map;
  * 都在业务类；全部 SQL 在 {@code OpsDiagnosisRepository}。类名、网址、方法签名、参数与
  * 返回形状与拆分前一致。
  *
- * <p>对外七个接口：创建运行（202 表示已受理，不代表已完成；同一故障事件同时只允许一个活动运行，
- * 重复或并发请求返回已存在的那次运行）、全局运行列表、运行详情、各 Agent 状态、任务委派消息
- * （各 Agent 状态与消息在读取时从 ops_diagnosis_event 事件流即时拼装）、取消运行、签发诊断 SSE 用的短期票。
+ * <p>对外八个接口：创建运行（202 表示已受理，不代表已完成；同一故障事件同时只允许一个活动运行，
+ * 重复或并发请求返回已存在的那次运行）、全局运行列表、运行详情、运行事件时间线、各 Agent 状态、
+ * 任务委派消息（时间线、各 Agent 状态与消息在读取时从 ops_diagnosis_event 事件流拼装）、取消运行、
+ * 签发诊断 SSE 用的短期票。
  *
  * <p>整个类由配置开关 mall.ops.enabled 控制：开关关闭时该路由不注册，访问得到 404。
  */
@@ -106,6 +107,20 @@ public class OpsDiagnosisController {
     @ResponseBody
     public CommonResult<Map<String, Object>> detail(@PathVariable("runId") Long runId) {
         return diagnosisService.detail(runId);
+    }
+
+    /**
+     * 运行事件时间线只读口：按 seq 游标增量读取普通诊断事件（event_class=1），ts 取事件原始 create_time。
+     * 这不是 SSE 流（不要求一次性票），只是普通后台读口；run 不存在回 404 OPS_RUN_NOT_FOUND。
+     */
+    @Operation(summary = "运行事件时间线（只读；seq 游标增量）")
+    @RequestMapping(value = "/diagnoses/{runId}/events", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> events(
+            @PathVariable("runId") Long runId,
+            @RequestParam(value = "sinceSeq", required = false, defaultValue = "0") Long sinceSeq,
+            @RequestParam(value = "limit", required = false, defaultValue = "200") Integer limit) {
+        return diagnosisService.events(runId, sinceSeq, limit);
     }
 
     /** 各 Agent 的状态视图：读取时由 agent.started、agent.handoff、tool.completed、evidence.added、agent.completed、agent.failed 六类事件拼装。 */

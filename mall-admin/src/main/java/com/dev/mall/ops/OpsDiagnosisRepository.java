@@ -156,6 +156,17 @@ public class OpsDiagnosisRepository {
     }
 
     /**
+     * 运行事件时间线读口的数据查询：只取普通诊断事件（event_class=1），按 seq 升序游标增量读取。
+     * 账务事件（event_class=2）不下发，与 SSE 读事件 SQL 口径一致。
+     */
+    List<Map<String, Object>> eventsSince(Connection c, long runId, long sinceSeq, int limit)
+            throws SQLException {
+        return jdbcQuery(c, "SELECT seq, event_type, agent_id, task_id, payload, create_time"
+                + " FROM ops_diagnosis_event WHERE run_id = ? AND event_class = 1 AND seq > ?"
+                + " ORDER BY seq ASC LIMIT ?", runId, sinceSeq, limit);
+    }
+
+    /**
      * 调用受限存储过程 {@code ops_request_cancel} 并消费结果集。
      *
      * <p>驱动可能先返回更新计数、再返回过程末尾那条 SELECT，所以保留原来的

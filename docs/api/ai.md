@@ -1130,10 +1130,11 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 | mall-ai 内部 | `POST /ops/diagnose` | `X-Mall-Internal-Token`（D41，缺/错 ⇒ **真 401** `code:40101`，形制照 `main._internal_token_matches`：`hmac.compare_digest` + 缺配置 fail-closed） | `{run_id}` → **202** `data{run_id, dispatch}`。**P2 降级**：派发挂点 `app.state.ops_diagnose_dispatch` 未装配 ⇒ `dispatch:"cli-p2-degrade"`（由 CLI `jobs/ops_diagnose.py --run-id N` 承担，04 §C0 明文允许） |
 | 前端（经网关 `/mall-ai/**`） | `GET /ops/diagnosis/{runId}/events?ticket=` | **一次性票据 `ticket`**（URL 查询参数；A3 签发，**复用 AI 票形制** `resolve_ticket`） | **SSE**（04 §C1 词表 v1.2，17 类；帧形制见 §2）。帧带 `id:{seq}`、`Last-Event-ID`=seq 重放、`event_class=1` 过滤；终态关流；票通道不可用 ⇒ **503** `code:50300` |
 
-四条硬口径：
+五条硬口径：
 
-- 🔴 **先落库再推流**：事件真源 = `ops_diagnosis_event`（append-only，`UNIQUE(run_id,seq)`）⇒ 流的每一帧都是**读库重放**（`SELECT … WHERE run_id=%s AND seq>%s AND event_class=1 ORDER BY seq`），⛔ 不订阅进程内缓冲；断线/重启后从事件表重放（04 §C1 v1.4）。
+- 🔴 **先落库再推流**：事件真源 = `ops_diagnosis_event`（append-only，`UNIQUE(run_id,seq)`）⇒ 流的每一帧都是**读库重放**（`SELECT … , create_time WHERE run_id=%s AND seq>%s AND event_class=1 ORDER BY seq`），⛔ 不订阅进程内缓冲；断线/重启后从事件表重放（04 §C1 v1.4）。
 - 🔴 **`Last-Event-ID` = `seq`**：帧带 `id:{seq}` ⇒ 浏览器断线自动回传游标续传；游标早于最小 seq 从 1 重放、靠 `id` 去重。
+- 🔴 **重放帧 `ts` 来自事件 `create_time`**：`_frame` 取事件行的 `create_time`（本地时间 ISO 字符串）填 `data.ts`，⛔ 用读取时刻冒充原始发生时间；缺 `create_time` 时才回退读取时刻。实时帧 `data.setdefault` 语义不变——payload 已带写入时 `ts` 时不被覆盖。
 - 🔴 **只发普通诊断事件**：`event_class=1`；⛔ 预算账务事件（`event_class=2`）**不进 SSE**（成本账走 CLI/账本，别混进前端流）。
 - 🔴 **终态关流**：`diagnosis_completed` / `run_failed` / `run_cancelled` 一出现即 `return`（⛔ 不再空轮询）。票通道不可用（`PortalUnreachable`）⇒ **503** `code:50300`（本通道无内容可降级，与 `/chat/stream` 的降级路不同）。
 

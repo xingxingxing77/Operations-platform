@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
+import json
 import logging
 
 import httpx
@@ -175,6 +177,65 @@ async def test_sse_with_valid_ticket_streams_the_frames(build_app):
 # ---------------------------------------------------------------------------
 # 3. Last-Event-ID = seq 断线重放（游标之后才发）
 # ---------------------------------------------------------------------------
+
+def test_frame_ts_uses_create_time_and_falls_back_to_now_when_missing():
+    """_frame 的 ts 口径：有 create_time 用事件原始时间；缺失才回退读取时刻。"""
+    created = dt.datetime(2026, 12, 16, 22, 40, 23)
+    row = {"run_id": RUN_ID, "seq": 1, "event_type": "run_queued", "agent_id": None,
+           "task_id": None, "payload": {"runId": RUN_ID}, "create_time": created}
+    frame = routes_ops._frame(row, "2099-01-01T00:00:00")
+    data = json.loads(frame.split("data: ", 1)[1].strip())
+    assert data["ts"] == created.isoformat()
+    assert data["ts"] != "2099-01-01T00:00:00"
+
+    row_without_time = dict(row)
+    row_without_time.pop("create_time")
+    frame2 = routes_ops._frame(row_without_time, "2099-01-01T00:00:00")
+    data2 = json.loads(frame2.split("data: ", 1)[1].strip())
+    assert data2["ts"] == "2099-01-01T00:00:00"
+
+
+def test_frame_keeps_explicit_ts_from_payload():
+    """实时帧 payload 里写入时带的 ts 不被 create_time 覆盖（data.setdefault 语义不变）。"""
+    written = "2026-12-16T22:40:23.120"
+    row = {"run_id": RUN_ID, "seq": 1, "event_type": "run_queued", "agent_id": None,
+           "task_id": None, "payload": {"runId": RUN_ID, "ts": written},
+           "create_time": dt.datetime(2026, 12, 16, 23, 0, 0)}
+    frame = routes_ops._frame(row, "2099-01-01T00:00:00")
+    data = json.loads(frame.split("data: ", 1)[1].strip())
+    assert data["ts"] == written
+
+
+async def test_replayed_frames_carry_event_create_time_as_ts(build_app):
+    """重放帧的 ts 是事件 create_time，不是读取时刻；按 seq 去重与终态关流不回退。"""
+    created = [
+        dt.datetime(2026, 12, 16, 22, 40, 23),
+        dt.datetime(2026, 12, 16, 22, 40, 24),
+        dt.datetime(2026, 12, 16, 22, 40, 25, 120000),
+    ]
+    rows = [
+        {"run_id": RUN_ID, "seq": 1, "event_type": "run_queued", "agent_id": None,
+         "task_id": None, "payload": {"runId": RUN_ID}, "create_time": created[0]},
+        {"run_id": RUN_ID, "seq": 2, "event_type": "agent.started", "agent_id": "order",
+         "task_id": "order-investigation",
+         "payload": {"runId": RUN_ID, "agentId": "order", "role": "INVESTIGATOR"},
+         "create_time": created[1]},
+        {"run_id": RUN_ID, "seq": 3, "event_type": "run_completed", "agent_id": None,
+         "task_id": None, "payload": {"runId": RUN_ID, "final_status": 3},
+         "create_time": created[2]},
+    ]
+    app = build_app()
+    calls: list = []
+    _install(app, rows, calls=calls)
+    status, _, body = await _sse(app, RUN_ID, last_event_id=1)
+    assert status == 200
+    assert calls and calls[0] == (RUN_ID, 1), "Last-Event-ID 游标必须原样传给事件源"
+    payloads = [json.loads(line[len("data: "):]) for line in body.splitlines()
+                if line.startswith("data: ")]
+    assert [p["seq"] for p in payloads] == [2, 3], "游标之前的帧不重发，事件按 seq 升序"
+    assert [p["ts"] for p in payloads] == [created[1].isoformat(), created[2].isoformat()]
+    assert len(calls) == 1, "终态帧到达后立即关流，不再 poll"
+
 
 async def test_last_event_id_replays_only_events_after_the_cursor(build_app):
     app = build_app()

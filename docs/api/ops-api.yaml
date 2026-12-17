@@ -704,6 +704,24 @@ paths:
                   - type: object
                     properties: { data: { $ref: '#/components/schemas/DiagnosisRun' } }
 
+  /ops/diagnoses/{runId}/events:
+    x-mallops-service: mall-admin
+    get:
+      tags: [diagnosis]
+      summary: 运行事件时间线（只读；seq 游标增量）
+      description: "后台登录态；只下发 event_class=1 普通诊断事件（账务事件 event_class=2 不下发），按 seq ASC。ts 取 ops_diagnosis_event.create_time 的本地时间 ISO 字符串（⛔ 读取时刻；create_time 为空给 null）；payload 原样回库内脱敏 JSON。sinceSeq 默认 0，负数 ⇒ 400 OPS_SINCE_SEQ_INVALID；limit 默认 200、范围 1~500，越界 ⇒ 400 OPS_LIMIT_INVALID；run 不存在 ⇒ 404 OPS_RUN_NOT_FOUND。"
+      x-mallops-batch: W-P2
+      x-mallops-status: implemented
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: integer } }
+        - { name: sinceSeq, in: query, required: false, schema: { type: integer, default: 0, minimum: 0, description: "返回 seq > sinceSeq 的事件" } }
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 200, minimum: 1, maximum: 500, description: "越界 ⇒ 400 OPS_LIMIT_INVALID" } }
+      responses:
+        '200':
+          description: "OK（data: {run_id, last_event_seq, events:[{seq,event_type,agent_id,task_id,payload,ts}]}；events 只含 event_class=1、seq 升序）"
+        '400': { description: "OPS_SINCE_SEQ_INVALID / OPS_LIMIT_INVALID" }
+        '404': { description: "OPS_RUN_NOT_FOUND（CommonResult 包装）" }
+
   /ops/diagnoses/{runId}/agents:
     x-mallops-service: mall-admin
     get:

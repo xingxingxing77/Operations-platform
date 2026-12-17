@@ -107,6 +107,30 @@ public class OpsDiagnosisService {
             return "OPS_RUN_STATUS_INVALID: status 只能是运行状态名或 1~7";
         }
     };
+    /** 事件时间线读口的 sinceSeq 为负数，返回 400。 */
+    private static final IErrorCode SINCE_SEQ_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "OPS_SINCE_SEQ_INVALID: sinceSeq 不能为负数";
+        }
+    };
+    /** 事件时间线读口的 limit 越界（1~500），返回 400。 */
+    private static final IErrorCode LIMIT_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "OPS_LIMIT_INVALID: limit 必须在 1~500 之间";
+        }
+    };
     /** 运行列表分页参数越界（正常 HTTP 请求先被 RequestParamGuardInterceptor 拦下），返回 400。 */
     private static final IErrorCode PAGE_INVALID = new IErrorCode() {
         @Override
@@ -337,6 +361,47 @@ public class OpsDiagnosisService {
                 summary.add(row);
             }
             data.put("agents_summary", summary);
+            return CommonResult.success(data);
+        } catch (SQLException e) {
+            LOGGER.error("READ_FAILED（ops 诊断面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
+        }
+    }
+
+    /**
+     * 运行事件时间线只读：返回 seq > sinceSeq 的普通诊断事件（event_class=1，账务事件不下发），
+     * 按 seq 升序；ts 取事件行 create_time（本地时间 ISO 字符串），不是读取时刻。
+     * sinceSeq 默认 0、不能为负；limit 默认 200、范围 1~500（超限 400）。
+     */
+    public CommonResult<Map<String, Object>> events(Long runId, Long sinceSeq, Integer limit) {
+        long since = sinceSeq == null ? 0L : sinceSeq;
+        int max = limit == null ? 200 : limit;
+        if (since < 0) {
+            return CommonResult.failed(SINCE_SEQ_INVALID);
+        }
+        if (max < 1 || max > 500) {
+            return CommonResult.failed(LIMIT_INVALID);
+        }
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> run = repository.runById(c, runId);
+            if (run == null) {
+                return CommonResult.failed(RUN_NOT_FOUND);
+            }
+            List<Map<String, Object>> events = new ArrayList<>();
+            for (Map<String, Object> row : repository.eventsSince(c, runId, since, max)) {
+                Map<String, Object> event = new LinkedHashMap<>();
+                event.put("seq", row.get("seq"));
+                event.put("event_type", row.get("event_type"));
+                event.put("agent_id", row.get("agent_id"));
+                event.put("task_id", row.get("task_id"));
+                event.put("payload", json(row.get("payload")));
+                event.put("ts", iso(row.get("create_time")));
+                events.add(event);
+            }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("run_id", run.get("id"));
+            data.put("last_event_seq", run.get("last_event_seq"));
+            data.put("events", events);
             return CommonResult.success(data);
         } catch (SQLException e) {
             LOGGER.error("READ_FAILED（ops 诊断面，详见服务端日志）", e);
