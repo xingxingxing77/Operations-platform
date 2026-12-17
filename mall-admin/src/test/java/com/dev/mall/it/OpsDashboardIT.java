@@ -19,6 +19,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -162,13 +163,18 @@ class OpsDashboardIT {
     }
 
     private void seedIncident(int seq, int status, String type, LocalDateTime detectedAt, LocalDateTime resolvedAt) {
+        seedIncident(seq, status, 2, type, detectedAt, resolvedAt);
+    }
+
+    private void seedIncident(int seq, int status, int severity, String type,
+                              LocalDateTime detectedAt, LocalDateTime resolvedAt) {
         String resolved = resolvedAt == null ? "NULL" : "'" + DB_TS.format(resolvedAt) + "'";
         update("INSERT INTO ops_incident (id, incident_no, fingerprint, type, severity, status, order_id, order_sn,"
                 + " title, detected_at, last_seen_at, detect_count, resolved_at, source)"
                 + " VALUES (" + (INCIDENT_BASE + seq) + ", 'INC-ITWO21-" + UUID.randomUUID().toString().substring(0, 8)
-                + "-" + seq + "', 'FP-ITWO21-" + seq + "', '" + type + "', 2, " + status + ", " + (EXEC_ORDER_BASE + seq)
-                + ", 'IT-WO21-" + seq + "', 'IT 总览夹具事件 " + seq + "', '" + DB_TS.format(detectedAt) + "', '"
-                + DB_TS.format(detectedAt) + "', 1, " + resolved + ", 1)");
+                + "-" + seq + "', 'FP-ITWO21-" + seq + "', '" + type + "', " + severity + ", " + status + ", "
+                + (EXEC_ORDER_BASE + seq) + ", 'IT-WO21-" + seq + "', 'IT 总览夹具事件 " + seq + "', '"
+                + DB_TS.format(detectedAt) + "', '" + DB_TS.format(detectedAt) + "', 1, " + resolved + ", 1)");
     }
 
     private void seedExecution(int seq, int status, String outcomeCode, String errorCode) {
@@ -382,7 +388,172 @@ class OpsDashboardIT {
                 .isAfterOrEqualTo(parseTime(recent.get(1).get("detected_at").asText()));
     }
 
+    @Test
+    @DisplayName("⑩incident_metrics.open_by_severity：四键固定、缺档补 0、只数活动态且总和 == kpis.open_incidents")
+    void incidentMetricsOpenBySeverityZeroFillsAndMatchesOpenCount() throws Exception {
+        JsonNode base = dashboard("24h", null);
+        assertThat(base.has("incident_metrics")).as("顶层必须新增 incident_metrics 段").isTrue();
+        JsonNode baseCounts = base.get("incident_metrics").get("open_by_severity");
+        assertThat(baseCounts.size()).as("四键恒在").isEqualTo(4);
+        assertThat(baseCounts.get("1").asLong()).as("base 夹具无 severity=1 活动态 ⇒ 补 0").isZero();
+        assertThat(baseCounts.get("2").asLong()).isEqualTo(5L);
+        assertThat(baseCounts.get("3").asLong()).isZero();
+        assertThat(baseCounts.get("4").asLong()).isZero();
+        assertThat(sumSeverityCounts(baseCounts))
+                .as("四档之和 == kpis.open_incidents").isEqualTo(base.get("kpis").get("open_incidents").asLong());
+
+        seedIncident(20, 1, 1, NOISE_TYPE, anchor.minusHours(4), null);
+        seedIncident(21, 2, 3, NOISE_TYPE, anchor.minusHours(4), null);
+        seedIncident(22, 5, 4, NOISE_TYPE, anchor.minusHours(5), null);
+        seedIncident(23, 4, 1, NOISE_TYPE, anchor.minusHours(6), anchor.minusHours(5)); // 终态不计
+
+        JsonNode data = dashboard("24h", null);
+        JsonNode counts = data.get("incident_metrics").get("open_by_severity");
+        assertThat(counts.size()).isEqualTo(4);
+        assertThat(counts.get("1").asLong()).as("活动态 severity=1 仅 1 行（终态那行不计）").isEqualTo(1L);
+        assertThat(counts.get("2").asLong()).isEqualTo(5L);
+        assertThat(counts.get("3").asLong()).isEqualTo(1L);
+        assertThat(counts.get("4").asLong()).isEqualTo(1L);
+        assertThat(sumSeverityCounts(counts)).as("四档之和 == kpis.open_incidents")
+                .isEqualTo(data.get("kpis").get("open_incidents").asLong()).isEqualTo(8L);
+    }
+
+    @Test
+    @DisplayName("⑪incident_metrics.open_yesterday：昨日同时刻未关闭口径与 delta")
+    void incidentMetricsOpenYesterdayUsesYesterdaySameTime() throws Exception {
+        // base 8 行检出时间都落在最近 4 小时内 ⇒ 昨日同时刻均未检出，不参与
+        seedIncident(24, 1, 2, NOISE_TYPE, anchor.minusDays(2), null);
+        seedIncident(25, 4, 2, NOISE_TYPE, anchor.minusDays(2), anchor.minusHours(12));
+        seedIncident(26, 1, 2, NOISE_TYPE, anchor.minusHours(1), null);
+
+        JsonNode data = dashboard("24h", null);
+        JsonNode metrics = data.get("incident_metrics");
+        assertThat(metrics.get("open_yesterday").asLong())
+                .as("昨日之前检出且当时未关闭 2 条（含之后才解决的 1 条；不含今天新检出）").isEqualTo(2L);
+        long openNow = data.get("kpis").get("open_incidents").asLong();
+        assertThat(metrics.get("open_delta_yesterday").asLong())
+                .as("delta = kpis.open_incidents - open_yesterday").isEqualTo(openNow - 2L).isEqualTo(5L);
+    }
+
+    @Test
+    @DisplayName("⑫incident_metrics.avg_handle_minutes_prev/delta：上一等长窗口与当前窗口分别手算，24h/7d 不同")
+    void incidentMetricsHandleAveragePrevAndDeltaFollowRangeWindow() throws Exception {
+        // A：24h 的上一窗口 [-48h,-24h) 样本，时长 240 分钟；同时落在 7d 的当前窗口
+        seedIncident(30, 4, 2, NOISE_TYPE, anchor.minusHours(30), anchor.minusHours(26));
+        // B：只在 7d 的上一窗口 [-336h,-168h) 样本，时长 300 分钟
+        seedIncident(31, 4, 2, NOISE_TYPE, anchor.minusDays(9).minusMinutes(300), anchor.minusDays(9));
+
+        JsonNode d24 = dashboard("24h", null);
+        JsonNode d7 = dashboard("7d", null);
+
+        assertThat(d24.get("kpis").get("avg_handle_minutes").asDouble())
+                .as("24h 当前窗口仅 base 两行：avg(180,120)=150").isCloseTo(150.0,
+                        org.assertj.core.data.Offset.offset(0.01));
+        assertThat(d24.get("incident_metrics").get("avg_handle_minutes_prev").asDouble())
+                .as("24h 上一窗口仅 A：240").isCloseTo(240.0, org.assertj.core.data.Offset.offset(0.01));
+        assertThat(d24.get("incident_metrics").get("avg_handle_minutes_delta").asDouble())
+                .as("150 - 240 = -90").isCloseTo(-90.0, org.assertj.core.data.Offset.offset(0.01));
+
+        assertThat(d7.get("kpis").get("avg_handle_minutes").asDouble())
+                .as("7d 当前窗口含 base 两行 + A：avg(180,120,240)=180").isCloseTo(180.0,
+                        org.assertj.core.data.Offset.offset(0.01));
+        assertThat(d7.get("incident_metrics").get("avg_handle_minutes_prev").asDouble())
+                .as("7d 上一窗口仅 B：300").isCloseTo(300.0, org.assertj.core.data.Offset.offset(0.01));
+        assertThat(d7.get("incident_metrics").get("avg_handle_minutes_delta").asDouble())
+                .as("180 - 300 = -120").isCloseTo(-120.0, org.assertj.core.data.Offset.offset(0.01));
+    }
+
+    @Test
+    @DisplayName("⑬incident_metrics.avg_handle_minutes_prev/delta：无上一窗口样本或当前为 null ⇒ null")
+    void incidentMetricsHandleAverageNullPropagation() throws Exception {
+        JsonNode base = dashboard("24h", null);
+        assertThat(base.get("incident_metrics").get("avg_handle_minutes_prev").isNull())
+                .as("base 无上一窗口样本 ⇒ null").isTrue();
+        assertThat(base.get("incident_metrics").get("avg_handle_minutes_delta").isNull())
+                .as("prev 为 null ⇒ delta null").isTrue();
+
+        update("UPDATE ops_incident SET resolved_at = NULL WHERE id BETWEEN "
+                + INCIDENT_BASE + " AND " + (INCIDENT_BASE + 99));
+        seedIncident(32, 4, 2, NOISE_TYPE, anchor.minusHours(30), anchor.minusHours(26));
+        JsonNode noCurrent = dashboard("24h", null);
+        assertThat(noCurrent.get("kpis").has("avg_handle_minutes")).isTrue();
+        assertThat(noCurrent.get("kpis").get("avg_handle_minutes").isNull())
+                .as("当前窗口无已解决样本 ⇒ kpis 均值为 null").isTrue();
+        assertThat(noCurrent.get("incident_metrics").get("avg_handle_minutes_prev").asDouble())
+                .as("上一窗口仍有样本").isCloseTo(240.0, org.assertj.core.data.Offset.offset(0.01));
+        assertThat(noCurrent.get("incident_metrics").get("avg_handle_minutes_delta").isNull())
+                .as("当前为 null ⇒ delta 也 null").isTrue();
+    }
+
+    @Test
+    @DisplayName("⑭incident_metrics.avg_handle_trend：固定 7 天、空日 null、有样本日手算、range 不影响")
+    void incidentMetricsHandleTrendIsFixedSevenDays() throws Exception {
+        seedIncident(33, 4, 2, NOISE_TYPE, anchor.minusDays(1).minusMinutes(90), anchor.minusDays(1));
+
+        JsonNode d24 = dashboard("24h", null).get("incident_metrics").get("avg_handle_trend");
+        JsonNode d7 = dashboard("7d", null).get("incident_metrics").get("avg_handle_trend");
+
+        assertThat(d24.size()).as("固定 7 个自然日").isEqualTo(7);
+        LocalDate today = anchor.toLocalDate();
+        for (int i = 0; i < 7; i++) {
+            JsonNode row = d24.get(i);
+            assertThat(parseBucket(row.get("bucket").asText()))
+                    .as("桶按日期升序，从 today-6 到 today 00:00")
+                    .isEqualTo(today.minusDays(6 - i).atStartOfDay());
+            if (i == 5) {
+                assertThat(row.get("avg_handle_minutes").asDouble()).as("昨日样本 90 分钟")
+                        .isCloseTo(90.0, org.assertj.core.data.Offset.offset(0.01));
+            } else if (i == 6) {
+                assertThat(row.get("avg_handle_minutes").asDouble()).as("今日 base 两行 avg(180,120)=150")
+                        .isCloseTo(150.0, org.assertj.core.data.Offset.offset(0.01));
+            } else {
+                assertThat(row.has("avg_handle_minutes")).isTrue();
+                assertThat(row.get("avg_handle_minutes").isNull()).as("空日必须是 null（⛔ 补 0）").isTrue();
+            }
+        }
+        assertThat(d7.toString()).as("range 改变不影响固定 7 天趋势").isEqualTo(d24.toString());
+    }
+
+    @Test
+    @DisplayName("⑮incident_metrics 周口径：周一边界、resolved 子集、上周事件与 rate")
+    void incidentMetricsWeeklyMetricsUseMondayBoundaries() throws Exception {
+        update("DELETE FROM ops_incident WHERE id BETWEEN " + INCIDENT_BASE + " AND " + (INCIDENT_BASE + 99));
+        LocalDateTime weekStart = anchor.toLocalDate().with(DayOfWeek.MONDAY).atStartOfDay();
+        LocalDateTime lastWeekStart = weekStart.minusWeeks(1);
+        seedIncident(40, 1, 2, NOISE_TYPE, weekStart, null);
+        seedIncident(41, 4, 2, NOISE_TYPE, weekStart, weekStart);
+        seedIncident(42, 1, 2, NOISE_TYPE, lastWeekStart, null);
+        seedIncident(43, 1, 2, NOISE_TYPE, lastWeekStart.minusDays(1), null); // 更早，两周前不计
+
+        JsonNode metrics = dashboard("24h", null).get("incident_metrics");
+        assertThat(metrics.get("week_events").asLong()).isEqualTo(2L);
+        assertThat(metrics.get("week_resolved").asLong()).as("分母子集：本周 2 条中 1 条 resolved_at 非空").isEqualTo(1L);
+        assertThat(metrics.get("last_week_events").asLong()).as("上周一 00:00 起仅 1 条").isEqualTo(1L);
+        assertThat(metrics.get("week_delta_events").asLong()).isEqualTo(1L);
+        assertThat(metrics.get("week_resolved_rate").asDouble()).isCloseTo(0.5,
+                org.assertj.core.data.Offset.offset(1e-6));
+    }
+
+    @Test
+    @DisplayName("⑯incident_metrics 周口径：本周 0 事件时 week_resolved_rate 为 null（⛔ 写 0）")
+    void incidentMetricsWeekRateIsNullWhenNoEvents() throws Exception {
+        update("DELETE FROM ops_incident WHERE id BETWEEN " + INCIDENT_BASE + " AND " + (INCIDENT_BASE + 99));
+
+        JsonNode metrics = dashboard("24h", null).get("incident_metrics");
+        assertThat(metrics.get("week_events").asLong()).isZero();
+        assertThat(metrics.get("week_resolved").asLong()).isZero();
+        assertThat(metrics.get("last_week_events").asLong()).isZero();
+        assertThat(metrics.get("week_delta_events").asLong()).isZero();
+        assertThat(metrics.has("week_resolved_rate")).isTrue();
+        assertThat(metrics.get("week_resolved_rate").isNull()).as("分母 0 ⇒ null").isTrue();
+    }
+
     // ---------------- 工装 ----------------
+
+    private static long sumSeverityCounts(JsonNode counts) {
+        return counts.get("1").asLong() + counts.get("2").asLong()
+                + counts.get("3").asLong() + counts.get("4").asLong();
+    }
 
     private JsonNode dashboard(String range, String distWindow) throws Exception {
         var builder = get("/ops/dashboard");

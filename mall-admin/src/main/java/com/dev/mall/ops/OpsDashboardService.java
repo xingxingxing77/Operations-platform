@@ -28,7 +28,7 @@ import java.util.TreeSet;
  * 运维总览的业务层（F-P3-2 从 {@code OpsDashboardController} 原样搬出）。
  *
  * <p>一次返回六段数据 —— kpis / trend / type_distribution / service_health / repair_outcomes / recent，
- * 外加 L4b 的 diagnosis_runtime / pipeline_health / evaluation_summary。只读，没有任何写库语句。
+ * 外加 L4b 的 diagnosis_runtime / pipeline_health / evaluation_summary、http_error_rate 与 E-P3 的 incident_metrics。只读，没有任何写库语句。
  *
  * <p>窗口锚点取数据库的 NOW()，不使用宿主时钟：数据库时区与 JVM 时区相差数小时时（容器通常跑在 UTC），
  * 用 LocalDateTime.now() 当锚点会让"窗口内"的判断静默错位。桶骨架由该锚点算出，行归属也在 SQL 侧截断，
@@ -142,6 +142,8 @@ public class OpsDashboardService {
             data.put("http_error_rate", OpsHttpErrorRate.evaluate(
                     repository.httpErrorRateSnapshots(conn, rateWindowStart, now),
                     rateWindowStart, now, errorRateThreshold));
+            // 异常事件中心扩展指标（E-P3）：严重度拆分 / 较昨日 / 处理耗时变化与 7 日趋势 / 本周事件
+            data.put("incident_metrics", repository.incidentMetrics(conn, now, rangeHours));
         } catch (Exception e) {
             LOGGER.error("DASHBOARD_AGGREGATION_FAILED（详见服务端日志）", e);
             return CommonResult.failed("DASHBOARD_AGGREGATION_FAILED");

@@ -944,7 +944,22 @@ paths:
             repair_outcomes{verified,failed,already_paid_other,not_effective,inconclusive,total_terminal} /
             recent[{incident_no,title,severity,status,detected_at}] /
             http_error_rate{window_hours,window_start,window_end,source,threshold,state,reason,rate,within_threshold,
-            server_errors,total,coverage_seconds,complete,trend[{bucket,rate,total,server_errors}]}。
+            server_errors,total,coverage_seconds,complete,trend[{bucket,rate,total,server_errors}]} /
+            incident_metrics{open_by_severity{"1","2","3","4"},open_yesterday,open_delta_yesterday,
+            avg_handle_minutes_prev,avg_handle_minutes_delta,avg_handle_trend[{bucket,avg_handle_minutes}],
+            week_events,week_resolved,last_week_events,week_delta_events,week_resolved_rate}。
+            incident_metrics 口径（E-P3，全部以 DB NOW() 为锚点，空样本一律 null 不补 0）：
+            open_by_severity 只数活动态 status∈{1,2,3,5} 按 severity 分组，四键固定输出、缺档补 0，总和 = kpis.open_incidents；
+            open_yesterday = detected_at <= now-1day AND (resolved_at IS NULL OR resolved_at > now-1day) 的未关闭数
+            （已知边界：历史终态但 resolved_at 为 NULL 的行按「当时仍未关闭」计）；open_delta_yesterday = kpis.open_incidents - open_yesterday；
+            avg_handle_minutes_prev = 上一等长窗口 [now-2*rangeHours, now-rangeHours) 内 resolved_at 落窗、
+            detected_at 非空的 TIMESTAMPDIFF(MINUTE, detected_at, resolved_at) 均值（四舍五入 2 位，无样本 null）；
+            avg_handle_minutes_delta = kpis.avg_handle_minutes - avg_handle_minutes_prev（任一 null ⇒ null，四舍五入 2 位）；
+            avg_handle_trend 固定最近 7 个自然日（含今天，按 resolved_at 的 DB 日期分桶、桶升序，bucket 为
+            YYYY-MM-DD 00:00:00 转 ISO 本地串），空日 avg_handle_minutes=null（⛔ 补 0），不受 range 影响；
+            week_events = 本周一 00:00（DB 本地日期）到 now 内 detected_at 的事件数；week_resolved = 这批事件中 resolved_at 非空数；
+            last_week_events = 上周一 00:00 到本周一 00:00（左闭右开）内 detected_at 的事件数；
+            week_delta_events = week_events - last_week_events；week_resolved_rate = week_events==0 ? null : week_resolved/week_events（⛔ 分母 0 写 0）。
             http_error_rate 口径：固定 24h 窗口，读 ops_observation_snapshot 里 source=jvm/object_id=mall-admin 的
             http.total 与 http.server_errors 累计计数做差（Δerrors/Δtotal，⛔ 不读进程生命周期的 server_error_rate）；
             同一 process_started_at 段内才做差，负增量按缺项失败关闭；分母 0 ⇒ state=no_traffic、rate=null（⛔ 不写 0%）；

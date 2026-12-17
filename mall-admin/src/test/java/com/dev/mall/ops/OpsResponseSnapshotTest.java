@@ -100,6 +100,25 @@ class OpsResponseSnapshotTest {
                 .thenReturn(map("runs", 5L, "failed", 1L));
         when(repository.pipelineHealth(conn, now))
                 .thenReturn(map("mysql", "ok", "redis", "ok"));
+        when(repository.incidentMetrics(conn, now, 24)).thenReturn(map(
+                "open_by_severity", map("1", 1L, "2", 2L, "3", 0L, "4", 0L),
+                "open_yesterday", 2L,
+                "open_delta_yesterday", 1L,
+                "avg_handle_minutes_prev", 120.5,
+                "avg_handle_minutes_delta", -10.25,
+                "avg_handle_trend", List.of(
+                        map("bucket", "2026-12-08T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-09T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-10T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-11T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-12T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-13T00:00:00", "avg_handle_minutes", null),
+                        map("bucket", "2026-12-14T00:00:00", "avg_handle_minutes", 150.0)),
+                "week_events", 4L,
+                "week_resolved", 3L,
+                "last_week_events", 2L,
+                "week_delta_events", 2L,
+                "week_resolved_rate", 0.75));
 
         OpsDashboardService service = new OpsDashboardService(repository, null, "", 0.05d);
 
