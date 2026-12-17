@@ -1105,9 +1105,8 @@ async def ops_assistant_chat(request: Request) -> JSONResponse:
                                 "AI 服务暂不可用，请稍后重试", agent=agent, model=model,
                                 degraded=True)
 
-    LOGGER.info("trace_id=%s assistant_chat agent=%s model=%s msg_len=%d context_keys=%s "
-                "reply_len=%d steps=%d status=200",
-                trace_id, agent, model, len(message), sorted(str(k) for k in context.keys())[:8],
-                len(data.get("reply") or ""), len(data.get("suggested_steps") or []))
+    LOGGER.info("trace_id=%s assistant_chat agent=%s model=%s msg_len=%d reply_len=%d steps=%d status=200",
+                trace_id, agent, model, len(message), len(data.get("reply") or ""),
+                len(data.get("suggested_steps") or []))
     return JSONResponse(content={"code": 200, "message": "success", "data": data},
                         headers={"X-Trace-Id": trace_id})

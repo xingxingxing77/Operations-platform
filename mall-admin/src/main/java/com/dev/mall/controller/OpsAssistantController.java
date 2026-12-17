@@ -491,7 +491,7 @@ public class OpsAssistantController {
         List<?> models = upstream.get("models") instanceof List<?> l ? l : List.of();
         out.put("models", available ? models : List.of());
         String defaultAgent = stringOrNull(upstream.get("default_agent"));
-        out.put("default_agent", available || defaultAgent == null ? defaultAgent : defaultAgent);
+        out.put("default_agent", defaultAgent);
         out.put("default_model", available ? stringOrNull(upstream.get("default_model")) : null);
         return out;
     }
