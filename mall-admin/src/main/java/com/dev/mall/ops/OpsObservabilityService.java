@@ -520,7 +520,7 @@ public class OpsObservabilityService {
             if (!fetch.ok()) {
                 return WindowScan.failure(fetch.status(), fetch.errorCode());
             }
-            if (fetch.truncated() || fetch.traces().size() >= remaining) {
+            if (fetch.truncated()) {
                 truncated = true;
             }
             for (TraceWindowStore.WindowTrace trace : fetch.traces()) {
