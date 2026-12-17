@@ -1346,6 +1346,32 @@ paths:
         '200': { description: "data = {..., items[], total, availability, sampling_rate, expires_at, error_code}" }
         '400': { description: "LOG_QUERY_REQUIRES_IDENTIFIER / OBJECT_REF_INCOMPLETE / TRACE_ID_INVALID / LOG_TIME_INVALID / LOG_TIME_RANGE_INVALID" }
 
+  /ops/observability/service-map:
+    x-mallops-service: mall-admin
+    get:
+      tags: [observability]
+      summary: 服务级拓扑读口（T-P1；只输出真实 Zipkin 服务节点与同 trace 跨服务父子边）
+      description: |
+        T-P1。后台登录态 + mall.ops.enabled 门控。window ∈ 15m/1h/6h/24h（缺省 15m，服务端当前时刻为锚点）；
+        env 可选，只接受 mall.ops.observability.env 当前配置值（缺省 dev），不一致 400 SERVICE_MAP_ENV_INVALID。
+        节点只含窗口内实际出现过的 Zipkin 服务（服务名空回退 unknown，与 normalize 一致，⛔ 预设节点/补 0）；
+        边只含同 trace 内跨服务 parentId→child 关系（source=父服务、target=子服务，⛔ 猜缺父边）；
+        span_count/calls 为采样 span/边数（coverage.metric_basis=span_count，⛔ 冒称精确 QPS）；
+        错误判定：tags.error=true（不区分大小写）或 http.status_code>=500 或 status.code=ERROR；
+        延迟=span.duration_us/1000 毫秒，仅 duration_us>0 计入样本，最近秩 ceil(p*n)-1、四舍五入 2 位，
+        无有效样本 ⇒ null（⛔ 补 0）；error_rate 四舍五入 4 位、分母 0 ⇒ null。
+        每轮最多扫描 mall.ops.observability.service-map.trace-limit 条 trace（1~5000 夹取，默认 2000，跨服务共享预算）；
+        达到上限 coverage.truncated=true、warnings 含 TRACE_LIMIT_REACHED 且 partial=true（errors 为空）。
+        Zipkin 未配置/超时/非 200/坏响应 ⇒ partial=true + errors[{source:"zipkin",code,retryable}] 且 nodes/edges=[]。
+      x-mallops-batch: T-P1
+      x-mallops-status: implemented
+      parameters:
+        - { name: window, in: query, required: false, schema: { type: string, enum: [15m, 1h, 6h, 24h], default: 15m } }
+        - { name: env, in: query, required: false, schema: { type: string } }
+      responses:
+        '200': { description: "data = {schema_version, generated_at, partial, errors[], next_cursor, window, env, source, nodes[](service/span_count/error_count/error_rate/p50_ms/p90_ms/p99_ms), edges[](source/target/calls/error_count/error_rate/p50_ms/p95_ms), coverage{trace_limit/traces_scanned/truncated/services_seen[]/metric_basis/warnings[]}}" }
+        '400': { description: "SERVICE_MAP_WINDOW_INVALID / SERVICE_MAP_ENV_INVALID" }
+
   /ops/runbook/search:
     x-mallops-service: mall-admin
     get:

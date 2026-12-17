@@ -597,10 +597,14 @@ SELECT id, status, queue_deadline_at, started_at, deadline_at, convergence_deadl
 | `mall.ops.trace.store-url` | 空 | Zipkin HTTP 地址，例如 `http://127.0.0.1:9411` |
 | `mall.ops.trace.timeout-ms` | 1500 | 出站读超时（100~10000 夹取） |
 | `mall.ops.trace.max-spans` | 500 | 单条 trace 最多返回 span 数；超出 `truncated=true` |
+| `mall.ops.observability.env` | `dev` | 服务级拓扑读口只接受当前配置的环境名；`env` 传别的值 ⇒ 400 `SERVICE_MAP_ENV_INVALID`（v1 只有一个真实环境，⛔ 编造多环境数据） |
+| `mall.ops.observability.service-map.trace-limit` | 2000 | 服务级拓扑单轮最多扫描的 trace 数（1~5000 夹取，跨服务共享预算、按 traceId 去重）；达到上限 `coverage.truncated=true` + `warnings` 含 `TRACE_LIMIT_REACHED` |
 
 **读口（admin，浏览器不直连 Zipkin）**：
 - `GET /ops/observability/orders/{orderId}/traces`：读 `ops_trace_link` 的关系行，再按 trace_id 取摘要。
 - `GET /ops/observability/traces/{traceId}`：单条 trace 的 span（敏感 tag 剔除、URL 去查询串）与关联。
+- `GET /ops/observability/service-map`（T-P1）：`window=15m|1h|6h|24h`（缺省 15m，服务端当前时刻为锚点）、`env` 可选；
+  只输出 Zipkin 真实出现过的服务节点与同 trace 跨服务父子边；Zipkin 未配置/超时/坏响应 ⇒ `partial=true + errors[]` + 空图。
 
 **口径**：存储未配置 / 超时或 5xx / 404 未命中分别回 `not_configured / unavailable / not_found`，
 并带 `partial=true + errors[]`；⛔ 用空 span 列表冒充「这条 trace 没有调用」。

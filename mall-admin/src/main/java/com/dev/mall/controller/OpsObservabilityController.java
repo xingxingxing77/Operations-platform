@@ -87,6 +87,15 @@ public class OpsObservabilityController {
         return observabilityService.observations(source, orderId, limit);
     }
 
+    @Operation(summary = "服务级拓扑（T-P1；只输出真实 Zipkin 服务节点与同 trace 跨服务父子边）")
+    @RequestMapping(value = "/service-map", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> serviceMap(
+            @RequestParam(value = "window", required = false) String window,
+            @RequestParam(value = "env", required = false) String env) {
+        return observabilityService.serviceMap(window, env);
+    }
+
     @Operation(summary = "集中日志查询（L1e；至少一个关联标识）")
     @RequestMapping(value = "/logs", method = RequestMethod.GET)
     @ResponseBody

@@ -170,6 +170,14 @@ mall:
   admin:
     register-enabled: false #/admin/register 在网关白名单里免登录，仅本地演示开启
   ops:
+    observability:
+      # T-P1：服务级拓扑读口（GET /ops/observability/service-map）只认当前配置的这一个真实环境；
+      # 请求 env 与它不一致 ⇒ 400 SERVICE_MAP_ENV_INVALID（⛔ 编造多环境数据）。
+      env: ${MALL_OPS_OBSERVABILITY_ENV:dev}
+      service-map:
+        # T-P1：单轮最多扫描的 trace 条数（1~5000 夹取，默认 2000）；达到上限 coverage.truncated=true
+        # 且 warnings 含 TRACE_LIMIT_REACHED。
+        trace-limit: ${MALL_OPS_SERVICE_MAP_TRACE_LIMIT:2000}
     dashboard:
       # 24 小时 HTTP 5xx 错误率「阈值内」判定线（与 metric rule M1 的 threshold 0.05 同值）；
       # 只影响 GET /ops/dashboard 的 http_error_rate.within_threshold 展示，不改指标规则本身。
