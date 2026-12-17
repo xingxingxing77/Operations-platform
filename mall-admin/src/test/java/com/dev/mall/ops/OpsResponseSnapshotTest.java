@@ -168,7 +168,14 @@ class OpsResponseSnapshotTest {
         when(repository.countIncidents(eq(conn), any(), any())).thenReturn(1L);
         when(repository.listIncidents(eq(conn), any(), any(), eq(20), eq(0)))
                 .thenReturn(List.of(map("id", 5L, "incident_no", "INC-1", "status", 2,
-                        "severity", 2, "title", "probe", "create_time", Timestamp.valueOf("2026-12-14 09:00:00"))));
+                        "severity", 2, "title", "probe", "resolved_at", null,
+                        "create_time", Timestamp.valueOf("2026-12-14 09:00:00"))));
+        Map<String, Long> severityCounts = new LinkedHashMap<>();
+        severityCounts.put("1", 1L);
+        severityCounts.put("2", 0L);
+        severityCounts.put("3", 0L);
+        severityCounts.put("4", 0L);
+        when(repository.severityCounts(eq(conn), any(), any())).thenReturn(severityCounts);
 
         assertSnapshot("incident-list",
                 new OpsIncidentService(dataSource, repository).list(null, null, null, null, null, 1, 20));

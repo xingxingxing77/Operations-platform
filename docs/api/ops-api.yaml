@@ -134,6 +134,7 @@ components:
         order_sn: { type: string, nullable: true }
         title: { type: string }
         detected_at: { type: string, format: date-time }
+        resolved_at: { type: string, format: date-time, nullable: true, description: "终态时间（MTTR 终点）；未解决/未关闭为 null。列表行、详情、报障与关单回读同列同形" }
         last_seen_at: { type: string, format: date-time, nullable: true }
         detect_count: { type: integer }
         plan_status: { type: integer, nullable: true, description: "仅列表：当前活动计划 status" }
@@ -433,7 +434,12 @@ paths:
     get:
       tags: [incidents]
       summary: 异常列表（五域筛选）
-      description: "v1.20：domain 由服务端按指纹规则前缀派生（MANUAL→A）；筛选与字段同一表达式；status 见 Incident。"
+      description: >-
+        v1.20：domain 由服务端按指纹规则前缀派生（MANUAL→A）；筛选与字段同一表达式；status 见 Incident。
+        E-P1：列表行补 resolved_at（终态时间，未解决/未关闭为 null；与 detected_at 同形）；分页信封 data 补
+        severity_counts（键固定 "1" "2" "3" "4"，缺档补 0；忽略当前 severity 筛选，但遵守
+        domain/status/type/keyword 四个筛选条件；total/list 仍按全部当前筛选（含 severity）计算，
+        页码越界或筛选结果为空时 severity_counts 仍按上述条件输出，不因空页变全 0）。
       x-mallops-batch: B2
       x-mallops-status: implemented
       parameters:
@@ -446,7 +452,7 @@ paths:
         - { name: pageSize, in: query, schema: { type: integer, default: 10, maximum: 100 } }
       responses:
         '200':
-          description: OK
+          description: "data 为分页信封，list 行含 resolved_at；severity_counts 口径见接口说明。"
           content:
             application/json:
               schema:
@@ -454,7 +460,21 @@ paths:
                   - $ref: '#/components/schemas/CommonResult'
                   - type: object
                     properties:
-                      data: { allOf: [ { $ref: '#/components/schemas/CommonPage' }, { type: object, properties: { list: { type: array, items: { $ref: '#/components/schemas/Incident' } } } } ] }
+                      data:
+                        allOf:
+                          - $ref: '#/components/schemas/CommonPage'
+                          - type: object
+                            properties:
+                              list: { type: array, items: { $ref: '#/components/schemas/Incident' } }
+                              severity_counts:
+                                type: object
+                                description: "当前筛选（除 severity 外）下的各严重度数量；四键恒在、缺档补 0"
+                                required: ['1', '2', '3', '4']
+                                properties:
+                                  '1': { type: integer }
+                                  '2': { type: integer }
+                                  '3': { type: integer }
+                                  '4': { type: integer }
 
     post:
       tags: [incidents]
@@ -476,8 +496,9 @@ paths:
       responses:
         '200':
           description: >-
-            data = 事件行九键（incident_no/type/severity/status/title/order_sn/detected_at/last_seen_at/detect_count，
-            与 list 的 IncidentVo 同形、行里没有 id）+ created（true=新建 / false=同指纹活动态归并回既有）。
+            data = 事件行（incident_no/type/severity/status/title/order_sn/detected_at/last_seen_at/detect_count/
+            domain/resolved_at，与 list 的 IncidentVo 同形、行里没有 id）+ created（true=新建 / false=同指纹活动态归并回既有）。
+            resolved_at 与列表同列回读：新建事件为 null，归并回既有事件时按既有行原值返回。
             事件号文法 INC-yyyyMMdd-{8 位 Crockford Base32}（决策 1.1，与检测器 new_incident_no 同形；
             撞 uk_ops_incident_no ⇒ 重生成，≤5 次后如实报错）。
             错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：title 空 ⇒ code=400 +
@@ -574,8 +595,9 @@ paths:
       responses:
         '200':
           description: >-
-            data = 关单后的事件行九键（incident_no/type/severity/status/title/order_sn/detected_at/
-            last_seen_at/detect_count，与 list 的 IncidentVo 同形；status=6）。
+            data = 关单后的事件行（incident_no/type/severity/status/title/order_sn/detected_at/
+            last_seen_at/detect_count/domain/resolved_at，与 list 的 IncidentVo 同形；status=6，
+            resolved_at 为已写库的终态时间，与列表/详情回读一致）。
             错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：reason 空/缺失 ⇒ code=400 +
             INCIDENT_REASON_REQUIRED；incidentNo 解析不到事件 ⇒ code=404 + INCIDENT_NOT_FOUND；
             当前态不在 {RESOLVED, FALSE_POSITIVE} ⇒ code=409 + INCIDENT_NOT_CLOSABLE（message 点名当前态）；
@@ -592,7 +614,7 @@ paths:
       parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
       responses:
         '200':
-          description: OK
+          description: "data = {incident, latest_plan, latest_diagnosis}；incident 为事件全列（含 resolved_at，未终结为 null）。"
           content:
             application/json:
               schema:

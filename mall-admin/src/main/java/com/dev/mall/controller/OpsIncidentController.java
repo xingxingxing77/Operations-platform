@@ -1,6 +1,5 @@
 package com.dev.mall.controller;
 
-import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.dto.UserDto;
@@ -51,7 +50,7 @@ public class OpsIncidentController {
     @Operation(summary = "异常事件列表（筛选 + 分页）")
     @RequestMapping(value = "", method = RequestMethod.GET)
     @ResponseBody
-    public CommonResult<CommonPage<Map<String, Object>>> list(
+    public CommonResult<Map<String, Object>> list(
             @RequestParam(value = "status", required = false) Integer status,
             @RequestParam(value = "severity", required = false) Integer severity,
             @RequestParam(value = "type", required = false) String type,

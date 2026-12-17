@@ -142,6 +142,8 @@ class OpsIncidentWriteIT {
         String incidentNo = data.get("incident_no").asText();
         assertThat(INCIDENT_NO.matcher(incidentNo).find()).as("事件号文法 INC-yyyyMMdd-Crockford8").isTrue();
         assertThat(data.get("created").asBoolean()).as("新建 ⇒ created=true").isTrue();
+        assertThat(data.has("resolved_at")).as("报障回读行必须带 resolved_at").isTrue();
+        assertThat(data.get("resolved_at").isNull()).as("新建事件未终结 ⇒ resolved_at 为 null").isTrue();
 
         assertThat(scalar("SELECT source FROM ops_incident WHERE incident_no = '" + incidentNo + "'"))
                 .as("source=2 人工").isEqualTo(2L);

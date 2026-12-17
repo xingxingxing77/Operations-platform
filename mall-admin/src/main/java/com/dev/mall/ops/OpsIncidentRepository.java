@@ -37,9 +37,9 @@ public class OpsIncidentRepository {
             + " WHEN LEFT(fingerprint, 1) IN ('A', 'B', 'C', 'D', 'E') THEN LEFT(fingerprint, 1)"
             + " ELSE 'UNKNOWN' END";
 
-    /** 写入接口回读用的列，与列表接口返回的九个字段一致；不把表的全部列直接返回给前端。 */
+    /** 写入接口回读用的列，与列表接口的行字段一致；不把表的全部列直接返回给前端。 */
     private static final String INCIDENT_SELECT = "SELECT incident_no, type, severity, status, title, order_sn,"
-            + " detected_at, last_seen_at, detect_count, " + DOMAIN_EXPR + " AS domain";
+            + " detected_at, last_seen_at, detect_count, " + DOMAIN_EXPR + " AS domain, resolved_at";
 
     /** 备注接口回读用的列，与审计接口返回的七个字段一致。 */
     private static final String NOTE_SELECT = "SELECT id, actor, action, before_state, after_state, detail,"
@@ -65,10 +65,36 @@ public class OpsIncidentRepository {
         pageArgs.add(offset);
         return query(c, "SELECT i.incident_no, i.type, i.severity, i.status, i.title, i.order_sn,"
                 + " i.detected_at, i.last_seen_at, i.detect_count, "
-                + DOMAIN_EXPR.replace("fingerprint", "i.fingerprint") + " AS domain,"
+                + DOMAIN_EXPR.replace("fingerprint", "i.fingerprint") + " AS domain, i.resolved_at,"
                 + " (SELECT p.status FROM ops_repair_plan p WHERE p.incident_id = i.id"
                 + "  AND p.plan_active IS NOT NULL ORDER BY p.id DESC LIMIT 1) AS plan_status"
                 + " FROM ops_incident i" + where + " ORDER BY i.id DESC LIMIT ? OFFSET ?", pageArgs);
+    }
+
+    /**
+     * 当前筛选条件下的各严重度数量：四个键固定为 "1".."4"，缺档补 0。
+     * 调用方传入的 where 不含 severity 条件，用于严重度页签的全量计数。
+     */
+    Map<String, Long> severityCounts(Connection c, String whereWithoutSeverity, List<Object> args)
+            throws SQLException {
+        Map<String, Long> counts = new LinkedHashMap<>();
+        counts.put("1", 0L);
+        counts.put("2", 0L);
+        counts.put("3", 0L);
+        counts.put("4", 0L);
+        List<Map<String, Object>> rows = query(c, "SELECT i.severity AS severity, COUNT(*) AS cnt"
+                + " FROM ops_incident i" + whereWithoutSeverity + " GROUP BY i.severity", args);
+        for (Map<String, Object> row : rows) {
+            Object severity = row.get("severity");
+            if (severity == null) {
+                continue;
+            }
+            String key = String.valueOf(((Number) severity).intValue());
+            if (counts.containsKey(key)) {
+                counts.put(key, ((Number) row.get("cnt")).longValue());
+            }
+        }
+        return counts;
     }
 
     /** 列表/筛选用的派生域表达式（表别名 i）；表达式只在本类维护一份。 */

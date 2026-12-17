@@ -2,17 +2,24 @@
   "code" : 200,
   "message" : "操作成功",
   "data" : {
-    "pageNum" : 1,
-    "pageSize" : 20,
-    "totalPage" : 1,
-    "total" : 1,
     "list" : [ {
       "create_time" : "<time>",
       "id" : 5,
       "incident_no" : "INC-1",
+      "resolved_at" : null,
       "severity" : 2,
       "status" : 2,
       "title" : "probe"
-    } ]
+    } ],
+    "pageNum" : 1,
+    "pageSize" : 20,
+    "severity_counts" : {
+      "1" : 1,
+      "2" : 0,
+      "3" : 0,
+      "4" : 0
+    },
+    "total" : 1,
+    "totalPage" : 1
   }
 }

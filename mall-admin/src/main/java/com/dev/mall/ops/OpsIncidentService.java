@@ -1,6 +1,5 @@
 package com.dev.mall.ops;
 
-import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -142,51 +141,63 @@ public class OpsIncidentService {
         this.repository = repository;
     }
 
-    /** 事件列表：按状态、严重度、类型、业务域、关键字筛选并分页；pageSize 上限 100 由全局参数校验统一拦截。 */
-    public CommonResult<CommonPage<Map<String, Object>>> list(
+    /**
+     * 事件列表：按状态、严重度、类型、业务域、关键字筛选并分页；pageSize 上限 100 由全局参数校验统一拦截。
+     * severity_counts 忽略 severity 筛选（只遵守其余四个条件），用于严重度页签计数。
+     */
+    public CommonResult<Map<String, Object>> list(
             Integer status, Integer severity, String type, String domain, String keyword,
             Integer pageNum, Integer pageSize) {
-        StringBuilder where = new StringBuilder(" WHERE 1 = 1");
-        List<Object> args = new ArrayList<>();
+        StringBuilder whereOther = new StringBuilder(" WHERE 1 = 1");
+        List<Object> argsOther = new ArrayList<>();
         if (status != null) {
-            where.append(" AND i.status = ?");
-            args.add(status);
-        }
-        if (severity != null) {
-            where.append(" AND i.severity = ?");
-            args.add(severity);
+            whereOther.append(" AND i.status = ?");
+            argsOther.add(status);
         }
         if (type != null && !type.isEmpty()) {
-            where.append(" AND i.type = ?");
-            args.add(type);
+            whereOther.append(" AND i.type = ?");
+            argsOther.add(type);
         }
         if (domain != null && !domain.isEmpty()) {
             // 域筛选复用字段的同一条派生表达式；domain 参数区分大小写，调用方需传大写
-            where.append(" AND ").append(repository.domainExpressionForAlias()).append(" = ?");
-            args.add(domain);
+            whereOther.append(" AND ").append(repository.domainExpressionForAlias()).append(" = ?");
+            argsOther.add(domain);
         }
         if (keyword != null && !keyword.isEmpty()) {
-            where.append(" AND (i.incident_no LIKE ? OR i.order_sn LIKE ? OR i.title LIKE ?)");
+            whereOther.append(" AND (i.incident_no LIKE ? OR i.order_sn LIKE ? OR i.title LIKE ?)");
             String like = "%" + keyword + "%";
-            args.add(like);
-            args.add(like);
-            args.add(like);
+            argsOther.add(like);
+            argsOther.add(like);
+            argsOther.add(like);
+        }
+        StringBuilder whereAll = new StringBuilder(whereOther);
+        List<Object> argsAll = new ArrayList<>(argsOther);
+        if (severity != null) {
+            whereAll.append(" AND i.severity = ?");
+            argsAll.add(severity);
         }
         try {
             Long total;
             try (Connection c = dataSource.getConnection()) {
-                total = repository.countIncidents(c, where.toString(), args);
+                total = repository.countIncidents(c, whereAll.toString(), argsAll);
             }
             List<Map<String, Object>> rows;
             try (Connection c = dataSource.getConnection()) {
-                rows = repository.listIncidents(c, where.toString(), args, pageSize, (pageNum - 1) * pageSize);
+                rows = repository.listIncidents(c, whereAll.toString(), argsAll,
+                        pageSize, (pageNum - 1) * pageSize);
             }
-            CommonPage<Map<String, Object>> page = new CommonPage<>();
-            page.setPageNum(pageNum);
-            page.setPageSize(pageSize);
-            page.setTotal(total == null ? 0L : total);
-            page.setTotalPage((int) Math.ceil((total == null ? 0L : total) / (double) pageSize));
-            page.setList(rows);
+            Map<String, Long> severityCounts;
+            try (Connection c = dataSource.getConnection()) {
+                severityCounts = repository.severityCounts(c, whereOther.toString(), argsOther);
+            }
+            long safeTotal = total == null ? 0L : total;
+            Map<String, Object> page = new LinkedHashMap<>();
+            page.put("pageNum", pageNum);
+            page.put("pageSize", pageSize);
+            page.put("total", safeTotal);
+            page.put("totalPage", (int) Math.ceil(safeTotal / (double) pageSize));
+            page.put("list", rows);
+            page.put("severity_counts", severityCounts);
             return CommonResult.success(page);
         } catch (SQLException e) {
             LOGGER.error("READ_FAILED（ops 事件面，详见服务端日志）", e);
