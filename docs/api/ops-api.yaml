@@ -176,6 +176,21 @@ components:
         last_progress_at: { type: string, format: date-time, nullable: true, description: "最近心跳（= heartbeat_at）" }
         health_reason: { type: string, nullable: true, enum: [QUEUE_TIMEOUT, EXECUTION_DEADLINE_EXCEEDED, LEASE_EXPIRED] }
 
+    DiagnosisRunListItem:
+      type: object
+      description: "全局运行列表行（GET /ops/diagnoses）；字段与 GET /ops/incidents/{incidentNo}/diagnoses 行对齐"
+      properties:
+        run_id: { type: integer, description: "运行 id" }
+        id: { type: integer, description: "兼容键，与 run_id 同值（与按事件列表的 id 键兼容）" }
+        incident_id: { type: integer }
+        incident_no: { type: string, description: "事件号（联表 ops_incident）" }
+        status: { type: integer, description: "存储值 1 QUEUED / 2 RUNNING / 3 DONE / 4 FAILED / 5 INSUFFICIENT_EVIDENCE / 6 CANCELLING / 7 CANCELLED（与按事件列表同形）" }
+        create_time: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time, nullable: true }
+        model_version: { type: string, nullable: true }
+        step_count: { type: integer, description: "普通诊断事件数：event_class=1；不含账务事件（event_class=2）；无事件为 0" }
+        duration_ms: { type: integer, nullable: true, description: "finished_at - create_time 的毫秒差；未终态为 null（⛔ 补 0）" }
+
     PlanSummary:
       type: object
       properties:
@@ -273,7 +288,7 @@ paths:
       x-mallops-status: implemented
       parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
       responses:
-        '200': { description: "data = [{id,status,create_time,finished_at,model_version}]" }
+        '200': { description: "data = [{id,status,create_time,finished_at,model_version,step_count,duration_ms}]；step_count 只数 event_class=1 事件（不含账务事件），无事件为 0；duration_ms = finished_at - create_time 毫秒差，未终态为 null" }
 
   /ops/incidents/{incidentNo}/audit:
     x-mallops-service: mall-admin
@@ -637,6 +652,38 @@ paths:
             错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：run 不存在 / runId 非数字 ⇒
             code=404 + OPS_RUN_NOT_FOUND；portal 不可用或回非 200 / 缺 ticket ⇒ code=503 + OPS_TICKET_UNAVAILABLE。
             两条拒绝路径均不写库、不下发空票。
+
+  /ops/diagnoses:
+    x-mallops-service: mall-admin
+    get:
+      tags: [diagnosis]
+      summary: 全局诊断运行列表（跨事件筛选 + 分页）
+      description: "后台登录态；按 create_time DESC, id DESC 排序。status 接受状态名（QUEUED/RUNNING/DONE/FAILED/INSUFFICIENT_EVIDENCE/CANCELLING/CANCELLED）或存储值 1~7，非法 ⇒ 400 OPS_RUN_STATUS_INVALID；incidentNo 精确匹配事件号（无匹配返回空页，不是 404）；pageSize 上限 100 由 RequestParamGuardInterceptor 拦截。"
+      x-mallops-batch: W-P1
+      x-mallops-status: implemented
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, description: "运行状态名或存储值 1~7；非法 ⇒ 400 OPS_RUN_STATUS_INVALID" } }
+        - { name: incidentNo, in: query, required: false, schema: { type: string, description: "精确匹配事件号" } }
+        - { name: pageNum, in: query, required: false, schema: { type: integer, default: 1 } }
+        - { name: pageSize, in: query, required: false, schema: { type: integer, default: 20, maximum: 100 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: '#/components/schemas/CommonPage'
+                          - type: object
+                            properties:
+                              list:
+                                type: array
+                                items: { $ref: '#/components/schemas/DiagnosisRunListItem' }
 
   /ops/diagnoses/{runId}:
     x-mallops-service: mall-admin

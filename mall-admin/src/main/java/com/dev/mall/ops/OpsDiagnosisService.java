@@ -95,6 +95,30 @@ public class OpsDiagnosisService {
             return "OPS_RUN_CANCEL_CONFLICT";
         }
     };
+    /** 运行列表的 status 筛选值不在字典内，返回 400。 */
+    private static final IErrorCode RUN_STATUS_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "OPS_RUN_STATUS_INVALID: status 只能是运行状态名或 1~7";
+        }
+    };
+    /** 运行列表分页参数越界（正常 HTTP 请求先被 RequestParamGuardInterceptor 拦下），返回 400。 */
+    private static final IErrorCode PAGE_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "OPS_PAGE_INVALID: pageNum 从 1 开始，pageSize 必须在 1~100 之间";
+        }
+    };
     /** 签发接口拿不到票（portal 不可用、返回非 200、响应缺少 ticket），返回 503，不抛 500，也不下发空票。 */
     private static final IErrorCode TICKET_UNAVAILABLE = new IErrorCode() {
         @Override
@@ -236,6 +260,42 @@ public class OpsDiagnosisService {
     }
 
     // ------------------------------------------------------------------ 查询接口（GET）
+
+    /**
+     * 全局运行列表（跨事件）：可选按状态与事件号精确筛选，按 create_time DESC, id DESC 分页。
+     * status 接受状态名（RUN_STATUS 字典）或存储值 1~7；空结果返回空页而不是 404。
+     */
+    public CommonResult<CommonPage<Map<String, Object>>> listRuns(
+            String status, String incidentNo, Integer pageNum, Integer pageSize) {
+        Integer statusValue = null;
+        if (status != null && !status.trim().isEmpty()) {
+            statusValue = runStatusCode(status.trim());
+            if (statusValue == null) {
+                return CommonResult.failed(RUN_STATUS_INVALID);
+            }
+        }
+        int page = pageNum == null ? 1 : pageNum;
+        int size = pageSize == null ? 20 : pageSize;
+        if (page < 1 || size < 1 || size > 100) {
+            return CommonResult.failed(PAGE_INVALID);
+        }
+        String incidentFilter = incidentNo == null || incidentNo.trim().isEmpty() ? null : incidentNo.trim();
+        try (Connection c = dataSource.getConnection()) {
+            long total = repository.countRuns(c, statusValue, incidentFilter);
+            List<Map<String, Object>> rows = total == 0 ? new ArrayList<>()
+                    : repository.listRuns(c, statusValue, incidentFilter, (page - 1) * size, size);
+            CommonPage<Map<String, Object>> result = new CommonPage<>();
+            result.setPageNum(page);
+            result.setPageSize(size);
+            result.setTotal(total);
+            result.setTotalPage((int) Math.ceil(total / (double) size));
+            result.setList(rows);
+            return CommonResult.success(result);
+        } catch (SQLException e) {
+            LOGGER.error("READ_FAILED（ops 诊断面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
+        }
+    }
 
     /** 运行详情，供轮询使用：返回状态、假设、缺失证据、诊断结论、步骤轨迹，以及从事件流即时拼装的 Agent 概要。 */
     public CommonResult<Map<String, Object>> detail(Long runId) {
@@ -509,6 +569,21 @@ public class OpsDiagnosisService {
     private static String statusName(int status) {
         String name = RUN_STATUS.get(status);
         return name == null ? "UNKNOWN(" + status + ")" : name;
+    }
+
+    /** 把状态名或存储值转成存储值；不在 RUN_STATUS 字典内返回 null。 */
+    private static Integer runStatusCode(String status) {
+        for (Map.Entry<Integer, String> entry : RUN_STATUS.entrySet()) {
+            if (entry.getValue().equals(status)) {
+                return entry.getKey();
+            }
+        }
+        try {
+            int code = Integer.parseInt(status);
+            return RUN_STATUS.containsKey(code) ? code : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /** 把 DATETIME 列的原始取值转成 ISO 字符串：Connector/J 8 的 getObject 返回 LocalDateTime，这里同时兼容返回 Timestamp 的驱动。 */

@@ -209,6 +209,26 @@ class OpsResponseSnapshotTest {
     }
 
     @Test
+    @DisplayName("事件诊断列表 · diagnoses：行补 step_count / duration_ms（未终态 duration_ms 为 null）")
+    void incidentDiagnosesSnapshot() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection conn = mock(Connection.class);
+        OpsIncidentRepository repository = mock(OpsIncidentRepository.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(repository.incidentIdByNo(conn, "INC-1")).thenReturn(Map.of("id", 5L));
+        Timestamp createdAt = Timestamp.valueOf("2026-12-14 09:00:00");
+        Timestamp finishedAt = Timestamp.valueOf("2026-12-14 09:00:05");
+        when(repository.diagnoses(conn, 5L)).thenReturn(List.of(
+                map("id", 9L, "status", 3, "create_time", createdAt, "finished_at", finishedAt,
+                        "model_version", "m1", "step_count", 3L, "duration_ms", 5000L),
+                map("id", 10L, "status", 2, "create_time", createdAt, "finished_at", null,
+                        "model_version", "m1", "step_count", 1L, "duration_ms", null)));
+
+        assertSnapshot("incident-diagnoses",
+                new OpsIncidentService(dataSource, repository).diagnoses("INC-1"));
+    }
+
+    @Test
     @DisplayName("诊断 agents · agents：事件拼装的 Agent 列表")
     void diagnosisAgentsSnapshot() throws Exception {
         DataSource dataSource = mock(DataSource.class);

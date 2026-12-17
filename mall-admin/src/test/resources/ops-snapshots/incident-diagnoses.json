@@ -1,0 +1,21 @@
+{
+  "code" : 200,
+  "message" : "操作成功",
+  "data" : [ {
+    "create_time" : "<time>",
+    "duration_ms" : 5000,
+    "finished_at" : "<time>",
+    "id" : 9,
+    "model_version" : "m1",
+    "status" : 3,
+    "step_count" : 3
+  }, {
+    "create_time" : "<time>",
+    "duration_ms" : null,
+    "finished_at" : null,
+    "id" : 10,
+    "model_version" : "m1",
+    "status" : 2,
+    "step_count" : 1
+  } ]
+}
