@@ -51,6 +51,7 @@ import java.util.Set;
 public class OpsDiagnosisService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("com.dev.mall.controller.OpsDiagnosisController");
+    private static final DateTimeFormatter ISO_SECONDS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
 
     /** 故障事件不存在，返回 404。 */
     private static final IErrorCode INCIDENT_NOT_FOUND = new IErrorCode() {
@@ -863,10 +864,10 @@ public class OpsDiagnosisService {
             return null;
         }
         if (value instanceof Timestamp ts) {
-            return ts.toLocalDateTime().toString();
+            return ts.toLocalDateTime().format(ISO_SECONDS);
         }
         if (value instanceof LocalDateTime ldt) {
-            return ldt.toString();
+            return ldt.format(ISO_SECONDS);
         }
         return String.valueOf(value);
     }

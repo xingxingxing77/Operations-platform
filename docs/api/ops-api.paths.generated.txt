@@ -4,9 +4,12 @@ GET /ops/actions
 GET /ops/actions/{name}/schema
 GET /ops/audit-logs
 GET /ops/dashboard
+GET /ops/diagnoses
 GET /ops/diagnoses/{runId}
 GET /ops/diagnoses/{runId}/agents
 POST /ops/diagnoses/{runId}/cancel
+GET /ops/diagnoses/{runId}/events
+GET /ops/diagnoses/{runId}/export
 GET /ops/diagnoses/{runId}/messages
 POST /ops/diagnosis-tickets/{runId}
 GET /ops/executions
@@ -14,6 +17,7 @@ GET /ops/executions/{executionId}
 GET /ops/incidents
 POST /ops/incidents
 GET /ops/incidents/{incidentNo}
+POST /ops/incidents/{incidentNo}/assign
 GET /ops/incidents/{incidentNo}/audit
 POST /ops/incidents/{incidentNo}/close
 POST /ops/incidents/{incidentNo}/diagnose

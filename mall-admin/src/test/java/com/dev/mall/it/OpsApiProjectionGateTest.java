@@ -58,11 +58,11 @@ class OpsApiProjectionGateTest {
         YamlContract contract = readContract(yamlFile);
         List<String> javaMappings = OpsApiProjectionGenerator.mappings(root);
 
-        assertThat(contract.operationCount()).isEqualTo(61);
-        assertThat(contract.pathCount()).isEqualTo(59);
-        assertThat(contract.ownerCounts().get("mall-admin")).isEqualTo(41);
+        assertThat(contract.operationCount()).isEqualTo(65);
+        assertThat(contract.pathCount()).isEqualTo(63);
+        assertThat(contract.ownerCounts().get("mall-admin")).isEqualTo(45);
         assertThat(contract.ownerCounts().get("mall-ai")).isEqualTo(18);
-        assertThat(contract.operationCounts().get("mall-admin")).isEqualTo(42);
+        assertThat(contract.operationCounts().get("mall-admin")).isEqualTo(46);
         assertThat(contract.operationCounts().get("mall-ai")).isEqualTo(19);
 
         Set<String> normalizedJava = normalizeOperations(javaMappings);
@@ -83,8 +83,8 @@ class OpsApiProjectionGateTest {
             }
         }
 
-        assertThat(javaAdmin).hasSize(42);
-        assertThat(uniquePaths(javaAdmin)).hasSize(41);
+        assertThat(javaAdmin).hasSize(46);
+        assertThat(uniquePaths(javaAdmin)).hasSize(45);
         assertThat(contract.operationsByService("mall-admin"))
                 .as("mall-admin 两侧正式比较必须保留原始 camelCase 参数名并逐字相等")
                 .containsExactlyInAnyOrderElementsOf(javaAdmin);
