@@ -137,6 +137,9 @@ components:
         resolved_at: { type: string, format: date-time, nullable: true, description: "终态时间（MTTR 终点）；未解决/未关闭为 null。列表行、详情、报障与关单回读同列同形" }
         last_seen_at: { type: string, format: date-time, nullable: true }
         detect_count: { type: integer }
+        owner_admin_id: { type: integer, nullable: true, description: "负责人 ums_admin.id；NULL=未指派。列表/详情/报障/关单/指派回读同形" }
+        owner_username: { type: string, nullable: true, description: "负责人 ums_admin.username（LEFT JOIN 回读）" }
+        owner_nick_name: { type: string, nullable: true, description: "负责人 ums_admin.nick_name（LEFT JOIN 回读；前端优先显示昵称，空则用户名）" }
         plan_status: { type: integer, nullable: true, description: "仅列表：当前活动计划 status" }
 
     Evidence:
@@ -223,7 +226,7 @@ components:
       properties:
         id: { type: integer }
         actor: { type: string, description: "人工轨=Sa-Token 主体；服务轨=svc:recovery-worker 等（前端可据此区分人/机）" }
-        action: { type: string, description: "CREATE/APPROVE/REJECT/EXECUTE/VERIFY/CLOSE/ESCALATE/RECOVER/RECOVER_PENDING/NOTE…" }
+        action: { type: string, description: "CREATE/ASSIGN/APPROVE/REJECT/EXECUTE/VERIFY/CLOSE/ESCALATE/RECOVER/RECOVER_PENDING/NOTE…" }
         before_state:
           type: string
           nullable: true
@@ -440,6 +443,7 @@ paths:
         severity_counts（键固定 "1" "2" "3" "4"，缺档补 0；忽略当前 severity 筛选，但遵守
         domain/status/type/keyword 四个筛选条件；total/list 仍按全部当前筛选（含 severity）计算，
         页码越界或筛选结果为空时 severity_counts 仍按上述条件输出，不因空页变全 0）。
+        E-P2：列表行补 owner_admin_id / owner_username / owner_nick_name（ums_admin 左连接；未指派三键为 null）。
       x-mallops-batch: B2
       x-mallops-status: implemented
       parameters:
@@ -497,8 +501,10 @@ paths:
         '200':
           description: >-
             data = 事件行（incident_no/type/severity/status/title/order_sn/detected_at/last_seen_at/detect_count/
-            domain/resolved_at，与 list 的 IncidentVo 同形、行里没有 id）+ created（true=新建 / false=同指纹活动态归并回既有）。
+            domain/resolved_at/owner_admin_id/owner_username/owner_nick_name，与 list 的 IncidentVo 同形、行里没有 id）
+            + created（true=新建 / false=同指纹活动态归并回既有）。
             resolved_at 与列表同列回读：新建事件为 null，归并回既有事件时按既有行原值返回。
+            负责人三字段同列回读：新建/未指派为 null，既有事件按当前负责人返回。
             事件号文法 INC-yyyyMMdd-{8 位 Crockford Base32}（决策 1.1，与检测器 new_incident_no 同形；
             撞 uk_ops_incident_no ⇒ 重生成，≤5 次后如实报错）。
             错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：title 空 ⇒ code=400 +
@@ -596,13 +602,57 @@ paths:
         '200':
           description: >-
             data = 关单后的事件行（incident_no/type/severity/status/title/order_sn/detected_at/
-            last_seen_at/detect_count/domain/resolved_at，与 list 的 IncidentVo 同形；status=6，
-            resolved_at 为已写库的终态时间，与列表/详情回读一致）。
+            last_seen_at/detect_count/domain/resolved_at/owner_admin_id/owner_username/owner_nick_name，
+            与 list 的 IncidentVo 同形；status=6，resolved_at 为已写库的终态时间，负责人三字段按当前负责人回读）。
             错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：reason 空/缺失 ⇒ code=400 +
             INCIDENT_REASON_REQUIRED；incidentNo 解析不到事件 ⇒ code=404 + INCIDENT_NOT_FOUND；
             当前态不在 {RESOLVED, FALSE_POSITIVE} ⇒ code=409 + INCIDENT_NOT_CLOSABLE（message 点名当前态）；
             读后写窗口内状态被并发改变（CAS 0 行）⇒ code=409 + INCIDENT_NOT_CLOSABLE（message 标「并发」）；
             全部拒绝路径均零行入库、零行审计。
+
+  /ops/incidents/{incidentNo}/assign:
+    x-mallops-service: mall-admin
+    post:
+      tags: [incidents]
+      summary: 事件负责人指派（owner_admin_id；null 取消指派）
+      description: >-
+        E-P2：事件负责人只能经本口指派/取消（不改 fingerprint 与状态机）。请求体必填 owner_admin_id：
+        整数（ums_admin.id）或 null（取消指派）；缺键、非整数、负数、类型不对 ⇒ 400 INCIDENT_OWNER_INVALID；
+        owner_admin_id 不在 ums_admin.id 中 ⇒ 400 INCIDENT_OWNER_NOT_FOUND。权限与 notes/close 同档：
+        登录后台账号且通过 OpsPermissionChecker.Kind.EXECUTE；actor 只从 Sa-Token 会话取 admin:{id}，⛔ 采信请求体自报身份。
+        事务：同一连接先 SELECT id, owner_admin_id ... FOR UPDATE（不存在 ⇒ 404 INCIDENT_NOT_FOUND 并回滚）；
+        目标与当前相同 ⇒ 不 UPDATE、不写审计，回读行 + changed=false、duplicate=false；
+        不同 ⇒ 仅 UPDATE owner_admin_id（G-135 只授这一列），写一条 ops_audit_event：
+        action=ASSIGN、before_state=NULL、after_state=NULL、detail={incident_no, owner_admin_id,
+        previous_owner_admin_id, trigger}；event_key = incident:{id}:ASSIGN:{actor}:{transition 摘要}，
+        命中 uk_ops_audit_event_key（同一 transition 重放）⇒ 回读既有审计行、duplicate=true；
+        提交前回读整行（含 owner 三字段与 resolved_at），失败回滚 + WRITE_FAILED。
+      x-mallops-batch: E-P2
+      x-mallops-status: implemented
+      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner_admin_id]
+              properties:
+                owner_admin_id:
+                  type: integer
+                  nullable: true
+                  description: "负责人 ums_admin.id；null=取消指派；负数/非整数/缺键 ⇒ INCIDENT_OWNER_INVALID"
+      responses:
+        '200':
+          description: >-
+            data = 指派后的事件行（与 list 的 Incident 同形，含 resolved_at 与
+            owner_admin_id/owner_username/owner_nick_name）+ changed（true=本次改了负责人 /
+            false=目标与当前相同，未 UPDATE 未写审计）+ duplicate（true=同一 transition 的 ASSIGN
+            审计命中唯一键，未重复入账）。
+        '400': { description: "400 INCIDENT_OWNER_INVALID（缺键/非整数/负数/类型不对）或 INCIDENT_OWNER_NOT_FOUND（ums_admin.id 不存在）" }
+        '401': { description: "401 OPS_LOGIN_REQUIRED（未登录 / 会话缺少后台用户信息）" }
+        '403': { description: "403 OPS_PERMISSION_DENIED（缺运维执行资源位）" }
+        '404': { description: "404 INCIDENT_NOT_FOUND（事件不存在）" }
 
   /ops/incidents/{incidentNo}:
     x-mallops-service: mall-admin
@@ -614,7 +664,7 @@ paths:
       parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
       responses:
         '200':
-          description: "data = {incident, latest_plan, latest_diagnosis}；incident 为事件全列（含 resolved_at，未终结为 null）。"
+          description: "data = {incident, latest_plan, latest_diagnosis}；incident 为事件全列（含 resolved_at 与 owner_admin_id/owner_username/owner_nick_name，未终结/未指派为 null）。"
           content:
             application/json:
               schema:

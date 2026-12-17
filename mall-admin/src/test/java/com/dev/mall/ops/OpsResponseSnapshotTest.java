@@ -117,7 +117,8 @@ class OpsResponseSnapshotTest {
         when(repository.incidentWithDomain(conn, "INC-1")).thenReturn(map(
                 "id", 5L, "incident_no", "INC-1", "status", 2, "severity", 2,
                 "type", "PAY_ORDER_MISMATCH", "title", "probe", "order_sn", "SN-1",
-                "detected_at", detectedAt, "create_time", detectedAt));
+                "detected_at", detectedAt, "create_time", detectedAt,
+                "owner_admin_id", 7L, "owner_username", "ops-owner", "owner_nick_name", "运维负责人"));
         when(repository.latestPlan(conn, 5L)).thenReturn(map(
                 "id", 7L, "status", 3, "action", "reconcile_order_payment", "version", 2));
         when(repository.latestDiagnosis(conn, 5L)).thenReturn(map(
@@ -169,6 +170,7 @@ class OpsResponseSnapshotTest {
         when(repository.listIncidents(eq(conn), any(), any(), eq(20), eq(0)))
                 .thenReturn(List.of(map("id", 5L, "incident_no", "INC-1", "status", 2,
                         "severity", 2, "title", "probe", "resolved_at", null,
+                        "owner_admin_id", 7L, "owner_username", "ops-owner", "owner_nick_name", "运维负责人",
                         "create_time", Timestamp.valueOf("2026-12-14 09:00:00"))));
         Map<String, Long> severityCounts = new LinkedHashMap<>();
         severityCounts.put("1", 1L);

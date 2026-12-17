@@ -432,6 +432,11 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-132', "GRANT SELECT, INSERT, UPDATE, DELETE ON mall.ops_ai_rate_bucket TO 'ops_writer'@'%'"),
  ('grant', 'G-133', "GRANT SELECT ON mall.ops_ai_rate_bucket TO 'ops_reader'@'%'"),
  ('grant', 'G-134', "GRANT SELECT ON mall.ops_ai_rate_bucket TO 'ops_writer_admin'@'%'"),
+-- 🔴 E-P2（2026-12-17）：事件负责人指派口（POST /ops/incidents/{incidentNo}/assign）的最小授权。
+--    G-135 只多 owner_admin_id 的列级 UPDATE（title 等仍被 G-42 边界拒绝）；
+--    G-136 只为负责人展示名读 ums_admin 三列（id/username/nick_name），⛔ password/email/icon 等无关列。
+ ('grant', 'G-135', "GRANT UPDATE (owner_admin_id) ON mall.ops_incident TO 'ops_writer_admin'@'%'"),
+ ('grant', 'G-136', "GRANT SELECT (id, username, nick_name) ON mall.ums_admin TO 'ops_reader'@'%', 'ops_writer_admin'@'%'"),
  ('grant', 'G-64', "GRANT SELECT, UPDATE (fence) ON mall.ops_repair_execution TO 'ops_definer'@'%'");
 
 -- 🔴 实测坑（必须留在脚本里）：例程的**定义者自己**也要 EXECUTE，否则任何调用者（含 root）都报 1370
@@ -2156,6 +2161,18 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  ('ops_writer','ops_incident','status','Select','present','G-52（同上；⛔ 与上面 status 的 Insert/Update=absent 并存）'),
  ('ops_writer','ops_incident','detect_count','Select','present','G-52（SET 自读：detect_count=detect_count+1 的读侧）'),
  ('ops_writer_admin','ops_incident','status','Update','present','G-42（incident 不承担审批/预算语义）'),
+ -- 🔴 E-P2：指派口只多 owner_admin_id 一列 UPDATE；title 仍被拒，证明是列级授权而非放开整表。
+ ('ops_writer_admin','ops_incident','owner_admin_id','Update','present','G-135 列级 UPDATE（指派口）'),
+ ('ops_writer_admin','ops_incident','title','Update','absent','G-42 只授 status/resolved_at；G-135 只授 owner_admin_id'),
+ -- 🔴 E-P2：负责人展示名 LEFT JOIN 读 ums_admin 恰好三列（present 阳性对照）；password 等无关列仍 absent。
+ ('ops_reader','ums_admin','id','Select','present','G-136 列级 SELECT（负责人回读）'),
+ ('ops_reader','ums_admin','username','Select','present','G-136 列级 SELECT（负责人展示名）'),
+ ('ops_reader','ums_admin','nick_name','Select','present','G-136 列级 SELECT（负责人昵称）'),
+ ('ops_reader','ums_admin','password','Select','absent','G-136 只授 id/username/nick_name'),
+ ('ops_writer_admin','ums_admin','id','Select','present','G-136 列级 SELECT（负责人回读）'),
+ ('ops_writer_admin','ums_admin','username','Select','present','G-136 列级 SELECT（负责人展示名）'),
+ ('ops_writer_admin','ums_admin','nick_name','Select','present','G-136 列级 SELECT（负责人昵称）'),
+ ('ops_writer_admin','ums_admin','password','Select','absent','G-136 只授 id/username/nick_name'),
  -- admin：plan 无任何写pchannel；execution 冻结列不可改、但 INSERT 时写得进
  ('ops_writer_admin','ops_repair_plan','status','Update','absent','ops_plan_transition / ops_approve_plan'),
  ('ops_writer_admin','ops_repair_plan','status','Insert','absent','admin 不创建计划（03 §5 v1.14①）'),

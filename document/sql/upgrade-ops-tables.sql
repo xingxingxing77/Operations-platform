@@ -10,6 +10,8 @@
 --   DROP TABLE ops_workflow_step, ops_workflow_run,     -- ← 2026-10-19 追加（先进后出：先删步骤账再删运行）
 --              ops_reconcile_receipt, ops_diagnosis_event, ops_fault_injection, ops_audit_event,
 --              ops_repair_execution, ops_repair_plan, ops_diagnosis_run, ops_incident_evidence, ops_incident;
+-- E-P2 变更同步点（2026-12-17）：`ops_incident.owner_admin_id` 列与 `idx_ops_incident_owner_status` 索引同步进
+--   §3.1 新建基线；存量库由 `upgrade-ops-incident-owner.sql` 增量迁移（D92 四步执行，见主会话登记）。
 -- ⛔ 不改本文件里的任何结构 = 卡 M1「本卡禁做」第 3 条；要改先改 03 §3 再来这儿同步。
 -- =====================================================================
 
@@ -37,11 +39,13 @@ CREATE TABLE IF NOT EXISTS `ops_incident` (
   `fingerprint_active` VARCHAR(128) GENERATED ALWAYS AS (IF(`status` IN (1,2,3,5), `fingerprint`, NULL)) STORED COMMENT 'v1.4：活动期归并键（唯一兜底并发建单；v1.12 定稿：**ESCALATED(5) 计入活动集**——升级中的问题仍占坑，再检出只归并不新建；终态 RESOLVED/CLOSED/FALSE_POSITIVE(4,6,7) 置 NULL ⇒ 同指纹可再建新事件）',
   `resolved_at` DATETIME NULL COMMENT '终态时间（MTTR 终点）',
   `source` TINYINT NOT NULL DEFAULT 1 COMMENT '1 自动扫描 / 2 人工创建',
+  `owner_admin_id` BIGINT UNSIGNED NULL COMMENT '负责人 ums_admin.id；NULL=未指派',
   UNIQUE KEY `uk_ops_incident_no` (`incident_no`),
   UNIQUE KEY `uk_ops_incident_fp_active` (`fingerprint_active`),
   KEY `idx_ops_incident_fp_status` (`fingerprint`, `status`),
   KEY `idx_ops_incident_status_detected` (`status`, `detected_at`),
-  KEY `idx_ops_incident_order` (`order_id`)
+  KEY `idx_ops_incident_order` (`order_id`),
+  KEY `idx_ops_incident_owner_status` (`owner_admin_id`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='MallOps 异常事件主表';
 

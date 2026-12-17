@@ -21,15 +21,16 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 异常事件接口的业务层（F-P3-4 从 {@code OpsIncidentController} 原样搬出）。
  *
- * <p>负责参数校验、报障归并/重试、备注与关单的幂等和并发判断、三个写口的事务编排、
+ * <p>负责参数校验、报障归并/重试、备注与关单的幂等和并发判断、四个写口的事务编排、
  * 五个读口的查询编排与结果整形。SQL 在 {@link OpsIncidentRepository}；接口类只留取登录人、
  * 查权限与转交。操作人由接口类拼好传入，本类不调用 {@code StpUtil}/{@code getCurrentUserDto()}。
  *
- * <p>⚠️ 本类不做权限检查，也**只允许 {@code OpsIncidentController} 调用**：它含三个写方法，
+ * <p>⚠️ 本类不做权限检查，也**只允许 {@code OpsIncidentController} 调用**：它含四个写方法，
  * 调用方必须先过 {@code OpsPermissionChecker.Kind.EXECUTE} 资源位。
  *
  * <p>事务边界与拆分前一致：报障的「事件 + 证据 + 审计」、关单的「条件更新 + 审计」落在同一个
@@ -112,6 +113,30 @@ public class OpsIncidentService {
         @Override
         public String getMessage() {
             return "INCIDENT_ORDER_SN_UNRESOLVED: order_sn 解析不到订单（归并指纹第二段要的是主键）";
+        }
+    };
+
+    private static final IErrorCode OWNER_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_OWNER_INVALID: owner_admin_id 必须是整数或 null（缺键/非整数/负数拒绝）";
+        }
+    };
+
+    private static final IErrorCode OWNER_NOT_FOUND = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_OWNER_NOT_FOUND: owner_admin_id 在 ums_admin 中不存在";
         }
     };
 
@@ -431,6 +456,118 @@ public class OpsIncidentService {
         detail.put("reason", reason);
         detail.put("trigger", "POST /ops/incidents/" + incidentNo + "/close");
         return detail;
+    }
+
+    /**
+     * 指派事件负责人：请求体只认 {@code owner_admin_id}（整数或 null，null 取消指派）。
+     *
+     * <p>同一连接开事务先锁事件行（{@code FOR UPDATE}），目标与当前相同则 no-op（不 UPDATE、不写审计）；
+     * 不同则校验目标账号存在、只更新 owner_admin_id 一列、写一条 action=ASSIGN 审计，提交前回读整行。
+     * 审计 event_key 带 transition 摘要：同一 transition 重放撞 uk_ops_audit_event_key 时不重复入账，
+     * 返回 duplicate=true。
+     */
+    public CommonResult<Map<String, Object>> assign(String incidentNo, Map<String, Object> body, String actor) {
+        if (body == null || !body.containsKey("owner_admin_id")) {
+            return CommonResult.failed(OWNER_INVALID);
+        }
+        Object rawOwner = body.get("owner_admin_id");
+        Long targetOwner;
+        if (rawOwner == null) {
+            targetOwner = null;
+        } else if (rawOwner instanceof Integer || rawOwner instanceof Long
+                || rawOwner instanceof Short || rawOwner instanceof Byte) {
+            long value = ((Number) rawOwner).longValue();
+            if (value < 0) {
+                return CommonResult.failed(OWNER_INVALID);
+            }
+            targetOwner = value;
+        } else {
+            return CommonResult.failed(OWNER_INVALID);
+        }
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            boolean committed = false;
+            try {
+                Map<String, Object> locked = repository.lockIncidentOwner(c, incidentNo);
+                if (locked == null) {
+                    c.rollback();
+                    return CommonResult.failed(INCIDENT_NOT_FOUND);
+                }
+                long incidentId = ((Number) locked.get("id")).longValue();
+                Long previousOwner = locked.get("owner_admin_id") == null ? null
+                        : ((Number) locked.get("owner_admin_id")).longValue();
+                if (Objects.equals(previousOwner, targetOwner)) {
+                    Map<String, Object> row = repository.incidentRow(c, incidentNo);
+                    if (row == null) {
+                        throw new SQLException("指派回读失败：" + incidentNo);
+                    }
+                    row.put("changed", false);
+                    row.put("duplicate", false);
+                    c.commit();
+                    committed = true;
+                    return CommonResult.success(row);
+                }
+                if (targetOwner != null && repository.adminById(c, targetOwner) == null) {
+                    c.rollback();
+                    return CommonResult.failed(OWNER_NOT_FOUND);
+                }
+                int updated = repository.updateIncidentOwner(c, incidentNo, targetOwner);
+                if (updated != 1) {
+                    throw new SQLException("指派更新未命中：" + incidentNo);
+                }
+                String transition = ownerKey(previousOwner) + "->" + ownerKey(targetOwner);
+                String eventKey = "incident:" + incidentId + ":ASSIGN:" + actor + ":" + textDigest(transition);
+                boolean duplicate = false;
+                try {
+                    repository.insertAssignAudit(c, incidentId, actor,
+                            json(assignDetail(incidentNo, previousOwner, targetOwner)), eventKey);
+                } catch (SQLIntegrityConstraintViolationException dup) {
+                    String message = dup.getMessage() == null ? "" : dup.getMessage();
+                    if (!message.contains("uk_ops_audit_event_key")) {
+                        throw dup;
+                    }
+                    if (repository.auditByEventKey(c, eventKey) == null) {
+                        throw new SQLException("指派审计回读失败：" + eventKey);
+                    }
+                    duplicate = true;
+                }
+                Map<String, Object> row = repository.incidentRow(c, incidentNo);
+                if (row == null) {
+                    throw new SQLException("指派回读失败：" + incidentNo);
+                }
+                row.put("changed", true);
+                row.put("duplicate", duplicate);
+                c.commit();
+                committed = true;
+                return CommonResult.success(row);
+            } finally {
+                // 没有成功提交过就先撤销：否则 setAutoCommit(true) 会把半截写入当成提交
+                if (!committed) {
+                    try {
+                        c.rollback();
+                    } catch (SQLException rollbackError) {
+                        LOGGER.error("ROLLBACK_FAILED（ops 事件面，详见服务端日志）", rollbackError);
+                    }
+                }
+                c.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            LOGGER.error("WRITE_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("WRITE_FAILED");
+        }
+    }
+
+    private static Map<String, Object> assignDetail(String incidentNo, Long previousOwner, Long targetOwner) {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("incident_no", incidentNo);
+        detail.put("owner_admin_id", targetOwner);
+        detail.put("previous_owner_admin_id", previousOwner);
+        detail.put("trigger", "POST /ops/incidents/" + incidentNo + "/assign");
+        return detail;
+    }
+
+    private static String ownerKey(Long ownerAdminId) {
+        return ownerAdminId == null ? "null" : String.valueOf(ownerAdminId);
     }
 
     /** 事件详情：事件本身，加上最新一版修复计划和最新一次诊断的摘要。三段各自开连接，照拆分前的粒度。 */

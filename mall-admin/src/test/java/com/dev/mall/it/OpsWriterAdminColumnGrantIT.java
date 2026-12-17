@@ -110,13 +110,39 @@ class OpsWriterAdminColumnGrantIT {
                     assertThat(rs.next()).as("允许的列级 SELECT 必须能执行").isTrue();
                 }
 
+                // 允许：G-135 只多 owner_admin_id 的 UPDATE；G-136 只可读 ums_admin 的 id/username/nick_name
+                long ownerId;
+                try (Statement s = c.createStatement();
+                     ResultSet rs = s.executeQuery("SELECT id, username, nick_name FROM ums_admin ORDER BY id LIMIT 1")) {
+                    assertThat(rs.next()).as("G-136 列级 SELECT（负责人展示名三列）必须能执行").isTrue();
+                    ownerId = rs.getLong(1);
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE ops_incident SET owner_admin_id = ? WHERE incident_no = ?")) {
+                    ps.setLong(1, ownerId);
+                    ps.setString(2, incidentNo);
+                    assertThat(ps.executeUpdate()).as("G-135 列级 UPDATE(owner_admin_id) 必须成功").isEqualTo(1);
+                }
+                try (Statement s = c.createStatement();
+                     ResultSet rs = s.executeQuery("SELECT owner_admin_id FROM ops_incident WHERE incident_no = '"
+                             + incidentNo + "'")) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getLong(1)).as("owner_admin_id 已落入该行且可回读").isEqualTo(ownerId);
+                }
+
                 // 禁止：G-41 没给 status 列的 INSERT 权限 ⇒ 1143（列级拒绝）
                 assertDenied(c, "INSERT INTO ops_incident (incident_no, status) VALUES ('INC-DENIED', 2)",
                         1143, "status 列不在 G-41 的 INSERT 清单里");
 
-                // 禁止：G-42 只允许 UPDATE(status, resolved_at) ⇒ 改 title 报 1143
+                // 禁止：G-42/G-135 只允许 UPDATE(status, resolved_at, owner_admin_id) ⇒ 改 title 报 1143
                 assertDenied(c, "UPDATE ops_incident SET title = 'x' WHERE id = -1",
-                        1143, "title 列不在 G-42 的 UPDATE 清单里");
+                        1143, "title 列不在 G-42/G-135 的 UPDATE 清单里");
+
+                // 禁止：G-136 只授 ums_admin 的 id/username/nick_name ⇒ password / email 报 1143
+                assertDenied(c, "SELECT password FROM ums_admin LIMIT 1",
+                        1143, "password 不在 G-136 的 SELECT 清单里");
+                assertDenied(c, "SELECT email FROM ums_admin LIMIT 1",
+                        1143, "email 不在 G-136 的 SELECT 清单里");
 
                 // 禁止：G-87 只给 oms_order 的 id/order_sn ⇒ 查 pay_amount 报 1143
                 assertDenied(c, "SELECT pay_amount FROM oms_order LIMIT 1",

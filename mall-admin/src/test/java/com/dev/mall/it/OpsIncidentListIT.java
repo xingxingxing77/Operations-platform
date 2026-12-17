@@ -136,6 +136,10 @@ class OpsIncidentListIT {
         assertThat(rows.size()).isEqualTo(4);
         for (JsonNode row : rows) {
             assertThat(row.has("resolved_at")).as("列表行必须带 resolved_at：" + row).isTrue();
+            assertThat(row.has("owner_admin_id")).as("列表行必须带 owner_admin_id：" + row).isTrue();
+            assertThat(row.has("owner_username")).as("列表行必须带 owner_username：" + row).isTrue();
+            assertThat(row.has("owner_nick_name")).as("列表行必须带 owner_nick_name：" + row).isTrue();
+            assertThat(row.get("owner_admin_id").isNull()).as("未指派 ⇒ 负责人三字段为 null").isTrue();
         }
         assertThat(rows.get(0).get("incident_no").asText()).as("ORDER BY i.id DESC").isEqualTo("INC-ITLIST-004");
         assertThat(rows.get(3).get("incident_no").asText()).as("ORDER BY i.id DESC").isEqualTo("INC-ITLIST-001");
