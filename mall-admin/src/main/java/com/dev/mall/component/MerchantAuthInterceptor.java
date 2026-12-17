@@ -3,6 +3,8 @@ package com.dev.mall.component;
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.jwt.exception.SaJwtException;
 import cn.dev33.satoken.stp.StpUtil;
+import com.dev.mall.common.annotation.MerchantScoped;
+import com.dev.mall.common.annotation.PlatformOnly;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.constant.MerchantConstant;
 import com.dev.mall.common.context.MerchantContext;
@@ -17,6 +19,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 import java.io.IOException;
@@ -52,6 +55,20 @@ public class MerchantAuthInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws IOException {
+        // B-MT6：@MerchantScoped 从“标记”变成真闸门——进控制器前先核对声明；缺声明兜底 500，误标 @PlatformOnly 按跨面 403。
+        if (handler instanceof HandlerMethod hm && !isPublicLogin(request)) {
+            if (MerchantScopeContract.has(hm, PlatformOnly.class)) {
+                LOGGER.warn("平台接口误入商家面被拒 uri={}", request.getRequestURI());
+                return reject(response, HttpServletResponse.SC_FORBIDDEN,
+                        "MERCHANT_REALM_FORBIDDEN: 商家接口不接受平台令牌");
+            }
+            if (!MerchantScopeContract.has(hm, MerchantScoped.class)) {
+                LOGGER.error("商家面接口缺 @MerchantScoped uri={} handler={}#{}", request.getRequestURI(),
+                        hm.getBeanType().getSimpleName(), hm.getMethod().getName());
+                return reject(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                        "MERCHANT_SCOPE_MISSING: 商家面接口未声明作用域");
+            }
+        }
         try {
             StpMerchantUtil.checkLogin();
         } catch (NotLoginException | SaJwtException e) {
@@ -94,6 +111,12 @@ public class MerchantAuthInterceptor implements HandlerInterceptor {
     public void afterCompletion(HttpServletRequest request, HttpServletResponse response,
                                 Object handler, Exception ex) {
         MerchantContext.clear();
+    }
+
+    private static boolean isPublicLogin(HttpServletRequest request) {
+        return "POST".equalsIgnoreCase(request.getMethod())
+                && request.getRequestURI() != null
+                && request.getRequestURI().endsWith("/merchant/login");
     }
 
     private boolean isPlatformLoggedIn() {

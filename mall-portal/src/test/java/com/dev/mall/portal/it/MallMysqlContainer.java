@@ -72,7 +72,9 @@ final class MallMysqlContainer {
             "upgrade-order-submit-request-no.sql",
             // B-MT1/B-MT2：商家主数据两表（ums_merchant/ums_merchant_user）+ ums_menu.realm；
             // B-MT2 的门户商品展示要 join ums_merchant 取店名，夹具缺这两张表会 Unknown table。
-            "upgrade-merchant-mt1.sql");
+            "upgrade-merchant-mt1.sql",
+            // B-MT6：商家操作审计日志 ums_merchant_audit_log（+1 表；共享 mall.sql 夹具同步表数）
+            "upgrade-merchant-mt6.sql");
 
     /** 灌完脚本后的预期表数，随加入的脚本逐次累加：基线 dump = 78；
      *  加 ums_risk_event = 79；加 ums_member_ai_preference = 80；加 pms_comment_ai_fail_log = 81；
@@ -86,7 +88,7 @@ final class MallMysqlContainer {
      *  登记 schema-changes #33；同批派生器/活体读数见 mall-ai 侧）。
      *  2026-12-12 F-P2 首跑现证：`ops_ai_rate_bucket` 加进来后应为 102（upgrade-ops-tables.sql §3.22，schema-changes #36；P5-1 之后新增，夹具计数当时没跟）。
      */
-    private static final int EXPECTED_TABLES = 106;  // 改脚本清单必须同步这个数（沿革见上面逐批台账）；+2 = MT1 商家两表
+    private static final int EXPECTED_TABLES = 107;  // 改脚本清单必须同步这个数（沿革见上面逐批台账）；+2 = MT1 商家两表、+1 = MT6 审计表
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall_it")

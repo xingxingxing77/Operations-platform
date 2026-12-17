@@ -78,7 +78,9 @@ final class AdminItMiddleware {
             // R-P4-4：oms_order.submit_request_no + 唯一索引（与 portal 夹具同一条理由，OmsOrderMapper 已带这列）
             "upgrade-order-submit-request-no.sql",
             // B-MT1：商家两表 ums_merchant / ums_merchant_user + ums_menu.realm（+2 表，见 EXPECTED_TABLES）
-            "upgrade-merchant-mt1.sql");
+            "upgrade-merchant-mt1.sql",
+            // B-MT6：商家操作审计日志 ums_merchant_audit_log（+1 表，见 EXPECTED_TABLES）
+            "upgrade-merchant-mt6.sql");
 
     /**
      * 灌完全部脚本后的期望表数（含视图）。三个模块各自的夹具不一样，期望值也各自独立：
@@ -91,8 +93,9 @@ final class AdminItMiddleware {
      * 2026-12-12 F-P2 首跑现证：`ops_ai_rate_bucket` 加进来后应为 105（upgrade-ops-tables.sql §3.22，schema-changes #36；P5-1 之后新增，夹具计数当时没跟）。
      * 2026-12-15 B-MT1：`upgrade-merchant-mt1.sql` 建 ums_merchant / ums_merchant_user 两表（+2）⇒ 107；
      *   `ums_menu.realm` 是改表不加表数。
+     * 2026-12-17 B-MT6：`upgrade-merchant-mt6.sql` 建 ums_merchant_audit_log（+1）⇒ 110。
      */
-    private static final int EXPECTED_TABLES = 109;  // 改脚本清单必须同步这个数（沿革见上面逐批台账与 mall-portal 同名清单）
+    private static final int EXPECTED_TABLES = 110;  // 改脚本清单必须同步这个数（沿革见上面逐批台账与 mall-portal 同名清单）
 
     private static volatile boolean started;
 

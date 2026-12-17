@@ -10,10 +10,10 @@
 > 旧键 `self_stop`、`verification_mode`（九月份自动化驱动期的记录）一并退役，原文同在上面那个提交里。
 
 mode: manual  # 手工会话按 方案/01 推进、一批一收口；定时驱动器 0c184a29 自 2026-09-21 停用（决策 D93），⛔ 不许再启用
-cursor: 🟢 B-MT5 完成（支付、售后与退款按子单）；下一项 B-MT6 权限与数据隔离加固
-last_run: 2026-12-17 B-MT5（售后按子单/明细/数量、单项与子单累计额度、refund_request_no 幂等、券/积分/成长值累计比例与失败账重试、商家售后 M5、平台仲裁 A5-02、会员申诉 P5-05、legacy 兼容）
-last_result: ✅ D92 四步执行（备份 1,595,945 B、对象 109→110、数据指纹不变、新表 0 行）；审查修复 d10219b2（仲裁先提交/刷新投影/重试抢占/创建锁）；OrderRefundBySubOrderIT 4/4、RefundSideEffectFailIT 2/2、MerchantReturnApplyIT 3/3、旧链路/门户回归 26/26、OmsReturnApplyGuardIT 8/8、OrderSplitLifecycleIT 8/8；变异三发红后还原；门禁 977 全绿；Docker 测试完已停
-next_run_hint: B-MT6 权限与数据隔离加固：@MerchantScoped 全面生效、商家接口逐项归属过滤核对、只读扫描阳性对照（故意放无过滤接口必须报出）、跨商家负向集成测试、商家操作审计日志；先读 方案/01 与 商家维度与多租户/01-实施流程与批次.md MT6
-baseline_gate: 977  # 2026-12-17 B-MT5 审查修复后现跑 977（common 95 + admin 444 + search 48 + portal 364 + gateway 26，F=E=skip=0，BUILD SUCCESS / Total time 01:08 min，EXIT_CODE=0，日志 .qoder-tmp/mt5/gate-reviewfix-final.log）；较 972：本批 common RefundQuotaGuardTest +5
-baseline_it_combined: 650  # 三模块合跑未重跑（照引）；本批 MT5 OrderRefundBySubOrderIT 4/4、RefundSideEffectFailIT 2/2、MerchantReturnApplyIT 3/3、旧退款/门户回归 26/26、OmsReturnApplyGuardIT 8/8、MT4 回归 OrderSplitLifecycleIT 8/8（日志 .qoder-tmp/mt5/）
+cursor: 🟢 B-MT6 完成（权限与数据隔离加固）；下一项 B-MT7 前端两仓
+last_run: 2026-12-17 B-MT6（@MerchantScoped 真闸门 + 启动期契约 MerchantScopeContract + @PlatformOnly + 清单 22 条静态扫描阳性对照 + 商家操作审计表 ums_merchant_audit_log 与平台读口 GET /admin/merchant/audit）
+last_result: ✅ D92 四步执行（备份 1,599,123 B、对象 110→111、数据指纹不变、新表 ums_merchant_audit_log 8 列 0 行）；MerchantScopeScanTest 4/4、MerchantIsolationIT 3/3（清单 22 条全量负向 404/403）、MerchantAuthIT/ProductIT/SubOrderIT/ReturnApplyIT 回归 21/21、变异摘 requireOwned 红后还原；门禁 981 全绿（admin 444→448）；Docker 测试完已停、原生 MySQL 已停
+next_run_hint: B-MT7 前端两仓（本仓只做后端；前端在 E:\java-agent\mall-agent-web 与 E:\java-agent\mall-admin-web，按 B-MT1~B-MT5 接口批次并行）；随后 B-MT8 存量迁移与全量回归（依赖 B-MT1~B-MT7）；先读 方案/01 与 商家维度与多租户/01-实施流程与批次.md MT7/MT8
+baseline_gate: 981  # 2026-12-17 B-MT6 现跑 981（common 95 + admin 448 + search 48 + portal 364 + gateway 26，F=E=skip=0，BUILD SUCCESS / Total time 01:32 min，EXIT_CODE=0，日志 .qoder-tmp/mt6/gate-mt6.log）；较 977：本批 admin MerchantScopeScanTest +4
+baseline_it_combined: 650  # 三模块合跑未重跑（照引）；本批 MerchantScopeScanTest 4/4、MerchantIsolationIT 3/3、MerchantAuthIT/ProductIT/SubOrderIT/ReturnApplyIT 回归 21/21（日志 .qoder-tmp/mt6/）
 baseline_mallai_pytest: 1376  # 2026-12-17 照引（本批零 Python 改动）；上次全量 1376 passed + 33 skipped / 81.64 s，日志 .qoder-tmp/rp7/pytest-full.log

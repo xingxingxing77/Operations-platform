@@ -274,6 +274,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CommonResult'
+  /mall-admin/merchant/audit:
+    get:
+      summary: 商家操作审计日志（B-MT6；只读，平台管理员）
+      description: 商家面写请求结束后落一行；含操作人、商家、动作（控制器#方法）、对象 id 与最终 HTTP 状态。商家面无批量导出接口，未登记路径一律 404。
+      security:
+        - PlatformBearer: []
+      parameters:
+        - { name: merchantId, in: query, schema: { type: integer, format: int64 } }
+        - { name: operatorUsername, in: query, schema: { type: string } }
+        - { name: action, in: query, schema: { type: string } }
+        - { name: targetId, in: query, schema: { type: string } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 分页审计日志（id/merchantId/operatorUserId/operatorUsername/action/targetId/httpStatus/createTime） }
+        '401': { description: 未登录平台 }
+        '403': { description: 商家令牌访问平台面 }
   /mall-merchant/merchant/product/list:
     get:
       summary: 商家商品列表（只返回当前商家）

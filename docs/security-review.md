@@ -367,3 +367,34 @@ form body 版只进 body。⇒ 结论是「发起侧别发 query」，而不是�
 
 ⚠️ 同族**仍不归代码面**：`/admin/**` 未登记路径的 `deny-admin-path-without-rule` 开关（D31，默认 false）与直连端口暴露（T-13 部署面）——
 本批只把「停用后要能立刻把人踢下线」这把刀补上，没有改变暴露面本身。
+
+---
+
+## 17. 商家隔离（B 线 MT1~MT6）—— 已防（2026-12-17 本轮实测）
+
+**面**：平台招商后商家 A 与商家 B 共享同一个 `mall` 库。任何商家面接口（外部前缀 `/mall-merchant/**` → 服务内 `/merchant/**`）若漏了归属过滤，商家 A 凭自己的令牌就能读写 B 的商品、SKU、子单、售后或审计数据；批量接口混入他人 id、请求体/查询参数自报 `merchantId`、上传路径前缀、搜索、异步 ES 刷新、子单关联售后、平台面误入都是同族的越权入口。
+
+**口径**（2026-12-15 用户裁定，D120~D125）：资源不属于当前商家一律 **404**（不区分“存在但无权”），未登录 **401**，跨面令牌 **403**，平台管理员不受商家隔离限制；商家面 `merchantId` 只从商家令牌建立的 `MerchantContext` 取，请求体/查询参数/header 自报值一律忽略；批量操作任一 id 不属于当前商家则**整批拒绝**、不部分生效；商家面无批量导出接口（清单外路径 404，生命周期清单由静态闸双向核对覆盖）。
+
+**改的三处**（B-MT6，2026-12-17）：
+
+| 位置 | 改动 |
+|------|------|
+| `mall-common/src/main/java/com/dev/mall/common/annotation/PlatformOnly.java` + `MerchantScoped.java` | 平台商家管理接口（`/admin/merchant/**`）显式标 `@PlatformOnly`；商家面 `/merchant/**` 标 `@MerchantScoped`，二者互斥 |
+| `mall-admin/.../component/MerchantAuthInterceptor.java` + `MerchantScopeContract.java` + `config/MerchantAuthWebConfig.java` | `@MerchantScoped` 从“标记”变“闸门”：拦截器进控制器前核对方法/类注解，缺声明兜底 500 `MERCHANT_SCOPE_MISSING`、误标 `@PlatformOnly` 按跨面 403；启动期 `MerchantScopeContract` 扫描全部 `/merchant/**`（公开 `POST /merchant/login` 豁免）与 `/admin/merchant/**`，缺注解直接抛 `IllegalStateException` 让启动/测试上下文失败 |
+| `mall-admin/.../component/MerchantAuditInterceptor.java` + `service/MerchantAuditService(+Impl)` + `dao/MerchantAuditDao(+xml)` + `dto/MerchantAuditLog.java` + `controller/PlatformMerchantController.java#audit` | 商家面每个非 GET 写请求（POST/PUT/PATCH/DELETE）在 `MerchantAuthInterceptor` 放行后，结束后追加一条审计行到新表 `ums_merchant_audit_log`（schema-changes #48，D92 四步执行）：商家、操作人 id/账号、动作 `控制器简名#方法名`、对象 id（路径变量/批量 `ids`，截断 255）、最终 HTTP 状态、时间；失败请求（4xx/5xx）也留痕。平台只读口 `GET /admin/merchant/audit`（`@PlatformOnly`）按商家/操作人/动作/对象 id 分页查询。写审计是旁路账：异常只告警、不改变已写出的响应 |
+| `mall-admin` / `mall-portal` / `mall-search` 测试夹具 | `upgrade-merchant-mt6.sql` 挂入 `AdminItMiddleware.SCHEMA_SCRIPTS`（109→110）、`MallMysqlContainer`（106→107）、`SearchItMiddleware`（82→83），三模块表数期望各自独立同步 |
+
+**验收证据**：
+
+| 判据 | 一手读数 |
+|---|---|
+| 清单 22 条商家面接口 100% 有作用域声明、负向用例编号与源码双向一致 | `MerchantScopeScanTest` **4/4 绿**（`.qoder-tmp/mt6/scan-green4.log`）：清单解析 22 行、源码扫描 ≥22 个 `/merchant/**` handler；清单↔代码双向核对零违规；平台 `/admin/merchant/**` 全带 `@PlatformOnly`；拦截器层缺注解 500 / 误标 403；启动契约缺注解抛错、已标注/公开登录口/平台口放行 |
+| 扫描器有牙（阳性对照） | 同测试内存夹具喂「缺 `@MerchantScoped`」「带注解但不取 `MerchantContext.require()`」「清单外新增接口」→ 三类违规逐条报出，合规接口不误报；`MerchantScopeContract.validate` 喂假 `HandlerMethod` 缺注解抛 `IllegalStateException`、标了放行 |
+| 清单全部商家接口跨商家负向 | `MerchantIsolationIT` **3/3 绿**（`.qoder-tmp/mt6/it-merchant-isolation2.log`）：测试现场解析清单 22 条并逐条核对覆盖，A 令牌访问 B 的商品/SKU/子单/售后逐条 404/403 且 B 数据不变（M1-01~M1-04、M2-01~M2-11、M4-01~M4-03、M5-01~M5-04）；A 改 B 商品 404、试图改归属 403、批量 `ids=A,B` 整批 404 且两行不变 |
+| 文件上传 / 搜索 / 异步 / 子单关联售后 / 批量导出 | 同 IT：匿名上传 401、A 上传对象 key 固定 `/mall-it-mt6/merchant/<A>/`（query 伪造 B 不生效）；A 搜索关键字指向 B 名不返回 B；A 改自己商品只触发 `ProductIndexSyncService.refreshAfterCommit(A)`、从不触发 B；B 售后挂在 B 子单上 A 列表不含/详情 404/状态更新 404/退款 404 且不调通道；商家面无导出映射 `/merchant/product/export` 404 且不泄露商品数据，清单外路径由静态闸双向覆盖 |
+| 平台管理员全量可见；审计（谁/哪个商家/动作/对象 id） | 同 IT：平台令牌看 `/admin/merchant/list` 含 A/B、`/product/list` 含 A/B 商品；A 成功改自己商品与越权改 B 商品（404）各落一条审计——`merchantId=A`、`operatorUserId=USER_A`、`operatorUsername=it_mt6_a`、`action=MerchantProductController#update`、`targetId=id=<A>/<B>`、`httpStatus=200/404`，按商家/动作过滤生效、B 无审计行；审计读口匿名 401、商家令牌 403 `MERCHANT_REALM_FORBIDDEN` |
+| 原有隔离测试不回退 | `MerchantAuthIT` / `MerchantProductIT` / `MerchantSubOrderIT` / `MerchantReturnApplyIT` 回归 **21/21 绿**（5:14 min，`.qoder-tmp/mt6/it-merchant-regression.log`）；B-MT6 证据归档段有逐项读数 |
+| 变异（摘掉一条作用域校验 → 对应用例红） | 摘掉 `MerchantProductServiceImpl.requireOwned` 的归属数量校验 ⇒ `MerchantIsolationIT` 对应用例红，逐字还原后复绿（日志见 `.qoder-tmp/mt6/mutation-*.log`） |
+
+**边界与残余**：审计写入是 `afterCompletion` 同步旁路插入（表在 `ums_merchant_audit_log`），写失败只记 WARN 不阻断业务；不保存请求体/响应体原文（不落凭据）；`/merchant/login` 是唯一公开商家口，其 body 伪造 `merchantId` 由 `MerchantServiceImpl` 只按账号表反查忽略；上传入口 `MerchantMinioController#upload` 委托 `uploadForMerchant` 内部 `MerchantContext.require()` 取前缀；菜单口只返回 `realm='merchant'` 的菜单定义行（无商家数据）。
