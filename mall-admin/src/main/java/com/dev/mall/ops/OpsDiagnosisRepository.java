@@ -167,6 +167,16 @@ public class OpsDiagnosisRepository {
     }
 
     /**
+     * 导出用的全量普通诊断事件：只取 event_class=1、不分页、按 seq 升序。
+     * 字段口径与 {@link #eventsSince} 相同（事件时间线读口）。
+     */
+    List<Map<String, Object>> eventsAll(Connection c, long runId) throws SQLException {
+        return jdbcQuery(c, "SELECT seq, event_type, agent_id, task_id, payload, create_time"
+                + " FROM ops_diagnosis_event WHERE run_id = ? AND event_class = 1"
+                + " ORDER BY seq ASC", runId);
+    }
+
+    /**
      * 调用受限存储过程 {@code ops_request_cancel} 并消费结果集。
      *
      * <p>驱动可能先返回更新计数、再返回过程末尾那条 SELECT，所以保留原来的

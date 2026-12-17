@@ -749,6 +749,19 @@ paths:
         '200':
           description: "OK（CommonPage<{seq,from,to,task_id,kind,summary,ts}>）"
 
+  /ops/diagnoses/{runId}/export:
+    x-mallops-service: mall-admin
+    get:
+      tags: [diagnosis]
+      summary: 运行导出（脱敏 JSON 包；只读）
+      description: "后台登录态，与 GET /ops/diagnoses/{runId} 同守卫。返回 {schema_version, exported_at, run, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, events}；导出复用详情/Agent/消息/事件组装口径：run 含详情非敏感标量字段与 step_count/duration_ms，messages 全量按 seq 升序，events 只含 event_class=1 全量（字段与 /events 一致、按 seq 升序、ts 为事件 create_time），agents 为读时组装结果；递归过滤凭据类与原始 prompt/response 键，token 计数与 digest 保留；run 不存在 ⇒ 404 OPS_RUN_NOT_FOUND；不写审计。⛔ 不提供 DELETE /ops/diagnoses/{runId}：诊断运行属审计证据，保留期由运维数据保留策略处理。"
+      x-mallops-batch: W-P5
+      x-mallops-status: implemented
+      parameters: [ { name: runId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200': { description: "OK（data: {schema_version, exported_at, run:{run_id,incident_id,status,model_version,create_time,started_at,finished_at,terminal_reason,step_count,duration_ms,...}, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, events}）" }
+        '404': { description: "OPS_RUN_NOT_FOUND（CommonResult 包装）" }
+
   /ops/diagnoses/{runId}/cancel:
     x-mallops-service: mall-admin
     post:

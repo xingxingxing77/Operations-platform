@@ -23,17 +23,22 @@ import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 诊断触发与多 Agent 运行视图的业务层（F-P3-3 从 {@code OpsDiagnosisController} 原样搬出）。
  *
  * <p>负责事务编排、建 run/写审计/推进事件状态、活动 run 去重与唯一键冲突回读、取消结果码映射、
- * 签票、详情/Agent/消息三个读时视图的组装，以及状态名与 JSON 工具。SQL 在
+ * 签票、详情/Agent/消息/事件/导出五个读时视图的组装，以及状态名与 JSON 工具。SQL 在
  * {@link OpsDiagnosisRepository}；接口类只留取登录人、查权限与转交。
  *
  * <p>⚠️ 本类不做权限检查，也**只允许 {@code OpsDiagnosisController} 调用**：它含三个写方法，
@@ -157,6 +162,21 @@ public class OpsDiagnosisService {
     };
     /** 诊断 SSE 短期票的有效期（秒）。刻意短于运营票默认的 300 秒。 */
     private static final int SSE_TICKET_TTL_SECONDS = 60;
+
+    /** 运行导出包的 schema 版本（与 /ops/observability 的 schema_version 同为 v1 风格）。 */
+    private static final String EXPORT_SCHEMA_VERSION = "v1";
+
+    /** 导出 run 块从详情里保留的非敏感标量字段（假设/诊断/step_trace/agents_summary 另有顶层块）。 */
+    private static final List<String> EXPORT_RUN_KEYS = List.of(
+            "run_id", "incident_id", "status", "model_version", "create_time", "queued_at",
+            "started_at", "queue_deadline_at", "deadline_at", "convergence_deadline_at",
+            "finished_at", "terminal_reason", "snapshot_version", "plan_generation_status",
+            "plan_generation_reason", "last_event_seq", "last_progress_at", "health_reason");
+
+    /** token 计数与 digest 是 llm.completed 的合法可观测字段，导出脱敏时保留。 */
+    private static final Set<String> EXPORT_SAFE_TOKEN_KEYS = Set.of(
+            "prompttokens", "completiontokens", "totaltokens", "promptdigest", "responsedigest",
+            "tokens");
 
     /** 运行状态码与名称的对应：1 排队 / 2 运行中 / 3 完成 / 4 失败 / 5 证据不足 / 6 取消中 / 7 已取消。 */
     private static final Map<Integer, String> RUN_STATUS = Map.of(
@@ -328,44 +348,49 @@ public class OpsDiagnosisService {
             if (run == null) {
                 return CommonResult.failed(RUN_NOT_FOUND);
             }
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("run_id", run.get("id"));
-            data.put("incident_id", run.get("incident_id"));
-            data.put("status", statusName(((Number) run.get("status")).intValue()));
-            data.put("hypotheses", json(run.get("hypotheses")));
-            data.put("missing_evidence", json(run.get("missing_evidence")));
-            data.put("diagnosis", json(run.get("diagnosis")));
-            data.put("step_trace", json(run.get("step_trace")));
-            data.put("model_version", run.get("model_version"));
-            data.put("create_time", run.get("create_time"));
-            data.put("queued_at", run.get("create_time"));
-            data.put("started_at", run.get("started_at"));
-            data.put("queue_deadline_at", run.get("queue_deadline_at"));
-            data.put("deadline_at", run.get("deadline_at"));
-            data.put("convergence_deadline_at", run.get("convergence_deadline_at"));
-            data.put("finished_at", run.get("finished_at"));
-            data.put("terminal_reason", run.get("terminal_reason"));
-            data.put("snapshot_version", run.get("snapshot_version"));
-            data.put("plan_generation_status", run.get("plan_generation_status"));
-            data.put("plan_generation_reason", run.get("plan_generation_reason"));
-            data.put("last_event_seq", run.get("last_event_seq"));
-            data.put("last_progress_at", run.get("heartbeat_at"));
-            data.put("health_reason", run.get("health_reason"));
-            List<Map<String, Object>> agents = assembleAgents(repository.events(c, runId));
-            List<Map<String, Object>> summary = new ArrayList<>();
-            for (Map<String, Object> agent : agents) {
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("agent_id", agent.get("agent_id"));
-                row.put("role", agent.get("role"));
-                row.put("status", agent.get("status"));
-                summary.add(row);
-            }
-            data.put("agents_summary", summary);
-            return CommonResult.success(data);
+            List<Map<String, Object>> events = repository.events(c, runId);
+            return CommonResult.success(detailData(run, assembleAgents(events)));
         } catch (SQLException e) {
             LOGGER.error("READ_FAILED（ops 诊断面，详见服务端日志）", e);
             return CommonResult.failed("READ_FAILED");
         }
+    }
+
+    /** 详情返回体的组装：detail 与 export 共用，保证 run 字段/假设/诊断/step_trace/agents_summary 同源。 */
+    private Map<String, Object> detailData(Map<String, Object> run, List<Map<String, Object>> agents) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("run_id", run.get("id"));
+        data.put("incident_id", run.get("incident_id"));
+        data.put("status", statusName(((Number) run.get("status")).intValue()));
+        data.put("hypotheses", json(run.get("hypotheses")));
+        data.put("missing_evidence", json(run.get("missing_evidence")));
+        data.put("diagnosis", json(run.get("diagnosis")));
+        data.put("step_trace", json(run.get("step_trace")));
+        data.put("model_version", run.get("model_version"));
+        data.put("create_time", run.get("create_time"));
+        data.put("queued_at", run.get("create_time"));
+        data.put("started_at", run.get("started_at"));
+        data.put("queue_deadline_at", run.get("queue_deadline_at"));
+        data.put("deadline_at", run.get("deadline_at"));
+        data.put("convergence_deadline_at", run.get("convergence_deadline_at"));
+        data.put("finished_at", run.get("finished_at"));
+        data.put("terminal_reason", run.get("terminal_reason"));
+        data.put("snapshot_version", run.get("snapshot_version"));
+        data.put("plan_generation_status", run.get("plan_generation_status"));
+        data.put("plan_generation_reason", run.get("plan_generation_reason"));
+        data.put("last_event_seq", run.get("last_event_seq"));
+        data.put("last_progress_at", run.get("heartbeat_at"));
+        data.put("health_reason", run.get("health_reason"));
+        List<Map<String, Object>> summary = new ArrayList<>();
+        for (Map<String, Object> agent : agents) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("agent_id", agent.get("agent_id"));
+            row.put("role", agent.get("role"));
+            row.put("status", agent.get("status"));
+            summary.add(row);
+        }
+        data.put("agents_summary", summary);
+        return data;
     }
 
     /**
@@ -387,21 +412,10 @@ public class OpsDiagnosisService {
             if (run == null) {
                 return CommonResult.failed(RUN_NOT_FOUND);
             }
-            List<Map<String, Object>> events = new ArrayList<>();
-            for (Map<String, Object> row : repository.eventsSince(c, runId, since, max)) {
-                Map<String, Object> event = new LinkedHashMap<>();
-                event.put("seq", row.get("seq"));
-                event.put("event_type", row.get("event_type"));
-                event.put("agent_id", row.get("agent_id"));
-                event.put("task_id", row.get("task_id"));
-                event.put("payload", json(row.get("payload")));
-                event.put("ts", iso(row.get("create_time")));
-                events.add(event);
-            }
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("run_id", run.get("id"));
             data.put("last_event_seq", run.get("last_event_seq"));
-            data.put("events", events);
+            data.put("events", assembleEvents(repository.eventsSince(c, runId, since, max)));
             return CommonResult.success(data);
         } catch (SQLException e) {
             LOGGER.error("READ_FAILED（ops 诊断面，详见服务端日志）", e);
@@ -431,25 +445,7 @@ public class OpsDiagnosisService {
             if (!repository.runExists(c, runId)) {
                 return CommonResult.failed(RUN_NOT_FOUND);
             }
-            List<Map<String, Object>> all = new ArrayList<>();
-            for (Map<String, Object> row : repository.events(c, runId)) {
-                String type = (String) row.get("event_type");
-                if (!"agent.handoff".equals(type) && !"agent.message".equals(type)) {
-                    continue;
-                }
-                JsonNode payload = json(row.get("payload"));
-                Map<String, Object> msg = new LinkedHashMap<>();
-                msg.put("seq", row.get("seq"));
-                msg.put("from", payload == null ? null : text(payload, "from"));
-                msg.put("to", payload == null ? null : text(payload, "to"));
-                msg.put("task_id", row.get("task_id"));
-                msg.put("kind", "agent.handoff".equals(type) ? "dispatch"
-                        : (payload == null ? null : text(payload, "kind")));
-                msg.put("summary", payload == null ? null
-                        : ("agent.handoff".equals(type) ? text(payload, "objective") : text(payload, "summary")));
-                msg.put("ts", iso(row.get("create_time")));
-                all.add(msg);
-            }
+            List<Map<String, Object>> all = assembleMessages(repository.events(c, runId));
             int from = Math.min((pageNum - 1) * pageSize, all.size());
             int to = Math.min(from + pageSize, all.size());
             CommonPage<Map<String, Object>> page = new CommonPage<>();
@@ -459,6 +455,50 @@ public class OpsDiagnosisService {
             page.setTotalPage((int) Math.ceil(all.size() / (double) pageSize));
             page.setList(new ArrayList<>(all.subList(from, to)));
             return CommonResult.success(page);
+        } catch (SQLException e) {
+            LOGGER.error("READ_FAILED（ops 诊断面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
+        }
+    }
+
+    /**
+     * 运行导出（只读脱敏 JSON 包）：复用详情/Agent/消息/事件四套组装函数，导出前后口径同源；
+     * events 只含 event_class=1 全量、按 seq 升序；导出内容递归过滤凭据与原始提示词/响应键。
+     * ⛔ 不提供 DELETE /ops/diagnoses/{runId}（诊断运行属审计证据）。
+     */
+    public CommonResult<Map<String, Object>> export(Long runId) {
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> run = repository.runById(c, runId);
+            if (run == null) {
+                return CommonResult.failed(RUN_NOT_FOUND);
+            }
+            List<Map<String, Object>> events = repository.events(c, runId);
+            List<Map<String, Object>> agents = assembleAgents(events);
+            List<Map<String, Object>> exportEvents = assembleEvents(repository.eventsAll(c, runId));
+            List<Map<String, Object>> messages = assembleMessages(events);
+            Map<String, Object> detail = detailData(run, agents);
+
+            Map<String, Object> runBlock = new LinkedHashMap<>();
+            for (String key : EXPORT_RUN_KEYS) {
+                runBlock.put(key, detail.get(key));
+            }
+            runBlock.put("step_count", exportEvents.size());
+            runBlock.put("duration_ms", durationMillis(run.get("create_time"), run.get("finished_at")));
+
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("schema_version", EXPORT_SCHEMA_VERSION);
+            data.put("exported_at", DateTimeFormatter.ISO_INSTANT.format(Instant.now()));
+            data.put("run", runBlock);
+            data.put("hypotheses", detail.get("hypotheses"));
+            data.put("missing_evidence", detail.get("missing_evidence"));
+            data.put("diagnosis", detail.get("diagnosis"));
+            data.put("step_trace", detail.get("step_trace"));
+            data.put("agents", agents);
+            data.put("messages", messages);
+            data.put("events", exportEvents);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> sanitized = (Map<String, Object>) sanitizeExport(data);
+            return CommonResult.success(sanitized);
         } catch (SQLException e) {
             LOGGER.error("READ_FAILED（ops 诊断面，详见服务端日志）", e);
             return CommonResult.failed("READ_FAILED");
@@ -563,6 +603,159 @@ public class OpsDiagnosisService {
     }
 
     // ------------------------------------------------------------------ 视图组装与工具方法
+
+    /** 把事件行（已按 seq 升序）整形成时间线读口/导出共用的事件列表。 */
+    private static List<Map<String, Object>> assembleEvents(List<Map<String, Object>> rows) {
+        List<Map<String, Object>> events = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            Map<String, Object> event = new LinkedHashMap<>();
+            event.put("seq", row.get("seq"));
+            event.put("event_type", row.get("event_type"));
+            event.put("agent_id", row.get("agent_id"));
+            event.put("task_id", row.get("task_id"));
+            event.put("payload", json(row.get("payload")));
+            event.put("ts", iso(row.get("create_time")));
+            events.add(event);
+        }
+        return events;
+    }
+
+    /** 把事件流整形成任务委派与结果回传消息（全量、seq 升序）；messages 分页与 export 共用。 */
+    private static List<Map<String, Object>> assembleMessages(List<Map<String, Object>> rows) {
+        List<Map<String, Object>> all = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            String type = (String) row.get("event_type");
+            if (!"agent.handoff".equals(type) && !"agent.message".equals(type)) {
+                continue;
+            }
+            JsonNode payload = json(row.get("payload"));
+            Map<String, Object> msg = new LinkedHashMap<>();
+            msg.put("seq", row.get("seq"));
+            msg.put("from", payload == null ? null : text(payload, "from"));
+            msg.put("to", payload == null ? null : text(payload, "to"));
+            msg.put("task_id", row.get("task_id"));
+            msg.put("kind", "agent.handoff".equals(type) ? "dispatch"
+                    : (payload == null ? null : text(payload, "kind")));
+            msg.put("summary", payload == null ? null
+                    : ("agent.handoff".equals(type) ? text(payload, "objective") : text(payload, "summary")));
+            msg.put("ts", iso(row.get("create_time")));
+            all.add(msg);
+        }
+        return all;
+    }
+
+    /** 导出前递归脱敏：凭据类键与原始 prompt/response 键整项丢弃；token 计数/digest 白名单保留。 */
+    private static Object sanitizeExport(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof JsonNode node) {
+            return sanitizeJsonNode(node);
+        }
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                String key = String.valueOf(entry.getKey());
+                if (isSensitiveExportKey(key)) {
+                    continue;
+                }
+                out.put(key, sanitizeExport(entry.getValue()));
+            }
+            return out;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> out = new ArrayList<>();
+            for (Object item : list) {
+                out.add(sanitizeExport(item));
+            }
+            return out;
+        }
+        return value;
+    }
+
+    private static Object sanitizeJsonNode(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isObject()) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                if (isSensitiveExportKey(field.getKey())) {
+                    continue;
+                }
+                out.put(field.getKey(), sanitizeJsonNode(field.getValue()));
+            }
+            return out;
+        }
+        if (node.isArray()) {
+            List<Object> out = new ArrayList<>();
+            for (JsonNode item : node) {
+                out.add(sanitizeJsonNode(item));
+            }
+            return out;
+        }
+        if (node.isBoolean()) {
+            return node.asBoolean();
+        }
+        if (node.isIntegralNumber()) {
+            return node.asLong();
+        }
+        if (node.isNumber()) {
+            return node.asDouble();
+        }
+        return node.asText();
+    }
+
+    /** 敏感键判定：凭据类与原始提示词/响应正文；llm.completed 的 token 计数/digest 键不算。 */
+    private static boolean isSensitiveExportKey(String key) {
+        if (key == null) {
+            return false;
+        }
+        String lower = key.toLowerCase(Locale.ROOT);
+        if (EXPORT_SAFE_TOKEN_KEYS.contains(lower)) {
+            return false;
+        }
+        if (lower.contains("password") || lower.contains("passwd") || lower.contains("secret")
+                || lower.contains("credential") || lower.contains("apikey")
+                || lower.contains("api_key") || lower.contains("authorization")
+                || lower.contains("cookie") || lower.contains("jwt")
+                || lower.contains("private_key")) {
+            return true;
+        }
+        if (lower.contains("token") || lower.equals("ticket") || lower.endsWith("_ticket")) {
+            return true;
+        }
+        return lower.contains("prompt") || lower.contains("response");
+    }
+
+    /** 导出 run 块的时长：finished_at 与 create_time 都非空时取毫秒差，否则 null（与 W-P1 口径一致）。 */
+    private static Long durationMillis(Object createTime, Object finishedAt) {
+        LocalDateTime start = toLocalDateTime(createTime);
+        LocalDateTime end = toLocalDateTime(finishedAt);
+        if (start == null || end == null) {
+            return null;
+        }
+        return Duration.between(start, end).toMillis();
+    }
+
+    private static LocalDateTime toLocalDateTime(Object value) {
+        if (value instanceof Timestamp ts) {
+            return ts.toLocalDateTime();
+        }
+        if (value instanceof LocalDateTime ldt) {
+            return ldt;
+        }
+        if (value instanceof String text) {
+            try {
+                return LocalDateTime.parse(text.replace(' ', 'T'));
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+        return null;
+    }
 
     /**
      * 把事件流折叠成 Agent 列表：started 建条目，handoff 补目标，tool 与 evidence 事件累加计数，
