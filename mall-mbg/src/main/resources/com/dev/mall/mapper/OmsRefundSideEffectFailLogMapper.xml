@@ -47,9 +47,24 @@
     LIMIT #{limit}
   </select>
 
+  <update id="claimRetry">
+    UPDATE oms_refund_side_effect_fail_log
+    SET status = 3, update_time = NOW()
+    WHERE id = #{id,jdbcType=BIGINT} AND status = 0
+  </update>
+
+  <update id="releaseRetry">
+    UPDATE oms_refund_side_effect_fail_log
+    SET status = 0,
+        attempts = attempts + 1,
+        last_error = #{lastError,jdbcType=VARCHAR},
+        update_time = NOW()
+    WHERE id = #{id,jdbcType=BIGINT} AND status = 3
+  </update>
+
   <update id="markResolved">
     UPDATE oms_refund_side_effect_fail_log
     SET status = 1, replay_time = NOW(), update_time = NOW()
-    WHERE id = #{id,jdbcType=BIGINT} AND status = 0
+    WHERE id = #{id,jdbcType=BIGINT} AND status = 3
   </update>
 </mapper>

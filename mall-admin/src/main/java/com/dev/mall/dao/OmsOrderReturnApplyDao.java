@@ -32,4 +32,7 @@ public interface OmsOrderReturnApplyDao {
     int updateStatusOwned(@Param("row") OmsOrderReturnApply row,
                           @Param("merchantId") Long merchantId,
                           @Param("statuses") List<Integer> statuses);
+
+    /** 平台仲裁 CAS：id + status=3 + appeal_time 非空 + arbitrate_result 为空。 */
+    int arbitrateCas(@Param("row") OmsOrderReturnApply row, @Param("id") Long id);
 }

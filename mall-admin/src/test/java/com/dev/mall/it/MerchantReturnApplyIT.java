@@ -262,6 +262,15 @@ class MerchantReturnApplyIT {
                 .contains("\"orderItemId\":" + ITEM_A)
                 .contains("\"returnQuantity\":1")
                 .contains("\"refundRequestNo\":\"ARB-A\"");
+
+        // 平台审核买家 B 的售后 0→3：子单 refund_status 投影为 4（已拒绝）
+        MvcResult platformReject = mockMvc.perform(post("/returnApply/update/status/" + APPLY_B)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":3,\"handleMan\":\"platform\",\"handleNote\":\"reject\"}"))
+                .andReturn();
+        assertThat(JSON.readTree(platformReject.getResponse().getContentAsString()).path("code").asInt()).isEqualTo(200);
+        assertThat(scalarLong("SELECT refund_status FROM oms_sub_order WHERE id = " + SUB_B)).isEqualTo(4L);
     }
 
     @Test
@@ -318,7 +327,12 @@ class MerchantReturnApplyIT {
 
         // 通过：状态落 2 + 仲裁结果 + 触发退款
         PortalRefundResult refundResult = new PortalRefundResult();
-        when(portalRefundClient.refund(APPLY_ARB, "platform-arbitrate")).thenReturn(CommonResult.success(refundResult));
+        when(portalRefundClient.refund(APPLY_ARB, "platform-arbitrate")).thenAnswer(invocation -> {
+            // 远程调用必须能看到已提交的 status=2（否则 portal 会按「尚未处理完成」拒绝）
+            assertThat(scalarLong("SELECT status FROM oms_order_return_apply WHERE id = " + APPLY_ARB))
+                    .as("Feign 调 portal 前仲裁状态应已提交").isEqualTo(2);
+            return CommonResult.success(refundResult);
+        });
         MvcResult approve = mockMvc.perform(post("/returnApply/" + APPLY_ARB + "/arbitrate")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)

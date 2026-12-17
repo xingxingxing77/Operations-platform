@@ -125,6 +125,24 @@
           <foreach collection="statuses" item="s" open="(" separator="," close=")">#{s}</foreach>
     </update>
 
+    <update id="arbitrateCas">
+        UPDATE oms_order_return_apply
+        <set>
+            status = #{row.status},
+            arbitrate_result = #{row.arbitrateResult},
+            handle_time = #{row.handleTime},
+            handle_man = #{row.handleMan},
+            handle_note = #{row.handleNote},
+            <if test="row.receiveTime != null">
+                receive_time = #{row.receiveTime},
+            </if>
+        </set>
+        WHERE id = #{id}
+          AND status = 3
+          AND appeal_time IS NOT NULL
+          AND arbitrate_result IS NULL
+    </update>
+
     <select id="getDetail" resultMap="returnApplyDetailResultMap">
         SELECT
             ra.*, ca.id ca_id,

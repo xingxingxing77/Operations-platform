@@ -23,6 +23,7 @@ import com.dev.mall.portal.service.OmsPortalOrderReturnApplyService;
 import com.dev.mall.portal.service.UmsMemberService;
 import com.dev.mall.portal.util.MemberMediaKeys;
 import com.github.pagehelper.PageHelper;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -154,7 +155,23 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         realApply.setOrderItemId(orderItem.getId());
         realApply.setReturnQuantity(quantity);
         realApply.setRefundRequestNo(requestNo);
-        int inserted = returnApplyMapper.insert(realApply);
+        int inserted;
+        try {
+            inserted = returnApplyMapper.insert(realApply);
+        } catch (DuplicateKeyException e) {
+            if (requestNo != null) {
+                OmsOrderReturnApply existing = returnApplyMapper.selectByRefundRequestNo(requestNo);
+                if (existing != null
+                        && member.getUsername().equals(existing.getMemberUsername())
+                        && order.getId().equals(existing.getOrderId())
+                        && orderItem.getId().equals(existing.getOrderItemId())
+                        && Integer.valueOf(quantity).equals(existing.getReturnQuantity())) {
+                    return 1;
+                }
+                throw new ApiException(MerchantErrorCode.RETURN_APPLY_DUPLICATE_REQUEST);
+            }
+            throw e;
+        }
         if (newPath && inserted > 0) {
             subOrderMapper.refreshRefundStatus(subOrder.getId());
         }
@@ -377,6 +394,9 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
      */
     private void assertNewPathQuota(OmsOrder order, OmsOrderItem orderItem, OmsSubOrder subOrder,
                                     int quantity, BigDecimal amount) {
+        // 同子单/同明细的创建串行化：先锁行再统计累计额度，防止并发不同请求号绕过额度。
+        subOrderMapper.lockSubOrder(subOrder.getId());
+        subOrderMapper.lockOrderItem(orderItem.getId());
         List<OmsOrderReturnApply> all = listByOrder(order.getId());
         BigDecimal usedItemAmount = BigDecimal.ZERO;
         BigDecimal usedSubAmount = BigDecimal.ZERO;

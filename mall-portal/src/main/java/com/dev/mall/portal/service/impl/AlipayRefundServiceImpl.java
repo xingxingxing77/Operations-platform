@@ -169,6 +169,11 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
                 } catch (RuntimeException e) {
                     LOGGER.warn("退款成功但副作用处理异常（失败账可查/待重试）applyId:{} orderId:{} 异常类型:{}",
                             context.getApplyId(), context.getOrderId(), e.getClass().getName());
+                    try {
+                        subOrderMapper.refreshRefundStatus(context.getSubOrderId());
+                    } catch (RuntimeException ignore) {
+                        // 投影刷新失败不改变钱已退成功的事实
+                    }
                 }
             }
             return;
@@ -321,6 +326,14 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
             markRefunded(context);
         } else {
             paymentDao.updateRefundStatus(context.getApplyId(), REFUND_FAILED);
+            if (context.getSubOrderId() != null) {
+                try {
+                    subOrderMapper.refreshRefundStatus(context.getSubOrderId());
+                } catch (RuntimeException e) {
+                    LOGGER.warn("退款失败后刷新子单投影失败 applyId:{} subOrderId:{}",
+                            context.getApplyId(), context.getSubOrderId());
+                }
+            }
         }
         if (!refunded) {
             LOGGER.error("退款未成功，已标 2-失败待重发 applyId:{} refundTradeNo:{} 通道:{}",

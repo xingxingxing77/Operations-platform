@@ -54,9 +54,25 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
     /** 只允许删除已拒绝（status=3）的申请，其余状态的申请删不掉。 */
     @Override
     public int delete(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return 0;
+        }
         OmsOrderReturnApplyExample example = new OmsOrderReturnApplyExample();
         example.createCriteria().andIdIn(ids).andStatusEqualTo(3);
-        return returnApplyMapper.deleteByExample(example);
+        List<OmsOrderReturnApply> deleting = returnApplyMapper.selectByExample(example);
+        int rows = returnApplyMapper.deleteByExample(example);
+        if (rows > 0 && deleting != null) {
+            for (OmsOrderReturnApply apply : deleting) {
+                refreshSubIfNeeded(apply.getSubOrderId());
+            }
+        }
+        return rows;
+    }
+
+    private void refreshSubIfNeeded(Long subOrderId) {
+        if (subOrderId != null) {
+            subOrderMapper.refreshRefundStatus(subOrderId);
+        }
     }
 
     /** 按目标状态审核退货申请；返回 0 表示当前状态不允许流转到目标状态。 */
@@ -113,7 +129,14 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
         //   （补录只写 company/company_no，退款校验读同一列）。
         OmsOrderReturnApplyExample example = new OmsOrderReturnApplyExample();
         example.createCriteria().andIdEqualTo(id).andStatusIn(legalSourceStatuses);
-        return returnApplyMapper.updateByExampleSelective(returnApply, example);
+        int rows = returnApplyMapper.updateByExampleSelective(returnApply, example);
+        if (rows > 0) {
+            OmsOrderReturnApply latest = returnApplyMapper.selectByPrimaryKey(id);
+            if (latest != null) {
+                refreshSubIfNeeded(latest.getSubOrderId());
+            }
+        }
+        return rows;
     }
 
     @Override
@@ -199,9 +222,10 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
             return 0;
         }
         int rows = returnApplyDao.updateStatusOwned(update, merchantId, legalSourceStatuses);
-        if (rows > 0 && owned.getSubOrderId() != null) {
-            subOrderMapper.refreshRefundStatus(owned.getSubOrderId());
+        if (rows == 0) {
+            throw new ApiException(MerchantErrorCode.RETURN_APPLY_STATUS_CONFLICT);
         }
+        refreshSubIfNeeded(owned.getSubOrderId());
         return rows;
     }
 
@@ -214,8 +238,11 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
         return refund(id, operator);
     }
 
+    /**
+     * 平台仲裁不包本地事务：状态更新必须先提交，随后 Feign 调 portal 才能读到 status=2/3；
+     * 若远程退款失败，仲裁结果已落库，可按退款重试入口继续处理。
+     */
     @Override
-    @Transactional
     public PortalRefundResult arbitrate(Long id, OmsReturnApplyArbitrateParam param) {
         OmsOrderReturnApply apply = returnApplyMapper.selectByPrimaryKey(id);
         if (apply == null) {
@@ -235,6 +262,7 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
         String note = param == null ? null : param.getNote();
         Date now = new Date();
         OmsOrderReturnApply update = new OmsOrderReturnApply();
+        update.setStatus(approve ? 2 : 3);
         update.setArbitrateResult(approve ? "APPROVE" : "REJECT");
         update.setHandleTime(now);
         update.setHandleMan("platform-arbitrate");
@@ -243,12 +271,11 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
             update.setStatus(2);
             update.setReceiveTime(now);
         }
-        OmsOrderReturnApplyExample example = new OmsOrderReturnApplyExample();
-        example.createCriteria().andIdEqualTo(id).andStatusEqualTo(3);
-        int rows = returnApplyMapper.updateByExampleSelective(update, example);
+        int rows = returnApplyDao.arbitrateCas(update, id);
         if (rows == 0) {
             throw new ApiException(MerchantErrorCode.RETURN_APPLY_STATUS_CONFLICT);
         }
+        refreshSubIfNeeded(apply.getSubOrderId());
         if (approve) {
             return refund(id, "platform-arbitrate");
         }

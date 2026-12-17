@@ -188,6 +188,14 @@
     ORDER BY id ASC
   </select>
 
+  <select id="lockSubOrder" resultType="java.lang.Long">
+    SELECT id FROM oms_sub_order WHERE id = #{subOrderId,jdbcType=BIGINT} FOR UPDATE
+  </select>
+
+  <select id="lockOrderItem" resultType="java.lang.Long">
+    SELECT id FROM oms_order_item WHERE id = #{orderItemId,jdbcType=BIGINT} FOR UPDATE
+  </select>
+
   <update id="refreshRefundStatus">
     UPDATE oms_sub_order s
     SET s.refund_status = CASE

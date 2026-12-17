@@ -705,6 +705,7 @@
     FROM oms_order_return_apply
     WHERE refund_request_no = #{refundRequestNo,jdbcType=VARCHAR}
     LIMIT 1
+    FOR UPDATE
   </select>
   <update id="updateByPrimaryKey" parameterType="com.dev.mall.model.OmsOrderReturnApply">
     update oms_order_return_apply

@@ -109,17 +109,26 @@ public class RefundSideEffectService {
         if (log == null || !Integer.valueOf(0).equals(log.getStatus())) {
             return 0;
         }
+        // 先原子抢占（0→3），失败后释放回 0 并累加 attempts；并发重试只有一个能执行副作用。
+        if (failLogMapper.claimRetry(logId) == 0) {
+            return 0;
+        }
         RefundContext context = paymentDao.selectRefundContext(log.getApplyId());
         if (context == null) {
+            failLogMapper.releaseRetry(logId, "refund context missing");
             return 0;
         }
         try {
             applySingleEffect(log.getEffectType(), context);
             return failLogMapper.markResolved(logId);
         } catch (RuntimeException e) {
+            String error = e.getClass().getName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+            if (error.length() > 500) {
+                error = error.substring(0, 500);
+            }
             LOGGER.warn("退款副作用重试失败 id:{} applyId:{} type:{} error:{}",
                     logId, log.getApplyId(), log.getEffectType(), e.getClass().getName());
-            recordFailure(context, log.getEffectType(), e);
+            failLogMapper.releaseRetry(logId, error);
             return 0;
         }
     }

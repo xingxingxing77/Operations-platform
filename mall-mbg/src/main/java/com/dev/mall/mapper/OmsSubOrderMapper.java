@@ -51,4 +51,10 @@ public interface OmsSubOrderMapper {
 
     /** 按售后申请与成功退款累计重算子单 refund_status（仅 legacy=0）。 */
     int refreshRefundStatus(@Param("subOrderId") Long subOrderId);
+
+    /** 创建售后前锁子单行，串行化同一子单的累计额度校验与插入。 */
+    Long lockSubOrder(@Param("subOrderId") Long subOrderId);
+
+    /** 创建售后前锁订单明细行，串行化同一明细的累计额度校验与插入。 */
+    Long lockOrderItem(@Param("orderItemId") Long orderItemId);
 }

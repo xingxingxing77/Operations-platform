@@ -19,5 +19,12 @@ public interface OmsRefundSideEffectFailLogMapper {
 
     List<OmsRefundSideEffectFailLog> selectPending(@Param("status") Integer status, @Param("limit") int limit);
 
+    /** 原子抢占一条待重试记录：仅 status=0→3 的那一次成功；并发重试只有一个进入副作用执行。 */
+    int claimRetry(@Param("id") Long id);
+
+    /** 抢占后的重试失败：status 3→0，累加 attempts 并记录最后错误。 */
+    int releaseRetry(@Param("id") Long id, @Param("lastError") String lastError);
+
+    /** 重试成功：仅把已抢占（status=3）的记录置 1 并写 replay_time。 */
     int markResolved(@Param("id") Long id);
 }
