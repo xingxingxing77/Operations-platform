@@ -1372,6 +1372,36 @@ paths:
         '200': { description: "data = {schema_version, generated_at, partial, errors[], next_cursor, window, env, source, nodes[](service/span_count/error_count/error_rate/p50_ms/p90_ms/p99_ms), edges[](source/target/calls/error_count/error_rate/p50_ms/p95_ms), coverage{trace_limit/traces_scanned/truncated/services_seen[]/metric_basis/warnings[]}}" }
         '400': { description: "SERVICE_MAP_WINDOW_INVALID / SERVICE_MAP_ENV_INVALID" }
 
+  /ops/observability/service-metrics:
+    x-mallops-service: mall-admin
+    get:
+      tags: [observability]
+      summary: 按服务指标时序与依赖读口（T-P2；固定桶 + 与拓扑同源依赖）
+      description: |
+        T-P2。后台登录态 + mall.ops.enabled 门控。service 必填（去空白后 1~64 字符；空/超长 400 SERVICE_METRICS_SERVICE_INVALID）；
+        window ∈ 15m/1h/6h/24h（缺省 15m）；step 可选，只接受后端按窗口推导的固定步长
+        （15m→60、1h→300、6h→900、24h→3600），不支持 400 SERVICE_METRICS_STEP_INVALID。
+        窗口以服务端当前时刻为锚点，桶按 span.start_at 归属且左闭右开 [bucket_start, bucket_start+step)。
+        series/others_series 固定桶数（15m→15、1h→12、6h→24、24h→24）、按时间升序；每桶 requests=采样 span 数
+        （metric_basis=span_count）、error_count 计数；空桶 requests=0、error_count=0、error_rate 与分位为 null（⛔ 补 0）；
+        错误判定与分位规则复用 service-map 聚合器（最近秩 ceil(p*n)-1，毫秒 2 位、错误率 4 位，duration_us>0 才计入延迟样本）；
+        others_series 为窗口内除 service 外其他服务的同桶聚合（排除自身）；
+        dependencies 为该服务作为 source 的跨服务边（与 service-map 同源），按 calls 降序、同 calls 按服务名升序；无依赖为 []。
+        服务不在 Zipkin /api/v2/services 且窗口内无 span ⇒ 404 SERVICE_NOT_FOUND（Zipkin 故障不假装 404）；
+        Zipkin 未配置/超时/非 200/坏响应 ⇒ 200 + partial=true + errors[{source:"zipkin",code,retryable}] + 固定空桶；
+        达到 mall.ops.observability.service-map.trace-limit（与 service-map 共用）⇒ coverage.truncated=true、
+        warnings 含 TRACE_LIMIT_REACHED 且 partial=true（errors 为空）。
+      x-mallops-batch: T-P2
+      x-mallops-status: implemented
+      parameters:
+        - { name: service, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 64 } }
+        - { name: window, in: query, required: false, schema: { type: string, enum: [15m, 1h, 6h, 24h], default: 15m } }
+        - { name: step, in: query, required: false, schema: { type: integer, enum: [60, 300, 900, 3600] } }
+      responses:
+        '200': { description: "data = {schema_version, generated_at, partial, errors[], next_cursor, service, window, env, step_seconds, source, coverage{trace_limit/traces_scanned/truncated/metric_basis/warnings[]}, series[](bucket_start/requests/error_count/error_rate/p50_ms/p90_ms/p99_ms), others_series[](同 series), dependencies[](service/calls/error_count/error_rate/p50_ms/p95_ms)}" }
+        '400': { description: "SERVICE_METRICS_SERVICE_INVALID / SERVICE_METRICS_WINDOW_INVALID / SERVICE_METRICS_STEP_INVALID" }
+        '404': { description: "SERVICE_NOT_FOUND" }
+
   /ops/runbook/search:
     x-mallops-service: mall-admin
     get:

@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.TreeSet;
 
 /**
  * 服务级拓扑聚合纯函数（T-P1）：输入按 trace 分组的脱敏 span 视图，输出节点、跨服务边与覆盖统计。
@@ -64,6 +63,14 @@ public final class ServiceMapAggregator {
      * {@code truncated} 由调用方按上游拉取上限/截断标记传入，这里只如实落到 coverage。
      */
     public static Result aggregate(List<TraceWindowStore.WindowTrace> traces, int traceLimit, boolean truncated) {
+        return aggregateMerged(mergeTraces(traces), traceLimit, truncated);
+    }
+
+    /**
+     * 合并去重 trace/span，供 T-P1/T-P2 共用（同一 trace 被多个服务查询重复返回时只算一次）。
+     * 共享 span（同 spanId 不同 service/kind）按 service+kind 区分，⛔ 只按 id 去重。
+     */
+    static List<TraceWindowStore.WindowTrace> mergeTraces(List<TraceWindowStore.WindowTrace> traces) {
         List<TraceWindowStore.WindowTrace> input = traces == null ? List.of() : traces;
         Map<String, List<TraceStore.SpanView>> merged = new LinkedHashMap<>();
         Map<String, LinkedHashSet<String>> mergedSpanIds = new LinkedHashMap<>();
@@ -82,7 +89,6 @@ public final class ServiceMapAggregator {
                 }
                 String spanId = span.span_id();
                 if (spanId != null && !spanId.isBlank()) {
-                    // 共享 span（同一 id 同时出现在客户端/服务端两个服务）按 service+kind 区分，⛔ 只按 id 去重
                     String kind = span.kind() == null ? "" : span.kind();
                     if (!seenIds.add(spanId + "\u0000" + serviceOf(span) + "\u0000" + kind)) {
                         continue;
@@ -91,11 +97,20 @@ public final class ServiceMapAggregator {
                 target.add(span);
             }
         }
+        List<TraceWindowStore.WindowTrace> out = new ArrayList<>();
+        for (Map.Entry<String, List<TraceStore.SpanView>> entry : merged.entrySet()) {
+            out.add(new TraceWindowStore.WindowTrace(entry.getKey(), entry.getValue()));
+        }
+        return out;
+    }
 
+    /** 对已合并去重的 trace 聚合节点/边；T-P2 复用同一份边口径。 */
+    static Result aggregateMerged(List<TraceWindowStore.WindowTrace> mergedTraces, int traceLimit, boolean truncated) {
         Map<String, NodeAccumulator> nodes = new TreeMap<>();
         Map<EdgeKey, EdgeAccumulator> edges = new TreeMap<>();
         boolean parentMissing = false;
-        for (List<TraceStore.SpanView> spans : merged.values()) {
+        for (TraceWindowStore.WindowTrace trace : mergedTraces) {
+            List<TraceStore.SpanView> spans = trace.spans();
             Map<String, TraceStore.SpanView> bySpanId = new LinkedHashMap<>();
             for (TraceStore.SpanView span : spans) {
                 if (span.span_id() != null && !span.span_id().isBlank()) {
@@ -163,7 +178,7 @@ public final class ServiceMapAggregator {
         }
         Coverage coverage = new Coverage(
                 traceLimit,
-                merged.size(),
+                mergedTraces.size(),
                 truncated,
                 List.copyOf(servicesSeen),
                 METRIC_BASIS,
@@ -224,7 +239,7 @@ public final class ServiceMapAggregator {
         return round(sorted.get(index), 2);
     }
 
-    private static Double durationMs(TraceStore.SpanView span) {
+    static Double durationMs(TraceStore.SpanView span) {
         return span.duration_us() > 0 ? span.duration_us() / 1000.0 : null;
     }
 
@@ -232,7 +247,7 @@ public final class ServiceMapAggregator {
         return BigDecimal.valueOf(value).setScale(scale, RoundingMode.HALF_UP).doubleValue();
     }
 
-    private static String serviceOf(TraceStore.SpanView span) {
+    static String serviceOf(TraceStore.SpanView span) {
         String service = span.service();
         return service == null || service.isBlank() ? UNKNOWN_SERVICE : service;
     }

@@ -96,6 +96,16 @@ public class OpsObservabilityController {
         return observabilityService.serviceMap(window, env);
     }
 
+    @Operation(summary = "按服务指标时序与依赖（T-P2；固定桶 + 与拓扑同源依赖；空桶不补 0）")
+    @RequestMapping(value = "/service-metrics", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> serviceMetrics(
+            @RequestParam(value = "service", required = false) String service,
+            @RequestParam(value = "window", required = false) String window,
+            @RequestParam(value = "step", required = false) String step) {
+        return observabilityService.serviceMetrics(service, window, step);
+    }
+
     @Operation(summary = "集中日志查询（L1e；至少一个关联标识）")
     @RequestMapping(value = "/logs", method = RequestMethod.GET)
     @ResponseBody
