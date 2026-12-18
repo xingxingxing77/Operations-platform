@@ -61,6 +61,7 @@
                a.order_item_id   orderItemId,
                a.return_quantity returnQuantity,
                a.refund_request_no refundRequestNo,
+               a.arbitrate_result arbitrateResult,
                o.pay_amount      orderPayAmount,
                o.member_id       memberId,
                o.integration     orderIntegration,

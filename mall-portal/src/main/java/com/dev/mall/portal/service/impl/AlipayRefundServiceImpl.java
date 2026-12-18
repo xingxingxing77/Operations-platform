@@ -105,7 +105,10 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
         // 退货物流单号是系统里唯一能证明"这单真的寄回来了"的字段，没有它不许出钱。
         // 位置固定：排在"已退成功"短路之后（已退成功的申请被重复查询要照旧直接返回，不能被这道门挡住）、
         // 排在 bindRefundTrade 之前（否则落了幂等号又被挡，下次重发会撞上条件更新 0 行，被读成"正在处理中"）。
-        if (context.getCompanyNo() == null || context.getCompanyNo().isBlank()) {
+        // 例外只有平台仲裁通过（APPROVE）：商家是从"待处理"直接拒绝的，会员从未进入"退货中"档，
+        // 系统里没有可填寄回单号的入口；平台裁决本身即为退款依据。
+        boolean arbitratedApprove = "APPROVE".equals(context.getArbitrateResult());
+        if (!arbitratedApprove && (context.getCompanyNo() == null || context.getCompanyNo().isBlank())) {
             Asserts.fail("退货物流单号为空，不能退款");
         }
         BigDecimal amount = context.getReturnAmount();

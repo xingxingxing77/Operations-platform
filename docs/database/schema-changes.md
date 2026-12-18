@@ -1329,5 +1329,14 @@ SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='ums_menu' AND COLUMN_NAME='realm';
 SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) KEYS
 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='mall' AND TABLE_NAME='ums_menu' AND INDEX_NAME='idx_realm_parent' GROUP BY INDEX_NAME;
-SELECT realm, COUNT(*) FROM ums_menu GROUP BY realm; -- 执行后应看到 platform 存量 + merchant 种子
+SELECT realm, COUNT(*) FROM ums_menu GROUP BY realm; -- 执行后应看到平台 platform 存量 + merchant 种子
 ```
+
+## 2026-12-18 · B-MT7 联调环境补授权与商家菜单种子（授权 + DML，零 DDL）
+
+> 归属：B-MT7 真后端联调（2026-12-18）。两件都在本机原生 MySQL `8.0.40:3307 / mall` 执行；执行前当场备份 `H:\mall-cloud-backup\daily\2026-12-18\mall-native-before-mt7-grant-20261218-184053.sql`（1,634,098 B / SHA-256 `f8018ccc2a0cb61b2f6bb9925fb02cff49104057b7ddb7e9ec8198f95956c328`、109 个 `CREATE TABLE`、`Dump completed`、exit 0；daily 保留 14 天）。
+
+| 脚本 | 类型 | 改了什么 | 结果 | 回滚 |
+|---|---|---|---|---|
+| `document/sql/grant-merchant-portal.sql` | 授权 | `mall_portal@%` 补 `ums_merchant` SELECT、`oms_sub_order` 与 `oms_refund_side_effect_fail_log` 增删改查 | ✅ 已执行（rc=0；`SHOW GRANTS` 回读三行在位）。修前门户商品详情调 `fillMerchantNames` 读 `ums_merchant` 报 `SELECT command denied` ⇒ HTTP 500；修后 `GET /mall-portal/product/detail/910001` 200 且 `merchantName=E2E 商家A` | `REVOKE SELECT ON mall.ums_merchant FROM 'mall_portal'@'%'; REVOKE SELECT, INSERT, UPDATE, DELETE ON mall.oms_sub_order FROM 'mall_portal'@'%'; REVOKE SELECT, INSERT, UPDATE, DELETE ON mall.oms_refund_side_effect_fail_log FROM 'mall_portal'@'%'; FLUSH PRIVILEGES;` |
+| `document/sql/seed-merchant-menus.sql` | DML 种子 | `ums_menu` 补 6 条 `realm='merchant'` 菜单（merchantHome 商家首页 / merchantProduct 商品管理 / merchantStock 库存管理 / merchantOrder 子单管理 / merchantAftersale 售后管理 / merchantShop 店铺设置，id 29~34） | ✅ 已执行（rc=0；`SELECT realm,COUNT(*)` 得 platform 24 + merchant 6；脚本按 `(realm='merchant', name)` 判重，二次执行后仍 6 行；`GET /mall-merchant/merchant/menus` 下发这 6 条，商家布局按后端菜单渲染） | `DELETE FROM ums_menu WHERE realm='merchant' AND name IN ('merchantHome','merchantProduct','merchantStock','merchantOrder','merchantAftersale','merchantShop');` |

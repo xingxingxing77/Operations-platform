@@ -5,25 +5,10 @@
         <association property="companyAddress" resultMap="com.dev.mall.mapper.OmsCompanyAddressMapper.BaseResultMap" columnPrefix="ca_"/>
     </resultMap>
     <select id="getList" resultMap="com.dev.mall.mapper.OmsOrderReturnApplyMapper.BaseResultMap">
-        SELECT
-        id,
-        create_time,
-        member_username,
-        product_real_price,
-        product_count,
-        return_name,
-        status,
-        handle_time,
-        sub_order_id,
-        merchant_id,
-        order_item_id,
-        return_quantity,
-        refund_request_no,
-        refund_status,
-        refund_trade_no,
-        refund_amount
-        FROM
-        oms_order_return_apply
+        -- 平台全量售后页要读全字段（appeal_time / arbitrate_result / return_amount / product_name 等），
+        -- 以前只列了 9 列 + B-MT5 补的 8 列，申诉时间与仲裁结果根本没下发 ⇒ 页面永远不出现「平台仲裁」；
+        -- 改成 * 让 BaseResultMap 按列名取，新增列不会再被这里悄悄漏掉。
+        SELECT * FROM oms_order_return_apply
         WHERE
         1 = 1
         <if test="queryParam.id!=null">

@@ -67,6 +67,8 @@ class RefundChannelLocalIT {
     private static final long APPLY_OVERAMOUNT = 996_203L;
     /** 状态已到 2（已完成），但退货物流单号为空 ⇒ 必须被单号闸门挡住 */
     private static final long APPLY_NO_TRACKING = 996_204L;
+    /** 平台仲裁通过、状态 2，无寄回单号（商家从待处理直接拒绝，会员没有可填单号的档位） */
+    private static final long APPLY_ARB_NO_TRACKING = 996_205L;
     private static final String ORDER_SN = "IT-RF-996101";
     /** 订单实付 600.00：退款金额取 591.05（明显小于实付，不会误触金额闸门） */
     private static final String PAY_AMOUNT = "600.00";
@@ -102,14 +104,15 @@ class RefundChannelLocalIT {
                 insertApply(APPLY_OK, 2, RETURN_AMOUNT, COMPANY_NO),
                 insertApply(APPLY_NOT_FINISHED, 1, RETURN_AMOUNT, COMPANY_NO),
                 insertApply(APPLY_OVERAMOUNT, 2, "601.00", COMPANY_NO),
-                insertApply(APPLY_NO_TRACKING, 2, RETURN_AMOUNT, null));
+                insertApply(APPLY_NO_TRACKING, 2, RETURN_AMOUNT, null),
+                insertApply(APPLY_ARB_NO_TRACKING, 2, RETURN_AMOUNT, null, "APPROVE"));
     }
 
     @AfterEach
     void removeFixtures() {
         MallMysqlContainer.update(
                 "DELETE FROM oms_order_return_apply WHERE id IN (" + APPLY_OK + "," + APPLY_NOT_FINISHED + ","
-                        + APPLY_OVERAMOUNT + "," + APPLY_NO_TRACKING + ")",
+                        + APPLY_OVERAMOUNT + "," + APPLY_NO_TRACKING + "," + APPLY_ARB_NO_TRACKING + ")",
                 "DELETE FROM oms_order WHERE id = " + ORDER_ID,
                 // 券夹具只在需要它的那条用例里铺，清场时一律删掉（不留残留给其他测试类读）
                 "DELETE FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID,
@@ -126,11 +129,16 @@ class RefundChannelLocalIT {
      * 单号闸门自己的用例用 {@link #APPLY_NO_TRACKING}（状态 2、单号留空）。
      */
     private static String insertApply(long id, int status, String returnAmount, String companyNo) {
+        return insertApply(id, status, returnAmount, companyNo, null);
+    }
+
+    private static String insertApply(long id, int status, String returnAmount, String companyNo, String arbitrateResult) {
         return "INSERT INTO oms_order_return_apply (id, order_id, order_sn, create_time, member_username,"
-                + " return_amount, status, product_name, product_count, reason, company_no)"
+                + " return_amount, status, product_name, product_count, reason, company_no, arbitrate_result)"
                 + " VALUES (" + id + ", " + ORDER_ID + ", '" + ORDER_SN + "', NOW(), 'it-refund-member',"
                 + " " + returnAmount + ", " + status + ", 'IT-refund-probe', 1, 'IT fixture', "
-                + (companyNo == null ? "NULL" : "'" + companyNo + "'") + ")";
+                + (companyNo == null ? "NULL" : "'" + companyNo + "'") + ", "
+                + (arbitrateResult == null ? "NULL" : "'" + arbitrateResult + "'") + ")";
     }
 
     private static String selectString(String sql) {
@@ -271,6 +279,25 @@ class RefundChannelLocalIT {
                 .as("🔴 被单号门挡住的一方不能先把幂等号占上").isNull();
         assertThat(refundStatus(APPLY_NO_TRACKING)).as("没写过状态").isEqualTo(-1);
         assertThat(channel.refundCalls()).as("也没调过通道").isEqualTo(callsBefore);
+    }
+
+    /**
+     * 平台仲裁通过（{@code arbitrate_result='APPROVE'}）的退款不要求寄回单号：
+     * 商家在"待处理"就拒绝了申请，会员没有"退货中"这一步可填单号，平台裁决通过后必须能出钱。
+     * 反向对照：同样无单号、但仲裁标记为空的 {@link #APPLY_NO_TRACKING} 仍被单号闸门挡住。
+     */
+    @Test
+    @DisplayName("平台仲裁通过：无退货物流单号也允许退款（APPROVE 标记），且仍只调一次通道")
+    void platformArbitratedApproveRefundsWithoutTrackingNumber() {
+        assertThat(selectString("SELECT company_no FROM oms_order_return_apply WHERE id = " + APPLY_ARB_NO_TRACKING))
+                .as("前置：夹具这一列确实是 NULL").isNull();
+        int callsBefore = channel.refundCalls();
+
+        RefundContext result = refundService.refund(APPLY_ARB_NO_TRACKING, "platform-arbitrate");
+
+        assertThat(result.getRefundStatus()).as("返回上下文已是成功态").isEqualTo(1);
+        assertThat(refundStatus(APPLY_ARB_NO_TRACKING)).as("库里回填成功态").isEqualTo(1);
+        assertThat(channel.refundCalls() - callsBefore).as("一次执行只调通道一次").isEqualTo(1);
     }
 
     /**

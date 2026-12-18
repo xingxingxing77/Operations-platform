@@ -43,4 +43,6 @@ public class RefundContext {
     private Long orderItemId;
     private Integer returnQuantity;
     private String refundRequestNo;
+    /** 平台仲裁结果（{@code oms_order_return_apply.arbitrate_result}）：APPROVE 表示这笔退款由平台仲裁发起。 */
+    private String arbitrateResult;
 }

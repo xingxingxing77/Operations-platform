@@ -24,9 +24,12 @@ spring:
               filters:
                 - StripPrefix=1
             # 平台侧商家管理：外部仍走 /mall-admin/merchant/**，改写到服务内 /admin/merchant/**，
-            # 与商家面的服务内 /merchant/** 分开（B-MT0 接口清单 §1.1）；必须排在 /mall-admin/** 之前。
+            # 与商家面的服务内 /merchant/** 分开（B-MT0 接口清单 §1.1）。order=-1 是承重项：
+            # 服务发现定位器也会按服务名生成 /mall-admin/** 的路由，同为 order=0 时它会先命中，
+            # 改写就永远轮不到（本文件里的先后顺序管不到定位器生成的那批）。
             - id: mall-admin-merchant
               uri: lb://mall-admin
+              order: -1
               predicates:
                 - Path=/mall-admin/merchant/**
               filters:
