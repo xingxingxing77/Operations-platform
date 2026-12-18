@@ -83,14 +83,14 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
             Asserts.fail("只有已支付且未关闭的订单可以申请退货");
         }
         OmsOrderItem orderItem = matchOrderItem(order.getId(), returnApply);
-        boolean newPath = orderItem.getSubOrderId() != null;
-        OmsSubOrder subOrder = null;
-        if (newPath) {
-            subOrder = subOrderMapper.selectByPrimaryKey(orderItem.getSubOrderId());
-            if (subOrder == null) {
-                Asserts.fail("子单不存在");
-            }
+        // B-MT8：存量订单回填后 legacy=1 子单的明细也有 sub_order_id；旧订单继续走旧父单退款路径（D122）。
+        OmsSubOrder subOrder = orderItem.getSubOrderId() == null
+                ? null
+                : subOrderMapper.selectByPrimaryKey(orderItem.getSubOrderId());
+        if (orderItem.getSubOrderId() != null && subOrder == null) {
+            Asserts.fail("子单不存在");
         }
+        boolean newPath = subOrder != null && !Integer.valueOf(1).equals(subOrder.getLegacy());
         int quantity = newPath
                 ? resolveReturnQuantity(orderItem, returnApply)
                 : (orderItem.getProductQuantity() == null ? 1 : orderItem.getProductQuantity());

@@ -97,24 +97,24 @@ class ContainerSmokeIT {
 
     /**
      * 最大的可行性风险是这份 5.7 导出的 dump 能不能灌进 8.0 容器，所以放在冒烟阶段而不是等业务用例。
-     * 表数与命名空间必须与在跑的 mall 库一致（78 = dump 自带的 76 张 + upgrade 脚本新增的 2 张秒杀表）。
+     * 表数与命名空间必须与在跑的 mall 库一致（80 = 当前 dump 自带的 78 张（含 B-MT4 的 oms_sub_order 等）+ upgrade-seckill 新增的 2 张秒杀表）。
      */
     @Test
     void repositorySchemaLoadsIntoMysql8() throws Exception {
         try (Connection c = driverConnect(); Statement s = c.createStatement()) {
-            // 本类其他用例会把 ops DDL 灌进同一个 mall 容器，会把表数断言污染成 78+11=89。
+            // 本类其他用例会把 ops DDL 灌进同一个 mall 容器，会把表数断言污染成 80+11=91。
             // 因此先清空本库再灌本用例的六份脚本，断言才只量这六份（用例间隔离，不改期望值迁就污染）。
             dropAllTables(s);
             for (String file : List.of("mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
                     "upgrade-return-tracking.sql", "upgrade-cms-help.sql")) {
                 executeScript(s, readSql(file));
             }
-            assertThat(tableCount(s)).isEqualTo(78);
+            assertThat(tableCount(s)).isEqualTo(80);
             for (String t : List.of("pms_sku_stock", "oms_order", "sms_flash_promotion_session",
                     "sms_flash_promotion_product_relation", "oms_seckill_purchase", "oms_seckill_stock_audit")) {
                 assertThat(hasTable(s, t)).as("表 %s 应存在", t).isTrue();
             }
-            // upgrade-cms-help.sql 只 INSERT、不建表 ⇒ 表数不变（78），但内容必须真灌进来——
+            // upgrade-cms-help.sql 只 INSERT、不建表 ⇒ 表数不变（80），但内容必须真灌进来——
             // 否则开发库有 FAQ 数据、测试库没有，依赖 FAQ 的召回用例会看似通过。
             assertThat(countOf(s, "SELECT COUNT(*) FROM cms_help_category")).as("FAQ 分类").isEqualTo(5);
             assertThat(countOf(s, "SELECT COUNT(*) FROM cms_help WHERE show_status = 1")).as("FAQ 展示中条目").isEqualTo(16);

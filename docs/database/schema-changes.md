@@ -1340,3 +1340,22 @@ SELECT realm, COUNT(*) FROM ums_menu GROUP BY realm; -- 执行后应看到平台
 |---|---|---|---|---|
 | `document/sql/grant-merchant-portal.sql` | 授权 | `mall_portal@%` 补 `ums_merchant` SELECT、`oms_sub_order` 与 `oms_refund_side_effect_fail_log` 增删改查 | ✅ 已执行（rc=0；`SHOW GRANTS` 回读三行在位）。修前门户商品详情调 `fillMerchantNames` 读 `ums_merchant` 报 `SELECT command denied` ⇒ HTTP 500；修后 `GET /mall-portal/product/detail/910001` 200 且 `merchantName=E2E 商家A` | `REVOKE SELECT ON mall.ums_merchant FROM 'mall_portal'@'%'; REVOKE SELECT, INSERT, UPDATE, DELETE ON mall.oms_sub_order FROM 'mall_portal'@'%'; REVOKE SELECT, INSERT, UPDATE, DELETE ON mall.oms_refund_side_effect_fail_log FROM 'mall_portal'@'%'; FLUSH PRIVILEGES;` |
 | `document/sql/seed-merchant-menus.sql` | DML 种子 | `ums_menu` 补 6 条 `realm='merchant'` 菜单（merchantHome 商家首页 / merchantProduct 商品管理 / merchantStock 库存管理 / merchantOrder 子单管理 / merchantAftersale 售后管理 / merchantShop 店铺设置，id 29~34） | ✅ 已执行（rc=0；`SELECT realm,COUNT(*)` 得 platform 24 + merchant 6；脚本按 `(realm='merchant', name)` 判重，二次执行后仍 6 行；`GET /mall-merchant/merchant/menus` 下发这 6 条，商家布局按后端菜单渲染） | `DELETE FROM ums_menu WHERE realm='merchant' AND name IN ('merchantHome','merchantProduct','merchantStock','merchantOrder','merchantAftersale','merchantShop');` |
+
+## 2026-12-18 · B-MT8 存量迁移回填（DML，零 DDL）
+
+> 依据：`方案/商家维度与多租户/specs/迁移与切换规格.md` §3/§4；脚本 `document/sql/backfill-merchant-mt8.sql`（7 条幂等语句：商品归属补齐 / 购物车归属补齐 / 存量父单补 `legacy=1` 子单 / 存量明细挂子单 / 售后单匹配 5a 唯一明细 + 5b 多明细按属性值唯一命中 / legacy 子单 `refund_status` 一次性投影）。
+> 执行前当场全量备份：`H:\mall-cloud-backup\daily\2026-12-18\mall-native-before-mt8-legacy-backfill-20261218-195214.sql`（1,647,430 B / SHA-256 `bba61cef5099f5634cf2081ad64cc2753f853fcaaac7838472dec7e69d0608c1` / 109 CREATE TABLE / `Dump completed` / exit 0）。恢复演练：在 13308 临时独立 mysqld 实例导入该备份，109 张表行数与 `CHECKSUM TABLE` 全同、11 张关键表 MD5 全同（证据 `.qoder-tmp/mt8/restore_drill.json`），演练后临时实例与数据目录已清理。
+> 停写窗口：admin 8080 / portal 8085 / gateway 8201 / search 8081 及两前端 dev 均停，窗口内无写入；先在备份副本干跑（`.qoder-tmp/mt8/backfill_dry_result.json`）再对真实 `mall` 执行。
+
+| 序号 | 语句 | 干跑（备份副本）影响行数 | 真实执行影响行数 | 说明 |
+|---|---|---|---|---|
+| 1 | `pms_product.merchant_id=0 WHERE IS NULL` | 0 | 0 | 存量 38 个商品已为 0 |
+| 2 | `oms_cart_item` 从商品回填归属 | 0 | 0 | 存量 160 条购物车已是 0、无待补行 |
+| 3 | 存量父单插入 `legacy=1` 子单 | 152 | 152 | 152 个存量父单各 1 条（总子单 3→155） |
+| 4 | `oms_order_item.sub_order_id` 回填 | 186 | 186 | 存量 186 条明细挂到 legacy 子单（全表 190 条无空值） |
+| 5a | 售后单按详情唯一匹配回填 | 13 | 13 | `order_id+product_id` 在本单明细唯一 |
+| 5b | 多明细售后按属性值唯一命中 | 4 | 4 | 旧文本“颜色：金色;内存：16G” vs JSON 值对唯一命中 |
+| 6 | legacy 子单 `refund_status` 投影 | 10 | 10 | 分布：0/142、1/8、3/1、4/1 |
+| 残留 | 未匹配售后 9 条（id 18~26） | 9 | 9 | 对应订单 17/18/19 在 `oms_order_item` 无任何明细（源数据缺口），按规格不猜、留 NULL 并登记 |
+
+**真实执行与三栏验证（2026-12-18，`.qoder-tmp/mt8/backfill_real_result.json`）**：第一遍影响行数 `0/0/152/186/13/4/10`；第二遍 7 条语句全部 0 行、两次指纹全同（幂等）。结构栏：`ums_merchant` 9 列 / `ums_merchant_user` 9 列 / `oms_sub_order` 29 列 + `uk_parent_merchant`、`uk_sub_order_sn` 在位；`pms_product.merchant_id`、`oms_cart_item.merchant_id`、`oms_order_item.sub_order_id`、`oms_order_return_apply` 7 个新列、`ums_menu.realm` 均在位。数据栏：关键表 MD5 仅 `oms_order_item`、`oms_order_return_apply`、`oms_sub_order` 变化（其余 `pms_product/pms_sku_stock/oms_cart_item/oms_order/ums_member/ums_menu/sms_coupon/sms_coupon_history` 不变）；行数仅 `oms_sub_order` 3→155 变化。金额栏：153 个父单逐单核对六项（total/pay/freight/promotion/coupon/integration）差异 **0 行**；`legacy=1` 子单 152 = 存量父单数、无子单父单 0、孤儿明细 0、明细子单父单错配 0、重复 legacy 子单 0、售后挂错 0；9 条残留售后未挂明细见上（源订单无明细）。见 `.qoder-tmp/mt8/snapshot_real_before.json`、`snapshot_after.json`。

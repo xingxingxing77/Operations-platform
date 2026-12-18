@@ -418,6 +418,8 @@ class OrderSplitLifecycleIT {
         String token = login(USERNAME, PASSWORD);
         long cartD = addCart(token, PRODUCT_D, SKU_D, 1);
         String json = "{\"cartIds\":[" + cartD + "],\"memberReceiveAddressId\":" + ADDRESS_ID + ",\"payType\":0}";
+        // 共享 IT 容器里其他类可能留有子单行（本类不清理别家数据）：按前后差值断言本单失败后没多出子单
+        long subsBefore = scalarLong("SELECT COUNT(*) FROM oms_sub_order");
 
         // 故障注入：把子单表临时改名，父单插入后的子单创建必然失败 → 验证整笔回滚
         MallMysqlContainer.update("RENAME TABLE oms_sub_order TO oms_sub_order_it_blocked");
@@ -437,7 +439,7 @@ class OrderSplitLifecycleIT {
         assertThat(scalarLong("SELECT COUNT(*) FROM oms_order WHERE member_id=" + MEMBER_ID)).isZero();
         assertThat(scalarLong("SELECT COUNT(*) FROM oms_order_item WHERE order_id IN"
                 + " (SELECT id FROM oms_order WHERE member_id=" + MEMBER_ID + ")")).isZero();
-        assertThat(scalarLong("SELECT COUNT(*) FROM oms_sub_order")).isZero();
+        assertThat(scalarLong("SELECT COUNT(*) FROM oms_sub_order")).as("回滚后子单行数不得比失败前多").isEqualTo(subsBefore);
         assertThat(scalarLong("SELECT stock FROM pms_sku_stock WHERE id=" + SKU_D)).isEqualTo(10);
         assertThat(scalarLong("SELECT lock_stock FROM pms_sku_stock WHERE id=" + SKU_D)).isZero();
         assertThat(scalarLong("SELECT delete_status FROM oms_cart_item WHERE id=" + cartD)).isZero();

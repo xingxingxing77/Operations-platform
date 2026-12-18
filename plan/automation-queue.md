@@ -14,6 +14,6 @@ cursor: 🟡 B-MT7 前端两仓：两仓代码与各自构建/类型/改动文�
 last_run: 2026-12-17 B-MT7 前端两仓（商家后台 8 页 + 平台商家管理/审计/全量订单/全量售后仲裁 + 买家端按商家分组购物车/结算/子单订单/按子单售后与申诉/店名展示；界面原型 03-界面原型.html 已入库；跨仓未触碰 mall-admin-web/方案 与 MallOps 文件）
 last_result: 🟡 mall-admin-web f3cf871（type-check 0、build-only 0 且 error 0、改动文件 eslint 0、关键单测 65/65；既有 ops 2 条 vitest 与 no-plaintext 1 条 node 失败属 MallOps/其他会话工作区未动）；mall-agent-web fc805cc+1023d7c（type-check 0、build 0 且 error 0、改动文件 eslint 0、test:unit 80 文件 643/643）；剩余：真后端端到端 7 条验收与关键页面真接口契约测试
 next_run_hint: B-MT7 收尾：按任务栏验收 1~7 起真后端做浏览器级端到端（商家登录只看自己商品/子单、三店混购结算 3 组与订单 3 子单、商家 A 发货不影响 B、退子单 A 不影响 B/C、平台仲裁）并补关键页真接口契约测试；完成后打勾推进 B-MT8（依赖 B-MT1~B-MT7）；先读 方案/01 与 商家维度与多租户/02-前端设计方案.md §8
-baseline_gate: 981  # 2026-12-17 B-MT6 现跑 981（common 95 + admin 448 + search 48 + portal 364 + gateway 26，F=E=skip=0，BUILD SUCCESS / Total time 01:32 min，EXIT_CODE=0，日志 .qoder-tmp/mt6/gate-mt6.log）；较 977：本批 admin MerchantScopeScanTest +4
-baseline_it_combined: 650  # 三模块合跑未重跑（照引）；本批 MerchantScopeScanTest 4/4、MerchantIsolationIT 3/3、MerchantAuthIT/ProductIT/SubOrderIT/ReturnApplyIT 回归 21/21（日志 .qoder-tmp/mt6/）
-baseline_mallai_pytest: 1376  # 2026-12-17 照引（本批零 Python 改动）；上次全量 1376 passed + 33 skipped / 81.64 s，日志 .qoder-tmp/rp7/pytest-full.log
+baseline_gate: 1041  # 2026-12-18 B-MT8 全量复跑 1041 绿（common 95 + admin 508 + search 48 + portal 364 + gateway 26，F=E=skip=0，BUILD SUCCESS / 51.883 s，EXIT_CODE=0，日志 .qoder-tmp/mt8/gate-after-mt8.log）；较 981：此前 E/W/X/T 等批次新增单测（admin 448→508）
+baseline_it_combined: 767  # 2026-12-18 B-MT8 三模块全量 IT 复跑：admin 347 + search 6 + portal 414 = 767 全绿（admin/search 来自三模块全量合跑 .qoder-tmp/mt8/it-combined.log；portal 414/414 为修复 3 个既有 IT 前提后的全量复跑 .qoder-tmp/mt8/it-portal-rerun.log；B-MT7/B-MT8 新增 RefundChannelLocalIT+1、LegacyBackfilledOrderIT+3 等）
+baseline_mallai_pytest: 1411  # 2026-12-18 B-MT8 全量：1411 passed, 34 skipped / 100.79 s（清代理、--ignore=tests/test_ops_cloud_eval.py，EXIT 0，日志 .qoder-tmp/mt8/pytest-full.log）；较 1376：此前批次累计新增 Python 用例
