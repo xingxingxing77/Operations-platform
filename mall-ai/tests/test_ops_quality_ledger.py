@@ -168,3 +168,72 @@ def test_json_and_table_shapes_carry_total_and_null_markers():
 
     table = ops_quality.render_table(ledger)
     assert "A1" in table and "确认率" in table and "-" in table
+    assert payload["total"]["mttr_samples"] == 0
+
+
+async def _quality_request(app, path, *, token=None):
+    import httpx
+    from conftest import INTERNAL_TOKEN
+
+    headers = {"X-Mall-Internal-Token": INTERNAL_TOKEN if token is None else token}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ai.invalid") as client:
+        return await client.get(path, headers=headers)
+
+
+async def test_quality_ledger_route_requires_internal_token(build_app):
+    app = build_app()
+    r = await _quality_request(app, "/ops/quality/ledger", token="")
+    assert r.status_code == 401
+    r = await _quality_request(app, "/ops/quality/ledger", token="bad-token")
+    assert r.status_code == 401
+
+
+async def test_quality_ledger_route_rejects_invalid_window_before_loading(build_app):
+    app = build_app()
+    called = []
+    app.state.ops_quality_rows_loader = lambda days: called.append(days) or []
+    for bad in (0, 366):
+        r = await _quality_request(app, f"/ops/quality/ledger?days={bad}")
+        assert r.status_code == 400
+        assert r.json()["code"] == 40002
+        assert "QUALITY_WINDOW_INVALID" in r.json()["message"]
+    assert called == []
+
+
+async def test_quality_ledger_route_returns_aggregated_payload(build_app):
+    app = build_app()
+    rows = [
+        _row("A1:100:oms_order", ops_quality.STATUS_RESOLVED,
+             resolved=BASE + dt.timedelta(minutes=12), count=2),
+        _row("ZX:9:oms_order", ops_quality.STATUS_CLOSED,
+             resolved=BASE + dt.timedelta(minutes=30)),
+    ]
+    app.state.ops_quality_rows_loader = lambda days: rows if days == 7 else []
+    r = await _quality_request(app, "/ops/quality/ledger?days=7")
+    assert r.status_code == 200
+    data = r.json()["data"]
+    assert data["window"] == {"days": 7}
+    assert data["total"]["events"] == 2
+    assert data["total"]["detections"] == 3
+    assert data["total"]["merged"] == 1
+    assert data["total"]["confirm_rate"] == 1.0
+    assert data["total"]["mttr_minutes"] == 21
+    assert data["total"]["mttr_samples"] == 2
+    assert [item["rule_id"] for item in data["unknown"]] == ["ZX"]
+    assert any(item["rule_id"] == "A1" and item["events"] == 1 for item in data["rules"])
+
+
+async def test_quality_ledger_route_keeps_db_errors_503_without_leaking_details(build_app):
+    app = build_app()
+
+    def boom(_days):
+        raise db_ops.DbError("PRIVATE-DSN-SHOULD-NOT-LEAK")
+
+    app.state.ops_quality_rows_loader = boom
+    r = await _quality_request(app, "/ops/quality/ledger")
+    assert r.status_code == 503
+    body = r.json()
+    assert body["code"] == 50302
+    assert body["message"] == "质量账本库不可用"
+    assert "PRIVATE-DSN" not in r.text

@@ -76,10 +76,8 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 # 登记（2026-11-23，P5-1）：trace span 派生纯函数层当前只被离线派生作业 `jobs/ops_trace_build.py`
 #    与测试消费（派生属计算面，不挂 HTTP 进程）；P5-2 waterfall API 接进 routes_ops 后删本键。
     'app.ops_trace': ('批P5-1', 'trace span 派生纯函数：离线派生作业消费，waterfall API 接线后删'),
-# 登记（2026-12-07，C-P0）：检测质量账本是只读离线账本，由 `jobs/ops_quality_ledger.py` 消费；
-#    它按规则扫全量 `ops_incident`，属于运营按需查看的离线统计，不挂 HTTP 进程。
-#    删除条件 = 账本改由服务内定时任务/接口装配进 main（届时与 ops_observe 同一批处理）。
-    'app.ops_quality': ('批C-P0', '检测质量账本：刻意只由离线 CLI 消费，不进 HTTP 进程'),
+# 已接线记录（2026-12-18，MallOps 质量账本只读接口）：`app.ops_quality` 已由
+#    `app.routes_ops` 的 `GET /ops/quality/ledger` 消费 ⇒ 条目从表里删除（离线 CLI 照旧复用同一聚合模块）。
 # 登记（2026-12-09，C-P3）：指标窗口计算由离线检测作业 `jobs/ops_detect.py` 消费；
 #    它读快照并产生事件，属于检测执行面，不挂 HTTP 进程。
     'app.ops_metric_rules': ('批C-P3', '指标窗口差分与守卫：随检测作业消费，不进 HTTP 进程'),

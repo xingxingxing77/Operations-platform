@@ -56,6 +56,7 @@ class RuleQuality:
     other: int = 0
     confirm_rate: float | None = None
     mttr_minutes: int | None = None
+    mttr_samples: int = 0
 
 
 @dataclass(frozen=True)
@@ -153,6 +154,7 @@ def _finalize(rule_id: str, acc: _Acc) -> RuleQuality:
         other=acc.other,
         confirm_rate=confirm_rate,
         mttr_minutes=mttr_minutes,
+        mttr_samples=acc.mttr_samples,
     )
 
 
@@ -235,6 +237,7 @@ def ledger_as_dict(ledger: QualityLedger) -> dict:
             "other": item.other,
             "confirm_rate": item.confirm_rate,
             "mttr_minutes": item.mttr_minutes,
+            "mttr_samples": item.mttr_samples,
         }
 
     return {

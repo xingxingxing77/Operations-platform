@@ -153,6 +153,11 @@ public class MallAiOpsClient {
                 mapper.writeValueAsString(body == null ? Map.of() : body));
     }
 
+    /** 规则质量账本只读查询（复用 mall-ai 的 ops_quality 聚合口径，按 detected_at 时间窗）。 */
+    public AiResponse qualityLedger(String actor, int days) throws Exception {
+        return send("GET", "/ops/quality/ledger?days=" + days, actor, null);
+    }
+
     /** L6-3 知识库检索代理（浏览器不直连 AI/ES）。`queryString` 已由调用方做过 URL 编码。 */
     public AiResponse runbookSearch(String actor, String queryString) throws Exception {
         return send("GET", "/ops/internal/runbook/search"

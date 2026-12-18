@@ -1110,3 +1110,76 @@ async def ops_assistant_chat(request: Request) -> JSONResponse:
                 len(data.get("suggested_steps") or []))
     return JSONResponse(content={"code": 200, "message": "success", "data": data},
                         headers={"X-Trace-Id": trace_id})
+
+
+# ---------------------------------------------------------------------------
+# 规则质量账本只读接口（admin 内部代理，浏览器不直连）
+# ---------------------------------------------------------------------------
+
+QUALITY_DEFAULT_DAYS = 30
+QUALITY_MAX_DAYS = 365
+QUALITY_WINDOW_INVALID_CODE = 40002
+QUALITY_DB_UNAVAILABLE_CODE = 50302
+
+
+def _quality_reader_config(settings):
+    """质量账本只读连接配置：只取 ops_reader 口令，不把 writer 口令带进只读查询。"""
+    import os
+
+    from app import db_ops
+
+    password = (os.environ.get("MALL_OPS_READER_PASSWORD") or "").strip()
+    if not password:
+        raise db_ops.DbError("缺环境变量 MALL_OPS_READER_PASSWORD（口令只走环境变量，⛔ 不进文件/日志）")
+    return db_ops.DbConfig(
+        host=settings.ops_db_host,
+        port=settings.ops_db_port,
+        database=settings.ops_db_name,
+        reader_password=password,
+    )
+
+
+def _load_quality_rows(settings, days: int) -> list[dict]:
+    from app import db_ops
+    from jobs import ops_quality_ledger
+
+    cfg = _quality_reader_config(settings)
+    conn = db_ops.open_reader(cfg)
+    try:
+        return ops_quality_ledger.load_rows(
+            lambda sql, params: db_ops.scan(conn, sql, params), days=days)
+    finally:
+        conn.close()
+
+
+@router.get("/ops/quality/ledger", response_model=None)
+async def ops_quality_ledger(request: Request, days: int = QUALITY_DEFAULT_DAYS) -> JSONResponse:
+    """规则质量账本（只读）：复用 `app.ops_quality` 聚合口径，支持按 detected_at 时间窗查询。"""
+    trace_id = uuid4().hex
+    if not _internal_token_ok(request):
+        return _unauthorized(trace_id)
+    if days < 1 or days > QUALITY_MAX_DAYS:
+        return _workflow_error(trace_id, 400, QUALITY_WINDOW_INVALID_CODE,
+                               f"QUALITY_WINDOW_INVALID: days 必须是 1~{QUALITY_MAX_DAYS} 的整数")
+
+    settings = request.app.state.settings
+    loader = getattr(request.app.state, "ops_quality_rows_loader", None)
+    from app import db_ops
+    try:
+        rows = loader(days) if loader is not None else _load_quality_rows(settings, days)
+    except db_ops.DbError as exc:
+        LOGGER.warning("trace_id=%s quality ledger db config error: %s", trace_id, type(exc).__name__)
+        return _workflow_error(trace_id, 503, QUALITY_DB_UNAVAILABLE_CODE, "质量账本库不可用")
+    except Exception as exc:  # noqa: BLE001 —— 不把异常原文回给调用方
+        LOGGER.warning("trace_id=%s quality ledger unavailable: %s", trace_id, type(exc).__name__)
+        return _workflow_error(trace_id, 503, QUALITY_DB_UNAVAILABLE_CODE, "质量账本暂不可用")
+
+    from app import ops_quality, ops_rules
+
+    ledger = ops_quality.build_ledger(rows, known_rule_ids=ops_rules.RULES_BY_ID.keys())
+    payload = ops_quality.ledger_as_dict(ledger)
+    payload["generated_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    payload["window"] = {"days": days}
+    payload["source"] = "ops_incident"
+    return JSONResponse(content={"code": 200, "message": "success", "data": payload},
+                        headers={"X-Trace-Id": trace_id})

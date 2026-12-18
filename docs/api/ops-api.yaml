@@ -547,6 +547,27 @@ paths:
         '429': { description: "ASSISTANT_RATE_LIMITED（data.degraded=true, reply=null, suggested_steps=[]）" }
         '503': { description: "ASSISTANT_UNAVAILABLE（模型未配置/上游不可用/超时；data.degraded=true, reply=null，不编造回答）" }
 
+  /ops/quality/ledger:
+    x-mallops-service: mall-ai
+    get:
+      tags: [quality]
+      summary: 规则质量账本（按规则汇总事件/检出/误报/确认率/平均修复耗时）
+      description: |
+        经 mall-admin 登录代理到 mall-ai 只读聚合口，复用 `app/ops_quality.py` 的统计规则；
+        按 `ops_incident.detected_at` 回看 `days` 天（默认 30，范围 1~365）。
+        仅只读 SELECT，不写库；未知规则前缀单列 `unknown`；确认率分母为 0 时 `confirm_rate=null`，
+        平均修复耗时无样本时 `mttr_minutes=null`，不补 0。
+      x-mallops-batch: MallOps质量账本
+      x-mallops-status: implemented
+      parameters:
+        - { name: days, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 365, default: 30 } }
+      responses:
+        '200':
+          description: "data = {generated_at, window:{days}, source, rules[], unknown[], total}；规则含事件/检出/归并/误报/已解决/已关闭/活动/其它/确认率/平均修复耗时/耗时样本数"
+        '400': { description: "QUALITY_WINDOW_INVALID（days 必须是 1~365 的整数）" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { description: "QUALITY_LEDGER_UNAVAILABLE（账本库或聚合口不可用，不折叠成空账本）" }
+
   /ops/actions:
     x-mallops-service: mall-admin
     get:

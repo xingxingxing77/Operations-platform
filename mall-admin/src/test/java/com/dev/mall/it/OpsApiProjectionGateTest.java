@@ -58,23 +58,23 @@ class OpsApiProjectionGateTest {
         YamlContract contract = readContract(yamlFile);
         List<String> javaMappings = OpsApiProjectionGenerator.mappings(root);
 
-        assertThat(contract.operationCount()).isEqualTo(69);
-        assertThat(contract.pathCount()).isEqualTo(67);
+        assertThat(contract.operationCount()).isEqualTo(70);
+        assertThat(contract.pathCount()).isEqualTo(68);
         assertThat(contract.ownerCounts().get("mall-admin")).isEqualTo(47);
-        assertThat(contract.ownerCounts().get("mall-ai")).isEqualTo(20);
+        assertThat(contract.ownerCounts().get("mall-ai")).isEqualTo(21);
         assertThat(contract.operationCounts().get("mall-admin")).isEqualTo(48);
-        assertThat(contract.operationCounts().get("mall-ai")).isEqualTo(21);
+        assertThat(contract.operationCounts().get("mall-ai")).isEqualTo(22);
 
         Set<String> normalizedJava = normalizeOperations(javaMappings);
         Set<String> normalizedAi = normalizeOperations(contract.operationsByService("mall-ai"));
         Set<String> overlap = new LinkedHashSet<>(normalizedJava);
         overlap.retainAll(normalizedAi);
 
-        assertThat(overlap).as("Java 代理与 mall-ai 的归属重叠必须恰为 7 个操作")
-                .hasSize(7);
+        assertThat(overlap).as("Java 代理与 mall-ai 的归属重叠必须恰为 8 个操作")
+                .hasSize(8);
         assertThat(uniquePaths(overlap))
-                .as("Java 代理与 mall-ai 的归属重叠必须恰为 6 个路径")
-                .hasSize(6);
+                .as("Java 代理与 mall-ai 的归属重叠必须恰为 7 个路径")
+                .hasSize(7);
 
         Set<String> javaAdmin = new LinkedHashSet<>();
         for (String mapping : javaMappings) {

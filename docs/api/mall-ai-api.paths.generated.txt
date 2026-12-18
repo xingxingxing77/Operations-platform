@@ -10,6 +10,7 @@ POST /ops/diagnose
 GET /ops/diagnosis/{run_id}/events
 GET /ops/internal/runbook/chunks/{chunk_id}
 GET /ops/internal/runbook/search
+GET /ops/quality/ledger
 POST /ops/repair-plans/draft
 GET /ops/scenarios
 GET /ops/stages

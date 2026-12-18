@@ -40,6 +40,7 @@ GET /ops/observability/traces/{traceId}
 GET /ops/orders/{orderSn}/timeline
 GET /ops/payments/channels
 GET /ops/policy
+GET /ops/quality/ledger
 GET /ops/repair-plans
 GET /ops/repair-plans/{planId}
 GET /ops/repair-plans/{planId}/approval-challenge
