@@ -100,6 +100,10 @@ class MerchantIsolationIT {
     private static final long MENU_PLATFORM = 990_596L;
     private static final long WITHDRAWAL_A = 990_611L;
     private static final long WITHDRAWAL_B = 990_612L;
+    private static final long STATEMENT_A = 990_621L;
+    private static final long STATEMENT_B = 990_622L;
+    private static final long INVOICE_A = 990_631L;
+    private static final long INVOICE_B = 990_632L;
     private static final long ADMIN_ID = 998_999_106L;
 
     private static final String USERNAME_A = "it_mt6_a";
@@ -193,6 +197,21 @@ class MerchantIsolationIT {
                     + "apply_remark, create_time, update_time) VALUES "
                     + "(" + WITHDRAWAL_A + ", 'WDMT6A', " + MERCHANT_A + ", 5.00, 0, 'MT6-WA', 'IT', NOW(), NOW()),"
                     + "(" + WITHDRAWAL_B + ", 'WDMT6B', " + MERCHANT_B + ", 10.00, 0, 'MT6-WB', 'IT', NOW(), NOW())");
+            // B-MT9-4 月结单/发票夹具：A/B 各一张月结单与一张待开票申请（A 的净服务费 10，可申请开票）
+            s.execute("INSERT INTO oms_merchant_statement (id, merchant_id, statement_month, opening_available, opening_frozen, "
+                    + "settled_gross, settled_commission, settled_service_fee, settled_net, refund_reversal_gross, "
+                    + "refund_reversal_commission, refund_reversal_service_fee, refund_reversal_net, withdrawal_amount, "
+                    + "withdrawal_count, net_service_charge, closing_available, closing_frozen, generated_at, create_time, update_time) VALUES "
+                    + "(" + STATEMENT_A + ", " + MERCHANT_A + ", '2026-11', 0, 0, 220.00, 12.00, 8.00, 200.00, "
+                    + "60.00, 6.00, 4.00, 50.00, 0.00, 0, 10.00, 200.00, 0, NOW(), NOW(), NOW()),"
+                    + "(" + STATEMENT_B + ", " + MERCHANT_B + ", '2026-11', 0, 0, 220.00, 12.00, 8.00, 200.00, "
+                    + "60.00, 6.00, 4.00, 50.00, 0.00, 0, 10.00, 200.00, 0, NOW(), NOW(), NOW())");
+            s.execute("INSERT INTO oms_merchant_invoice (id, invoice_no, merchant_id, statement_id, statement_month, "
+                    + "invoice_type, amount, title, status, apply_time, create_time, update_time) VALUES "
+                    + "(" + INVOICE_A + ", 'INVMT6A', " + MERCHANT_A + ", " + STATEMENT_A + ", '2026-11', "
+                    + "'COMMISSION_SERVICE_FEE', 10.00, 'IT 甲店', 0, NOW(), NOW(), NOW()),"
+                    + "(" + INVOICE_B + ", 'INVMT6B', " + MERCHANT_B + ", " + STATEMENT_B + ", '2026-11', "
+                    + "'COMMISSION_SERVICE_FEE', 10.00, 'IT 乙店', 0, NOW(), NOW(), NOW())");
         }
     }
 
@@ -207,6 +226,8 @@ class MerchantIsolationIT {
     private static void removeFixtures() throws Exception {
         try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
             s.execute("DELETE FROM ums_merchant_audit_log WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
+            s.execute("DELETE FROM oms_merchant_invoice WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
+            s.execute("DELETE FROM oms_merchant_statement WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
             s.execute("DELETE FROM oms_merchant_balance_ledger WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
             s.execute("DELETE FROM oms_merchant_settlement_adjust WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
             s.execute("DELETE FROM oms_merchant_settlement WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
@@ -231,7 +252,7 @@ class MerchantIsolationIT {
     // ---------------- 清单全部商家接口逐个跨商家负向 ----------------
 
     @Test
-    @DisplayName("清单 §2 商家面 29 条全量逐条负向：A 令牌访问 B 的商品/子单/售后/结算提现一律 404/403 且 B 数据不变")
+    @DisplayName("清单 §2 商家面 34 条全量逐条负向：A 令牌访问 B 的商品/子单/售后/结算/月结单/发票一律 404/403 且 B 数据不变")
     void everyInventoryMerchantEndpointIsCrossMerchantScoped() throws Exception {
         Set<String> covered = new LinkedHashSet<>();
         String tokenA = login(USERNAME_A, PASSWORD_A);
@@ -576,6 +597,53 @@ class MerchantIsolationIT {
                 .isEqualTo("40.00/10.00");
         covered.add("POST /merchant/settlement/withdrawal/{id}/cancel");
 
+        // M9-08 月结单列表：A 列表只有自己的月结单
+        MvcResult statementList = mockMvc.perform(get("/merchant/settlement/statement/list")
+                        .param("pageSize", "50")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(statementList.getResponse().getStatus()).isEqualTo(200);
+        List<Long> statementIds = ids(JSON.readTree(statementList.getResponse().getContentAsString())
+                .get("data").get("list"), "id");
+        assertThat(statementIds).contains(STATEMENT_A).doesNotContain(STATEMENT_B);
+        covered.add("GET /merchant/settlement/statement/list");
+
+        // M9-09 月结单详情：A 查 B 月结单 404
+        MvcResult otherStatementDetail = mockMvc.perform(get("/merchant/settlement/statement/" + STATEMENT_B)
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(otherStatementDetail.getResponse().getStatus()).isEqualTo(404);
+        covered.add("GET /merchant/settlement/statement/{id}");
+
+        // M9-10 申请开票：A 用 B 的 statementId 404 且不落新发票
+        MvcResult otherStatementApply = mockMvc.perform(post("/merchant/settlement/invoice/apply")
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"statementId\":" + STATEMENT_B + ",\"title\":\"偷用乙店月结单\"}"))
+                .andReturn();
+        assertThat(otherStatementApply.getResponse().getStatus()).isEqualTo(404);
+        assertThat(scalarLong("SELECT COUNT(*) FROM oms_merchant_invoice WHERE merchant_id=" + MERCHANT_B))
+                .isEqualTo(1L);
+        covered.add("POST /merchant/settlement/invoice/apply");
+
+        // M9-11 发票列表：A 列表只有自己的发票
+        MvcResult invoiceList = mockMvc.perform(get("/merchant/settlement/invoice/list")
+                        .param("pageSize", "50")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(invoiceList.getResponse().getStatus()).isEqualTo(200);
+        List<Long> invoiceIds = ids(JSON.readTree(invoiceList.getResponse().getContentAsString())
+                .get("data").get("list"), "id");
+        assertThat(invoiceIds).contains(INVOICE_A).doesNotContain(INVOICE_B);
+        covered.add("GET /merchant/settlement/invoice/list");
+
+        // M9-12 发票详情：A 查 B 发票 404
+        MvcResult otherInvoiceDetail = mockMvc.perform(get("/merchant/settlement/invoice/" + INVOICE_B)
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(otherInvoiceDetail.getResponse().getStatus()).isEqualTo(404);
+        covered.add("GET /merchant/settlement/invoice/{id}");
+
         // A/B 两个令牌都还活着（B 未被 A 的操作影响）
         MvcResult profileB = mockMvc.perform(get("/merchant/profile")
                         .header("Authorization", "Bearer " + tokenB))
@@ -584,9 +652,9 @@ class MerchantIsolationIT {
         assertThat(JSON.readTree(profileB.getResponse().getContentAsString()).get("data").get("merchantId").asLong())
                 .isEqualTo(MERCHANT_B);
 
-        // 清单覆盖：29 条由本测试现场解析的清单逐条核对，少一条都失败
+        // 清单覆盖：34 条由本测试现场解析的清单逐条核对，少一条都失败
         Set<String> inventory = parseInventoryKeys();
-        assertThat(inventory).as("清单 §2 商家面接口解析没吃进 29 条").hasSize(29);
+        assertThat(inventory).as("清单 §2 商家面接口解析没吃进 34 条").hasSize(34);
         assertThat(covered).as("清单 §2 商家面接口必须逐条有跨商家/负向断言").containsExactlyInAnyOrderElementsOf(inventory);
     }
 

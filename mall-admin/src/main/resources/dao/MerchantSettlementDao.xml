@@ -139,6 +139,10 @@
         SELECT NOW()
     </select>
 
+    <select id="selectDbMonth" resultType="java.lang.String">
+        SELECT DATE_FORMAT(NOW(), '%Y-%m')
+    </select>
+
     <select id="selectBalance" resultType="com.dev.mall.model.OmsMerchantBalance">
         SELECT merchant_id AS merchantId,
                available_amount AS availableAmount,
@@ -375,5 +379,268 @@
             update_time = #{now,jdbcType=TIMESTAMP}
         WHERE id = #{id,jdbcType=BIGINT}
           AND status = 1
+    </update>
+
+    <sql id="statementColumns">
+        id,
+        merchant_id AS merchantId,
+        statement_month AS statementMonth,
+        opening_available AS openingAvailable,
+        opening_frozen AS openingFrozen,
+        settled_gross AS settledGross,
+        settled_commission AS settledCommission,
+        settled_service_fee AS settledServiceFee,
+        settled_net AS settledNet,
+        refund_reversal_gross AS refundReversalGross,
+        refund_reversal_commission AS refundReversalCommission,
+        refund_reversal_service_fee AS refundReversalServiceFee,
+        refund_reversal_net AS refundReversalNet,
+        withdrawal_amount AS withdrawalAmount,
+        withdrawal_count AS withdrawalCount,
+        net_service_charge AS netServiceCharge,
+        closing_available AS closingAvailable,
+        closing_frozen AS closingFrozen,
+        generated_at AS generatedAt,
+        create_time AS createTime,
+        update_time AS updateTime
+    </sql>
+
+    <sql id="invoiceColumns">
+        id,
+        invoice_no AS invoiceNo,
+        merchant_id AS merchantId,
+        statement_id AS statementId,
+        statement_month AS statementMonth,
+        invoice_type AS invoiceType,
+        amount,
+        title,
+        tax_no AS taxNo,
+        status,
+        invoice_code AS invoiceCode,
+        invoice_number AS invoiceNumber,
+        invoice_file_url AS invoiceFileUrl,
+        apply_time AS applyTime,
+        handle_by AS handleBy,
+        handle_time AS handleTime,
+        handle_remark AS handleRemark,
+        create_time AS createTime,
+        update_time AS updateTime
+    </sql>
+
+    <select id="aggregateStatement" resultType="com.dev.mall.dto.StatementAggregate">
+        SELECT
+            COALESCE(SUM(CASE WHEN create_time &lt; #{start,jdbcType=VARCHAR} THEN amount ELSE 0 END), 0)
+                AS openingAvailable,
+            COALESCE(SUM(CASE WHEN create_time &lt; #{start,jdbcType=VARCHAR} THEN frozen_change ELSE 0 END), 0)
+                AS openingFrozen,
+            COALESCE(SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                               AND create_time &lt; #{nextStart,jdbcType=VARCHAR} THEN amount ELSE 0 END), 0)
+                AS monthAvailableChange,
+            COALESCE(SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                               AND create_time &lt; #{nextStart,jdbcType=VARCHAR} THEN frozen_change ELSE 0 END), 0)
+                AS monthFrozenChange,
+            COALESCE(SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                               AND create_time &lt; #{nextStart,jdbcType=VARCHAR}
+                               AND entry_type = 'SETTLE' THEN COALESCE(gross_amount, 0) ELSE 0 END), 0)
+                AS settledGross,
+            COALESCE(SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                               AND create_time &lt; #{nextStart,jdbcType=VARCHAR}
+                               AND entry_type = 'SETTLE' THEN COALESCE(commission_amount, 0) ELSE 0 END), 0)
+                AS settledCommission,
+            COALESCE(SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                               AND create_time &lt; #{nextStart,jdbcType=VARCHAR}
+                               AND entry_type = 'SETTLE' THEN COALESCE(service_fee_amount, 0) ELSE 0 END), 0)
+                AS settledServiceFee,
+            COALESCE(SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                               AND create_time &lt; #{nextStart,jdbcType=VARCHAR}
+                               AND entry_type = 'SETTLE' THEN amount ELSE 0 END), 0)
+                AS settledNet,
+            COALESCE(SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                               AND create_time &lt; #{nextStart,jdbcType=VARCHAR}
+                               AND entry_type = 'REFUND_REVERSAL' THEN COALESCE(gross_amount, 0) ELSE 0 END), 0)
+                AS refundReversalGross,
+            COALESCE(SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                               AND create_time &lt; #{nextStart,jdbcType=VARCHAR}
+                               AND entry_type = 'REFUND_REVERSAL' THEN COALESCE(commission_amount, 0) ELSE 0 END), 0)
+                AS refundReversalCommission,
+            COALESCE(SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                               AND create_time &lt; #{nextStart,jdbcType=VARCHAR}
+                               AND entry_type = 'REFUND_REVERSAL' THEN COALESCE(service_fee_amount, 0) ELSE 0 END), 0)
+                AS refundReversalServiceFee,
+            -COALESCE(SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                               AND create_time &lt; #{nextStart,jdbcType=VARCHAR}
+                               AND entry_type = 'REFUND_REVERSAL' THEN amount ELSE 0 END), 0)
+                AS refundReversalNet,
+            -COALESCE(SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                               AND create_time &lt; #{nextStart,jdbcType=VARCHAR}
+                               AND entry_type = 'WITHDRAW_PAYOUT' THEN frozen_change ELSE 0 END), 0)
+                AS withdrawalAmount,
+            COUNT(DISTINCT CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR}
+                                AND create_time &lt; #{nextStart,jdbcType=VARCHAR}
+                                AND entry_type = 'WITHDRAW_PAYOUT' THEN withdrawal_id END)
+                AS withdrawalCount
+        FROM oms_merchant_balance_ledger
+        WHERE merchant_id = #{merchantId,jdbcType=BIGINT}
+    </select>
+
+    <select id="selectStatementMerchants" resultType="java.lang.Long">
+        SELECT merchant_id
+        FROM oms_merchant_balance_ledger
+        WHERE create_time &lt; #{nextStart,jdbcType=VARCHAR}
+        GROUP BY merchant_id
+        HAVING SUM(CASE WHEN create_time &gt;= #{start,jdbcType=VARCHAR} THEN 1 ELSE 0 END) &gt; 0
+            OR COALESCE(SUM(CASE WHEN create_time &lt; #{start,jdbcType=VARCHAR} THEN amount ELSE 0 END), 0) &lt;&gt; 0
+            OR COALESCE(SUM(CASE WHEN create_time &lt; #{start,jdbcType=VARCHAR} THEN frozen_change ELSE 0 END), 0) &lt;&gt; 0
+        ORDER BY merchant_id ASC
+    </select>
+
+    <select id="selectStatementById" resultType="com.dev.mall.model.OmsMerchantStatement">
+        SELECT <include refid="statementColumns"/>
+        FROM oms_merchant_statement
+        WHERE id = #{id,jdbcType=BIGINT}
+    </select>
+
+    <select id="selectStatementForUpdateById" resultType="com.dev.mall.model.OmsMerchantStatement">
+        SELECT <include refid="statementColumns"/>
+        FROM oms_merchant_statement
+        WHERE id = #{id,jdbcType=BIGINT}
+          AND merchant_id = #{merchantId,jdbcType=BIGINT}
+        FOR UPDATE
+    </select>
+
+    <select id="selectStatementByMerchantMonth" resultType="com.dev.mall.model.OmsMerchantStatement">
+        SELECT <include refid="statementColumns"/>
+        FROM oms_merchant_statement
+        WHERE merchant_id = #{merchantId,jdbcType=BIGINT}
+          AND statement_month = #{statementMonth,jdbcType=VARCHAR}
+    </select>
+
+    <insert id="upsertStatement" parameterType="com.dev.mall.model.OmsMerchantStatement">
+        INSERT INTO oms_merchant_statement
+            (merchant_id, statement_month, opening_available, opening_frozen,
+             settled_gross, settled_commission, settled_service_fee, settled_net,
+             refund_reversal_gross, refund_reversal_commission, refund_reversal_service_fee,
+             refund_reversal_net, withdrawal_amount, withdrawal_count, net_service_charge,
+             closing_available, closing_frozen, generated_at, create_time, update_time)
+        VALUES
+            (#{merchantId,jdbcType=BIGINT}, #{statementMonth,jdbcType=VARCHAR},
+             #{openingAvailable,jdbcType=DECIMAL}, #{openingFrozen,jdbcType=DECIMAL},
+             #{settledGross,jdbcType=DECIMAL}, #{settledCommission,jdbcType=DECIMAL},
+             #{settledServiceFee,jdbcType=DECIMAL}, #{settledNet,jdbcType=DECIMAL},
+             #{refundReversalGross,jdbcType=DECIMAL}, #{refundReversalCommission,jdbcType=DECIMAL},
+             #{refundReversalServiceFee,jdbcType=DECIMAL}, #{refundReversalNet,jdbcType=DECIMAL},
+             #{withdrawalAmount,jdbcType=DECIMAL}, #{withdrawalCount,jdbcType=INTEGER},
+             #{netServiceCharge,jdbcType=DECIMAL}, #{closingAvailable,jdbcType=DECIMAL},
+             #{closingFrozen,jdbcType=DECIMAL}, #{generatedAt,jdbcType=TIMESTAMP},
+             #{createTime,jdbcType=TIMESTAMP}, #{updateTime,jdbcType=TIMESTAMP})
+        ON DUPLICATE KEY UPDATE
+            opening_available = VALUES(opening_available),
+            opening_frozen = VALUES(opening_frozen),
+            settled_gross = VALUES(settled_gross),
+            settled_commission = VALUES(settled_commission),
+            settled_service_fee = VALUES(settled_service_fee),
+            settled_net = VALUES(settled_net),
+            refund_reversal_gross = VALUES(refund_reversal_gross),
+            refund_reversal_commission = VALUES(refund_reversal_commission),
+            refund_reversal_service_fee = VALUES(refund_reversal_service_fee),
+            refund_reversal_net = VALUES(refund_reversal_net),
+            withdrawal_amount = VALUES(withdrawal_amount),
+            withdrawal_count = VALUES(withdrawal_count),
+            net_service_charge = VALUES(net_service_charge),
+            closing_available = VALUES(closing_available),
+            closing_frozen = VALUES(closing_frozen),
+            generated_at = VALUES(generated_at),
+            update_time = VALUES(update_time)
+    </insert>
+
+    <select id="selectStatements" resultType="com.dev.mall.model.OmsMerchantStatement">
+        SELECT <include refid="statementColumns"/>
+        FROM oms_merchant_statement
+        <where>
+            <if test="merchantId != null">
+                AND merchant_id = #{merchantId,jdbcType=BIGINT}
+            </if>
+            <if test="statementMonth != null and statementMonth != ''">
+                AND statement_month = #{statementMonth,jdbcType=VARCHAR}
+            </if>
+        </where>
+        ORDER BY statement_month DESC, id DESC
+    </select>
+
+    <select id="countActiveInvoices" resultType="long">
+        SELECT COUNT(*)
+        FROM oms_merchant_invoice
+        WHERE merchant_id = #{merchantId,jdbcType=BIGINT}
+          AND statement_month = #{statementMonth,jdbcType=VARCHAR}
+          AND status IN (0, 1)
+    </select>
+
+    <select id="selectInvoices" resultType="com.dev.mall.model.OmsMerchantInvoice">
+        SELECT <include refid="invoiceColumns"/>
+        FROM oms_merchant_invoice
+        <where>
+            <if test="merchantId != null">
+                AND merchant_id = #{merchantId,jdbcType=BIGINT}
+            </if>
+            <if test="statementMonth != null and statementMonth != ''">
+                AND statement_month = #{statementMonth,jdbcType=VARCHAR}
+            </if>
+            <if test="status != null">
+                AND status = #{status,jdbcType=TINYINT}
+            </if>
+        </where>
+        ORDER BY apply_time DESC, id DESC
+    </select>
+
+    <select id="selectInvoiceById" resultType="com.dev.mall.model.OmsMerchantInvoice">
+        SELECT <include refid="invoiceColumns"/>
+        FROM oms_merchant_invoice
+        WHERE id = #{id,jdbcType=BIGINT}
+    </select>
+
+    <select id="selectInvoiceForUpdate" resultType="com.dev.mall.model.OmsMerchantInvoice">
+        SELECT <include refid="invoiceColumns"/>
+        FROM oms_merchant_invoice
+        WHERE id = #{id,jdbcType=BIGINT}
+        FOR UPDATE
+    </select>
+
+    <insert id="insertInvoice" parameterType="com.dev.mall.model.OmsMerchantInvoice"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO oms_merchant_invoice
+            (invoice_no, merchant_id, statement_id, statement_month, invoice_type, amount,
+             title, tax_no, status, apply_time, create_time, update_time)
+        VALUES
+            (#{invoiceNo,jdbcType=VARCHAR}, #{merchantId,jdbcType=BIGINT},
+             #{statementId,jdbcType=BIGINT}, #{statementMonth,jdbcType=VARCHAR},
+             #{invoiceType,jdbcType=VARCHAR}, #{amount,jdbcType=DECIMAL},
+             #{title,jdbcType=VARCHAR}, #{taxNo,jdbcType=VARCHAR}, #{status,jdbcType=TINYINT},
+             #{applyTime,jdbcType=TIMESTAMP}, #{createTime,jdbcType=TIMESTAMP},
+             #{updateTime,jdbcType=TIMESTAMP})
+    </insert>
+
+    <update id="issueInvoiceCas">
+        UPDATE oms_merchant_invoice
+        SET status = 1,
+            invoice_code = #{invoiceCode,jdbcType=VARCHAR},
+            invoice_number = #{invoiceNumber,jdbcType=VARCHAR},
+            invoice_file_url = #{invoiceFileUrl,jdbcType=VARCHAR},
+            handle_by = #{handleBy,jdbcType=VARCHAR},
+            handle_time = #{handleTime,jdbcType=TIMESTAMP},
+            handle_remark = #{handleRemark,jdbcType=VARCHAR},
+            update_time = #{now,jdbcType=TIMESTAMP}
+        WHERE id = #{id,jdbcType=BIGINT}
+          AND status = 0
+    </update>
+
+    <update id="rejectInvoiceCas">
+        UPDATE oms_merchant_invoice
+        SET status = 2,
+            handle_by = #{handleBy,jdbcType=VARCHAR},
+            handle_time = #{handleTime,jdbcType=TIMESTAMP},
+            handle_remark = #{handleRemark,jdbcType=VARCHAR},
+            update_time = #{now,jdbcType=TIMESTAMP}
+        WHERE id = #{id,jdbcType=BIGINT}
+          AND status = 0
     </update>
 </mapper>

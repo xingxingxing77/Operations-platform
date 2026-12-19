@@ -21,3 +21,5 @@ mall:
   settlement:
     sweep:
       enabled: true # B-MT9 结算定时扫描
+    statement:
+      enabled: true # B-MT9-4 月结单定时任务（默认 true，独立于结算扫描开关）

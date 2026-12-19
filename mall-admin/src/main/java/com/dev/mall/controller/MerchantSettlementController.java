@@ -4,12 +4,17 @@ import com.dev.mall.common.annotation.MerchantScoped;
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.context.MerchantContext;
+import com.dev.mall.dto.InvoiceApplyParam;
 import com.dev.mall.dto.MerchantBalanceView;
 import com.dev.mall.dto.WithdrawalApplyParam;
 import com.dev.mall.model.OmsMerchantBalanceLedger;
+import com.dev.mall.model.OmsMerchantInvoice;
 import com.dev.mall.model.OmsMerchantSettlement;
+import com.dev.mall.model.OmsMerchantStatement;
 import com.dev.mall.model.OmsMerchantWithdrawal;
+import com.dev.mall.service.MerchantInvoiceService;
 import com.dev.mall.service.MerchantSettlementAccountService;
+import com.dev.mall.service.MerchantStatementService;
 import com.dev.mall.service.MerchantWithdrawalService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -18,10 +23,10 @@ import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.*;
 
 /**
- * 商家面结算与提现接口（B-MT9-3 / 接口清单 M9-01~M9-07）。
+ * 商家面结算接口（B-MT9-3/4 / 接口清单 M9-01~M9-12）：余额/流水/结算记录、提现、月结单、发票。
  *
  * <p>归属只从 {@link MerchantContext} 取；请求参数里的 merchantId 不参与查询/扣款。
- * 非当前商家的提现详情/取消统一 404（MERCHANT_RESOURCE_NOT_FOUND）。
+ * 非当前商家的提现/月结单/发票统一 404（MERCHANT_RESOURCE_NOT_FOUND）。
  */
 @Controller
 @Tag(name = "MerchantSettlementController", description = "商家结算与提现")
@@ -33,6 +38,10 @@ public class MerchantSettlementController {
     private MerchantSettlementAccountService accountService;
     @Autowired
     private MerchantWithdrawalService withdrawalService;
+    @Autowired
+    private MerchantStatementService statementService;
+    @Autowired
+    private MerchantInvoiceService invoiceService;
 
     @Operation(summary = "商家余额与有效费率（M9-01）")
     @RequestMapping(value = "/balance", method = RequestMethod.GET)
@@ -106,5 +115,52 @@ public class MerchantSettlementController {
     public CommonResult<OmsMerchantWithdrawal> withdrawalCancel(@PathVariable Long id) {
         Long merchantId = MerchantContext.require().getMerchantId();
         return CommonResult.success(withdrawalService.cancel(merchantId, id));
+    }
+
+    @Operation(summary = "商家月结单列表（M9-08；按月筛选）")
+    @RequestMapping(value = "/statement/list", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<CommonPage<OmsMerchantStatement>> statementList(
+            @RequestParam(value = "month", required = false) String month,
+            @RequestParam(value = "pageSize", defaultValue = "10") Integer pageSize,
+            @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum) {
+        Long merchantId = MerchantContext.require().getMerchantId();
+        return CommonResult.success(statementService.list(merchantId, month, pageSize, pageNum));
+    }
+
+    @Operation(summary = "商家月结单详情（M9-09；非当前商家 404）")
+    @RequestMapping(value = "/statement/{id}", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<OmsMerchantStatement> statementDetail(@PathVariable Long id) {
+        Long merchantId = MerchantContext.require().getMerchantId();
+        return CommonResult.success(statementService.detailForMerchant(merchantId, id));
+    }
+
+    @Operation(summary = "申请开票（M9-10；金额取月结单净服务费，被拒后可重申）")
+    @RequestMapping(value = "/invoice/apply", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<OmsMerchantInvoice> invoiceApply(@RequestBody InvoiceApplyParam param) {
+        Long merchantId = MerchantContext.require().getMerchantId();
+        return CommonResult.success(invoiceService.apply(merchantId, param));
+    }
+
+    @Operation(summary = "商家发票申请列表（M9-11）")
+    @RequestMapping(value = "/invoice/list", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<CommonPage<OmsMerchantInvoice>> invoiceList(
+            @RequestParam(value = "month", required = false) String month,
+            @RequestParam(value = "status", required = false) Integer status,
+            @RequestParam(value = "pageSize", defaultValue = "10") Integer pageSize,
+            @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum) {
+        Long merchantId = MerchantContext.require().getMerchantId();
+        return CommonResult.success(invoiceService.list(merchantId, month, status, pageSize, pageNum));
+    }
+
+    @Operation(summary = "商家发票申请详情（M9-12；非当前商家 404）")
+    @RequestMapping(value = "/invoice/{id}", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<OmsMerchantInvoice> invoiceDetail(@PathVariable Long id) {
+        Long merchantId = MerchantContext.require().getMerchantId();
+        return CommonResult.success(invoiceService.detailForMerchant(merchantId, id));
     }
 }

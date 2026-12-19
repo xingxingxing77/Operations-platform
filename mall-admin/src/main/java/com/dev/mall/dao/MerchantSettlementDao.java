@@ -1,8 +1,11 @@
 package com.dev.mall.dao;
 
+import com.dev.mall.dto.StatementAggregate;
 import com.dev.mall.model.OmsMerchantBalance;
 import com.dev.mall.model.OmsMerchantBalanceLedger;
+import com.dev.mall.model.OmsMerchantInvoice;
 import com.dev.mall.model.OmsMerchantSettlement;
+import com.dev.mall.model.OmsMerchantStatement;
 import com.dev.mall.model.OmsMerchantWithdrawal;
 import com.dev.mall.model.OmsOrderReturnApply;
 import org.apache.ibatis.annotations.Param;
@@ -58,6 +61,9 @@ public interface MerchantSettlementDao {
 
     Date selectDbNow();
 
+    /** 当前数据库月份（YYYY-MM），月结单判断“是否已结束月份”用同一时钟。 */
+    String selectDbMonth();
+
     /** 非加锁读余额（查询视图用；无行返回 null）。 */
     OmsMerchantBalance selectBalance(@Param("merchantId") Long merchantId);
 
@@ -101,4 +107,50 @@ public interface MerchantSettlementDao {
 
     int updateWithdrawalLastError(@Param("id") Long id, @Param("lastError") String lastError,
                                   @Param("now") Date now);
+
+    /** 月结单区间聚合：期初余额（start 之前）与当月（[start, nextStart)）各类账本合计；一次查询。 */
+    StatementAggregate aggregateStatement(@Param("merchantId") Long merchantId,
+                                          @Param("start") String start,
+                                          @Param("nextStart") String nextStart);
+
+    /** 当月有流水或有期初余额的商家（P9-15 不指定商家时批量生成）。 */
+    List<Long> selectStatementMerchants(@Param("start") String start,
+                                        @Param("nextStart") String nextStart);
+
+    OmsMerchantStatement selectStatementById(@Param("id") Long id);
+
+    OmsMerchantStatement selectStatementForUpdateById(@Param("id") Long id, @Param("merchantId") Long merchantId);
+
+    OmsMerchantStatement selectStatementByMerchantMonth(@Param("merchantId") Long merchantId,
+                                                        @Param("statementMonth") String statementMonth);
+
+    /** 按 (merchant_id, statement_month) 唯一键 upsert，重复生成结果一致。 */
+    int upsertStatement(OmsMerchantStatement row);
+
+    List<OmsMerchantStatement> selectStatements(@Param("merchantId") Long merchantId,
+                                                @Param("statementMonth") String statementMonth);
+
+    /** 同商家同月是否存在待开票/已开票申请（被拒绝后可重新申请）。 */
+    long countActiveInvoices(@Param("merchantId") Long merchantId,
+                             @Param("statementMonth") String statementMonth);
+
+    List<OmsMerchantInvoice> selectInvoices(@Param("merchantId") Long merchantId,
+                                            @Param("statementMonth") String statementMonth,
+                                            @Param("status") Integer status);
+
+    OmsMerchantInvoice selectInvoiceById(@Param("id") Long id);
+
+    OmsMerchantInvoice selectInvoiceForUpdate(@Param("id") Long id);
+
+    int insertInvoice(OmsMerchantInvoice row);
+
+    int issueInvoiceCas(@Param("id") Long id, @Param("invoiceCode") String invoiceCode,
+                        @Param("invoiceNumber") String invoiceNumber,
+                        @Param("invoiceFileUrl") String invoiceFileUrl,
+                        @Param("handleBy") String handleBy, @Param("handleTime") Date handleTime,
+                        @Param("handleRemark") String handleRemark, @Param("now") Date now);
+
+    int rejectInvoiceCas(@Param("id") Long id, @Param("handleBy") String handleBy,
+                         @Param("handleTime") Date handleTime, @Param("handleRemark") String handleRemark,
+                         @Param("now") Date now);
 }

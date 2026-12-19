@@ -24,7 +24,25 @@ public enum SettlementErrorCode implements IErrorCode {
             "PAYOUT_CHANNEL_UNAVAILABLE: 请求的打款通道未装配或不可用"),
 
     PAYOUT_VOUCHER_REQUIRED(400,
-            "PAYOUT_VOUCHER_REQUIRED: 线下打款必须登记凭证或流水号");
+            "PAYOUT_VOUCHER_REQUIRED: 线下打款必须登记凭证或流水号"),
+
+    STATEMENT_MONTH_INVALID(400,
+            "STATEMENT_MONTH_INVALID: 月结单月份格式非法（需 YYYY-MM）"),
+
+    STATEMENT_MONTH_NOT_CLOSED(409,
+            "STATEMENT_MONTH_NOT_CLOSED: 只能生成已结束月份的月结单"),
+
+    INVOICE_AMOUNT_ZERO(400,
+            "INVOICE_AMOUNT_ZERO: 该月净佣金和服务费不大于 0，无票可开"),
+
+    INVOICE_ALREADY_EXISTS(409,
+            "INVOICE_ALREADY_EXISTS: 该商家该月已有待开票或已开票的申请"),
+
+    INVOICE_STATUS_CONFLICT(409,
+            "INVOICE_STATUS_CONFLICT: 发票申请当前状态不允许此操作"),
+
+    INVOICE_NO_GENERATE_FAILED(409,
+            "INVOICE_NO_GENERATE_FAILED: 发票申请单号生成失败，请重试");
 
     private final long code;
     private final String message;

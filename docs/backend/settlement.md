@@ -1,7 +1,7 @@
 # 商家结算与余额账本（B-MT9）
 
 > 现状（2026-12-19）：B-MT9-1（数据模型与费率配置）、B-MT9-2a（整子单全退运费补记）、B-MT9-2b（结算引擎）、
-> B-MT9-3（余额查询与提现打款）已落地；月结单/发票（B-MT9-4）与前端（B-MT9-5）随后续批次补齐。设计与验收依据见
+> B-MT9-3（余额查询与提现打款）、B-MT9-4（月结单与发票）已落地；前端（B-MT9-5）随后续批次补齐。设计与验收依据见
 > [`方案/商家维度与多租户/04-MT9-结算佣金提现方案.md`](../../方案/商家维度与多租户/04-MT9-结算佣金提现方案.md)。
 
 ## 1. 数据模型（schema-changes #51/#52）
@@ -50,7 +50,13 @@
 - 并发：申请先锁余额行串行化同商家的请求；打款先 `SELECT ... FOR UPDATE` 锁提现行，保证同一提现只调用一次通道；账本插入与余额更新同事务。
 - 错误码（`SettlementErrorCode`，商家/平台面按 `MerchantHttpStatusAdvice`/全局异常处理器映射）：`SETTLEMENT_PARAM_INVALID`(400)、`WITHDRAWAL_AMOUNT_INVALID`(400)、`WITHDRAWAL_STATUS_CONFLICT`(409)、`WITHDRAWAL_DUPLICATE_REQUEST`(409)、`PAYOUT_CHANNEL_UNAVAILABLE`(400)、`PAYOUT_VOUCHER_REQUIRED`(400)。
 
-## 6. 对账与回滚
+## 6. 月结单与发票（B-MT9-4）
+
+- 月结单口径（`MerchantStatementService`）：按 `oms_merchant_balance_ledger.create_time` 归自然月；`opening_available/frozen = Σ create_time < start`；`settled_* = 当月 SETTLE 行合计`；`refund_reversal_net = −Σ REFUND_REVERSAL.amount`；`withdrawal_amount = −Σ WITHDRAW_PAYOUT.frozen_change`、`withdrawal_count = COUNT(DISTINCT WITHDRAW_PAYOUT.withdrawal_id)`；`net_service_charge = settled_commission + settled_service_fee − refund_reversal_commission − refund_reversal_service_fee`；`closing_* = opening + 当月变动`。只允许 `month < 当前数据库月`（未结束 409 `STATEMENT_MONTH_NOT_CLOSED`、格式非法 400 `STATEMENT_MONTH_INVALID`）；`(merchant_id, statement_month)` upsert 重复生成幂等；不指定商家时只对有当月流水或有期初余额的商家批量生成。
+- 月结单接口：商家 M9-08 列表（月份筛选）、M9-09 详情（非本商家 404）；平台 P9-15 生成（`month` 必填、`merchantId` 可选）、P9-16 列表、P9-17 详情。定时 `SettlementStatementTask`（cron 默认 `0 30 1 1 * ?`，仅 `mall.settlement.statement.enabled=true` 装配，默认 true，独立于结算扫描开关）。
+- 发票：`invoice_type=COMMISSION_SERVICE_FEE`，金额取月结单 `net_service_charge`（≤0 400 `INVOICE_AMOUNT_ZERO`）；状态 0 待开票 / 1 已开票 / 2 已拒绝。商家 M9-10 申请（锁月结单行按 `id + merchant_id`，同商家同月已有 0/1 409 `INVOICE_ALREADY_EXISTS`，被拒后可重申，`invoice_no` 撞唯一键重试 3 次仍失败 409 `INVOICE_NO_GENERATE_FAILED`）、M9-11 列表（月份/状态筛选）、M9-12 详情；平台 P9-18 列表（商家/月份/状态筛选）、P9-19 详情、P9-20 开票（必须带 `invoiceCode`+`invoiceNumber`，仅 0 可处理）、P9-21 拒绝（仅 0 可处理）。非 0 状态再处理 409 `INVOICE_STATUS_CONFLICT`；平台面不存在 404 `SETTLEMENT_NOT_FOUND`，商家面越权 404 `MERCHANT_RESOURCE_NOT_FOUND`。
+
+## 7. 对账与回滚
 
 - 余额恒等式对账：
 ```sql

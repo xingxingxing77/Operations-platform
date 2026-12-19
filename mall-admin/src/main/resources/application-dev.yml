@@ -20,3 +20,5 @@ mall:
       enabled: true # B-MT9 结算定时扫描；IT profile 不加载本文件故默认关闭
     payout:
       channel: local # B-MT9-3 dev 打款走本地模拟桩（真通道凭据不配）
+    statement:
+      enabled: true # B-MT9-4 月结单定时任务（默认 true，独立于结算扫描开关）
