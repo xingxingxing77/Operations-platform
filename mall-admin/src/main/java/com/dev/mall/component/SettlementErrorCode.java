@@ -6,7 +6,25 @@ import com.dev.mall.common.api.IErrorCode;
 public enum SettlementErrorCode implements IErrorCode {
 
     SETTLEMENT_CONFIG_NOT_INITIALIZED(409,
-            "SETTLEMENT_CONFIG_NOT_INITIALIZED: 全局结算费率尚未配置，不能执行结算扫描");
+            "SETTLEMENT_CONFIG_NOT_INITIALIZED: 全局结算费率尚未配置，不能执行结算扫描"),
+
+    SETTLEMENT_PARAM_INVALID(400,
+            "SETTLEMENT_PARAM_INVALID: 结算参数缺失或非法"),
+
+    WITHDRAWAL_AMOUNT_INVALID(400,
+            "WITHDRAWAL_AMOUNT_INVALID: 提现金额非法、低于最低额或超过可提现余额"),
+
+    WITHDRAWAL_STATUS_CONFLICT(409,
+            "WITHDRAWAL_STATUS_CONFLICT: 提现申请当前状态不允许此操作"),
+
+    WITHDRAWAL_DUPLICATE_REQUEST(409,
+            "WITHDRAWAL_DUPLICATE_REQUEST: 同一提现请求号已用于内容不一致的申请"),
+
+    PAYOUT_CHANNEL_UNAVAILABLE(400,
+            "PAYOUT_CHANNEL_UNAVAILABLE: 请求的打款通道未装配或不可用"),
+
+    PAYOUT_VOUCHER_REQUIRED(400,
+            "PAYOUT_VOUCHER_REQUIRED: 线下打款必须登记凭证或流水号");
 
     private final long code;
     private final String message;

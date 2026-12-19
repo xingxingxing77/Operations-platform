@@ -1,7 +1,7 @@
 # 商家结算与余额账本（B-MT9）
 
-> 现状（2026-12-19）：B-MT9-1（数据模型与费率配置）、B-MT9-2a（整子单全退运费补记）、B-MT9-2b（结算引擎）已落地；
-> 余额/提现打款接口（B-MT9-3）、月结单/发票（B-MT9-4）与前端（B-MT9-5）随后续批次补齐。设计与验收依据见
+> 现状（2026-12-19）：B-MT9-1（数据模型与费率配置）、B-MT9-2a（整子单全退运费补记）、B-MT9-2b（结算引擎）、
+> B-MT9-3（余额查询与提现打款）已落地；月结单/发票（B-MT9-4）与前端（B-MT9-5）随后续批次补齐。设计与验收依据见
 > [`方案/商家维度与多租户/04-MT9-结算佣金提现方案.md`](../../方案/商家维度与多租户/04-MT9-结算佣金提现方案.md)。
 
 ## 1. 数据模型（schema-changes #51/#52）
@@ -36,7 +36,21 @@
 - 退款执行（`AlipayRefundServiceImpl.refund`，在额度复核与 `bindRefundTrade` 之前）调 `SubOrderFreightRefundService` 短事务：锁子单 → 复核本次未补、无其他非拒绝申请带运费、其他非拒绝申请均已 `refund_status=1`、全部非拒绝申请按明细 `return_quantity` 合计等于子单全部明细 `product_quantity`、`sub_order.freight_amount>0` → 条件更新 `return_amount += freight_amount`、`freight_refund_amount = freight_amount` 并重读上下文。
 - 额度复核双金额：明细上限按商品金额（其他申请扣运费），子单上限按商品实付 + 本笔运费；积分/成长值比例基数同样扣运费。包邮（运费 0）无变化。
 
-## 5. 对账与回滚
+## 5. 余额与提现打款（B-MT9-3）
+
+- 查询接口：商家面 M9-01 余额、M9-02 流水、M9-03 结算记录（只按上下文 `merchantId` 过滤，忽略 query/body 自报商家）；平台面 P9-07 余额、P9-08 流水（`merchantId` 必填，缺失 400 `SETTLEMENT_PARAM_INVALID`）、P9-09 结算记录（可按商家/子单/时间筛选）。余额行不存在按 0 展示且不建行；余额视图同时返回商家覆盖费率、全局默认与 4 位小数生效费率。
+- 提现接口：商家面 M9-04 申请、M9-05 列表、M9-06 详情、M9-07 取消；平台面 P9-10 列表、P9-11 详情、P9-12 审核通过、P9-13 审核拒绝、P9-14 打款。商家面越权/不存在统一 `MERCHANT_RESOURCE_NOT_FOUND` → HTTP 404；平台面不存在为 `SETTLEMENT_NOT_FOUND` → HTTP 404。
+- 状态机：`0 待审核 → 1 审核通过待打款 → 2 已打款`；`0 → 3 已拒绝`；`0 → 4 已取消`。审核/取消/打款都用 CAS 更新并带 `WHERE status=原状态`，并发或越级操作返回 409 `WITHDRAWAL_STATUS_CONFLICT`；审核/拒绝/打款记录 `review_by/review_time/review_remark`、`payout_by/payout_time` 等操作人信息。
+- 申请（`MerchantWithdrawalService.apply`）：金额必须 > 0、最多 2 位小数、≥ `min_withdrawal_amount`、≤ 可提现余额，否则 400 `WITHDRAWAL_AMOUNT_INVALID`；先锁余额行，再在同一锁内查 `request_no` 幂等（同商家同请求号同金额返回原单，异金额 409 `WITHDRAWAL_DUPLICATE_REQUEST`）。成功后 `available -= amount`、`frozen += amount`，写 `WITHDRAW_APPLY` 账本（`biz_no=WITHDRAW_APPLY:{withdrawalId}`）。
+- 取消/拒绝：仅待审核可取消（0→4）或拒绝（0→3），冻结金额退回可提现：`available += amount`、`frozen -= amount`，分别写 `WITHDRAW_CANCEL` / `WITHDRAW_REJECT` 账本。
+- 打款（P9-14）：仅审核通过（status=1）可打款；`status=2` 重放直接返回原单（幂等）。
+  - `channel=offline`：必须带 `voucher`（线下流水/凭证），缺失 400 `PAYOUT_VOUCHER_REQUIRED`。
+  - `channel=local`：走 `PayoutChannel` 本地模拟桩（dev 配 `mall.settlement.payout.channel=local`；日志标注「通道未验」）；通道异常或返回失败时只记 `last_error` 并保持 status=1，不扣冻结；未知通道或未装配通道 400 `PAYOUT_CHANNEL_UNAVAILABLE`。
+  - 成功后 CAS `1→2`（`payout_trade_no=PO{withdrawalNo}-1`），`frozen -= amount`、`total_withdrawn += amount`，`available` 不变，写 `WITHDRAW_PAYOUT` 账本；打款只校验冻结余额足够，不校验可用余额，因此审核后因退款冲减导致可用为负时已审核单仍照常打款。
+- 并发：申请先锁余额行串行化同商家的请求；打款先 `SELECT ... FOR UPDATE` 锁提现行，保证同一提现只调用一次通道；账本插入与余额更新同事务。
+- 错误码（`SettlementErrorCode`，商家/平台面按 `MerchantHttpStatusAdvice`/全局异常处理器映射）：`SETTLEMENT_PARAM_INVALID`(400)、`WITHDRAWAL_AMOUNT_INVALID`(400)、`WITHDRAWAL_STATUS_CONFLICT`(409)、`WITHDRAWAL_DUPLICATE_REQUEST`(409)、`PAYOUT_CHANNEL_UNAVAILABLE`(400)、`PAYOUT_VOUCHER_REQUIRED`(400)。
+
+## 6. 对账与回滚
 
 - 余额恒等式对账：
 ```sql

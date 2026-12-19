@@ -138,4 +138,242 @@
     <select id="selectDbNow" resultType="java.util.Date">
         SELECT NOW()
     </select>
+
+    <select id="selectBalance" resultType="com.dev.mall.model.OmsMerchantBalance">
+        SELECT merchant_id AS merchantId,
+               available_amount AS availableAmount,
+               frozen_amount AS frozenAmount,
+               total_settled_amount AS totalSettledAmount,
+               total_reversed_amount AS totalReversedAmount,
+               total_withdrawn_amount AS totalWithdrawnAmount,
+               create_time AS createTime,
+               update_time AS updateTime
+        FROM oms_merchant_balance
+        WHERE merchant_id = #{merchantId,jdbcType=BIGINT}
+    </select>
+
+    <select id="selectLedger" resultType="com.dev.mall.model.OmsMerchantBalanceLedger">
+        SELECT id,
+               merchant_id AS merchantId,
+               entry_type AS entryType,
+               biz_no AS bizNo,
+               sub_order_id AS subOrderId,
+               return_apply_id AS returnApplyId,
+               withdrawal_id AS withdrawalId,
+               amount,
+               frozen_change AS frozenChange,
+               available_after AS availableAfter,
+               frozen_after AS frozenAfter,
+               gross_amount AS grossAmount,
+               commission_amount AS commissionAmount,
+               service_fee_amount AS serviceFeeAmount,
+               remark,
+               create_time AS createTime
+        FROM oms_merchant_balance_ledger
+        <where>
+            <if test="merchantId != null">
+                AND merchant_id = #{merchantId,jdbcType=BIGINT}
+            </if>
+            <if test="entryType != null and entryType != ''">
+                AND entry_type = #{entryType,jdbcType=VARCHAR}
+            </if>
+            <if test="startTime != null and startTime != ''">
+                AND create_time &gt;= #{startTime,jdbcType=VARCHAR}
+            </if>
+            <if test="endTime != null and endTime != ''">
+                AND create_time &lt;= #{endTime,jdbcType=VARCHAR}
+            </if>
+        </where>
+        ORDER BY create_time DESC, id DESC
+    </select>
+
+    <select id="selectSettlements" resultType="com.dev.mall.model.OmsMerchantSettlement">
+        SELECT id,
+               sub_order_id AS subOrderId,
+               parent_order_id AS parentOrderId,
+               merchant_id AS merchantId,
+               merchant_gross_amount AS merchantGrossAmount,
+               goods_base_amount AS goodsBaseAmount,
+               commission_rate AS commissionRate,
+               commission_amount AS commissionAmount,
+               service_fee_rate AS serviceFeeRate,
+               service_fee_amount AS serviceFeeAmount,
+               settled_amount AS settledAmount,
+               reversed_gross_amount AS reversedGrossAmount,
+               reversed_commission_amount AS reversedCommissionAmount,
+               reversed_service_fee_amount AS reversedServiceFeeAmount,
+               reversed_net_amount AS reversedNetAmount,
+               status,
+               settled_at AS settledAt,
+               create_time AS createTime,
+               update_time AS updateTime
+        FROM oms_merchant_settlement
+        <where>
+            <if test="merchantId != null">
+                AND merchant_id = #{merchantId,jdbcType=BIGINT}
+            </if>
+            <if test="subOrderId != null">
+                AND sub_order_id = #{subOrderId,jdbcType=BIGINT}
+            </if>
+            <if test="startTime != null and startTime != ''">
+                AND settled_at &gt;= #{startTime,jdbcType=VARCHAR}
+            </if>
+            <if test="endTime != null and endTime != ''">
+                AND settled_at &lt;= #{endTime,jdbcType=VARCHAR}
+            </if>
+        </where>
+        ORDER BY settled_at DESC, id DESC
+    </select>
+
+    <select id="selectWithdrawals" resultType="com.dev.mall.model.OmsMerchantWithdrawal">
+        SELECT id,
+               withdrawal_no AS withdrawalNo,
+               merchant_id AS merchantId,
+               amount,
+               status,
+               request_no AS requestNo,
+               apply_remark AS applyRemark,
+               review_by AS reviewBy,
+               review_time AS reviewTime,
+               review_remark AS reviewRemark,
+               payout_channel AS payoutChannel,
+               payout_trade_no AS payoutTradeNo,
+               payout_voucher AS payoutVoucher,
+               payout_by AS payoutBy,
+               payout_time AS payoutTime,
+               last_error AS lastError,
+               create_time AS createTime,
+               update_time AS updateTime
+        FROM oms_merchant_withdrawal
+        <where>
+            <if test="merchantId != null">
+                AND merchant_id = #{merchantId,jdbcType=BIGINT}
+            </if>
+            <if test="status != null">
+                AND status = #{status,jdbcType=TINYINT}
+            </if>
+            <if test="startTime != null and startTime != ''">
+                AND create_time &gt;= #{startTime,jdbcType=VARCHAR}
+            </if>
+            <if test="endTime != null and endTime != ''">
+                AND create_time &lt;= #{endTime,jdbcType=VARCHAR}
+            </if>
+        </where>
+        ORDER BY create_time DESC, id DESC
+    </select>
+
+    <select id="selectWithdrawalByRequestNo" resultType="com.dev.mall.model.OmsMerchantWithdrawal">
+        SELECT id,
+               withdrawal_no AS withdrawalNo,
+               merchant_id AS merchantId,
+               amount,
+               status,
+               request_no AS requestNo,
+               apply_remark AS applyRemark,
+               review_by AS reviewBy,
+               review_time AS reviewTime,
+               review_remark AS reviewRemark,
+               payout_channel AS payoutChannel,
+               payout_trade_no AS payoutTradeNo,
+               payout_voucher AS payoutVoucher,
+               payout_by AS payoutBy,
+               payout_time AS payoutTime,
+               last_error AS lastError,
+               create_time AS createTime,
+               update_time AS updateTime
+        FROM oms_merchant_withdrawal
+        WHERE merchant_id = #{merchantId,jdbcType=BIGINT}
+          AND request_no = #{requestNo,jdbcType=VARCHAR}
+    </select>
+
+    <select id="selectWithdrawalByRequestNoForUpdate" resultType="com.dev.mall.model.OmsMerchantWithdrawal">
+        SELECT id,
+               withdrawal_no AS withdrawalNo,
+               merchant_id AS merchantId,
+               amount,
+               status,
+               request_no AS requestNo,
+               apply_remark AS applyRemark,
+               review_by AS reviewBy,
+               review_time AS reviewTime,
+               review_remark AS reviewRemark,
+               payout_channel AS payoutChannel,
+               payout_trade_no AS payoutTradeNo,
+               payout_voucher AS payoutVoucher,
+               payout_by AS payoutBy,
+               payout_time AS payoutTime,
+               last_error AS lastError,
+               create_time AS createTime,
+               update_time AS updateTime
+        FROM oms_merchant_withdrawal
+        WHERE merchant_id = #{merchantId,jdbcType=BIGINT}
+          AND request_no = #{requestNo,jdbcType=VARCHAR}
+        FOR UPDATE
+    </select>
+
+    <select id="selectWithdrawalForUpdate" resultType="com.dev.mall.model.OmsMerchantWithdrawal">
+        SELECT id,
+               withdrawal_no AS withdrawalNo,
+               merchant_id AS merchantId,
+               amount,
+               status,
+               request_no AS requestNo,
+               apply_remark AS applyRemark,
+               review_by AS reviewBy,
+               review_time AS reviewTime,
+               review_remark AS reviewRemark,
+               payout_channel AS payoutChannel,
+               payout_trade_no AS payoutTradeNo,
+               payout_voucher AS payoutVoucher,
+               payout_by AS payoutBy,
+               payout_time AS payoutTime,
+               last_error AS lastError,
+               create_time AS createTime,
+               update_time AS updateTime
+        FROM oms_merchant_withdrawal
+        WHERE id = #{id,jdbcType=BIGINT}
+        FOR UPDATE
+    </select>
+
+    <update id="cancelWithdrawalCas">
+        UPDATE oms_merchant_withdrawal
+        SET status = 4,
+            update_time = #{now,jdbcType=TIMESTAMP}
+        WHERE id = #{id,jdbcType=BIGINT}
+          AND merchant_id = #{merchantId,jdbcType=BIGINT}
+          AND status = 0
+    </update>
+
+    <update id="reviewWithdrawalCas">
+        UPDATE oms_merchant_withdrawal
+        SET status = #{toStatus,jdbcType=TINYINT},
+            review_by = #{reviewBy,jdbcType=VARCHAR},
+            review_time = #{reviewTime,jdbcType=TIMESTAMP},
+            review_remark = #{reviewRemark,jdbcType=VARCHAR},
+            update_time = #{now,jdbcType=TIMESTAMP}
+        WHERE id = #{id,jdbcType=BIGINT}
+          AND status = #{fromStatus,jdbcType=TINYINT}
+    </update>
+
+    <update id="markWithdrawalPaidCas">
+        UPDATE oms_merchant_withdrawal
+        SET status = 2,
+            payout_channel = #{channel,jdbcType=VARCHAR},
+            payout_trade_no = #{tradeNo,jdbcType=VARCHAR},
+            payout_voucher = #{voucher,jdbcType=VARCHAR},
+            payout_by = #{payoutBy,jdbcType=VARCHAR},
+            payout_time = #{payoutTime,jdbcType=TIMESTAMP},
+            last_error = NULL,
+            update_time = #{now,jdbcType=TIMESTAMP}
+        WHERE id = #{id,jdbcType=BIGINT}
+          AND status = 1
+    </update>
+
+    <update id="updateWithdrawalLastError">
+        UPDATE oms_merchant_withdrawal
+        SET last_error = #{lastError,jdbcType=VARCHAR},
+            update_time = #{now,jdbcType=TIMESTAMP}
+        WHERE id = #{id,jdbcType=BIGINT}
+          AND status = 1
+    </update>
 </mapper>

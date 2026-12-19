@@ -1,7 +1,9 @@
 package com.dev.mall.dao;
 
 import com.dev.mall.model.OmsMerchantBalance;
+import com.dev.mall.model.OmsMerchantBalanceLedger;
 import com.dev.mall.model.OmsMerchantSettlement;
+import com.dev.mall.model.OmsMerchantWithdrawal;
 import com.dev.mall.model.OmsOrderReturnApply;
 import org.apache.ibatis.annotations.Param;
 
@@ -55,4 +57,48 @@ public interface MerchantSettlementDao {
                       @Param("reversalCursor") Long reversalCursor);
 
     Date selectDbNow();
+
+    /** 非加锁读余额（查询视图用；无行返回 null）。 */
+    OmsMerchantBalance selectBalance(@Param("merchantId") Long merchantId);
+
+    /** 余额流水筛选分页（调用方 PageHelper 分页；merchantId 必填）。 */
+    List<OmsMerchantBalanceLedger> selectLedger(@Param("merchantId") Long merchantId,
+                                                @Param("entryType") String entryType,
+                                                @Param("startTime") String startTime,
+                                                @Param("endTime") String endTime);
+
+    /** 子单结算记录筛选分页（merchantId 必填；subOrderId/时间可空）。 */
+    List<OmsMerchantSettlement> selectSettlements(@Param("merchantId") Long merchantId,
+                                                  @Param("subOrderId") Long subOrderId,
+                                                  @Param("startTime") String startTime,
+                                                  @Param("endTime") String endTime);
+
+    OmsMerchantWithdrawal selectWithdrawalByRequestNo(@Param("merchantId") Long merchantId,
+                                                      @Param("requestNo") String requestNo);
+
+    OmsMerchantWithdrawal selectWithdrawalByRequestNoForUpdate(@Param("merchantId") Long merchantId,
+                                                               @Param("requestNo") String requestNo);
+
+    OmsMerchantWithdrawal selectWithdrawalForUpdate(@Param("id") Long id);
+
+    List<OmsMerchantWithdrawal> selectWithdrawals(@Param("merchantId") Long merchantId,
+                                                  @Param("status") Integer status,
+                                                  @Param("startTime") String startTime,
+                                                  @Param("endTime") String endTime);
+
+    int cancelWithdrawalCas(@Param("id") Long id, @Param("merchantId") Long merchantId,
+                            @Param("now") Date now);
+
+    int reviewWithdrawalCas(@Param("id") Long id, @Param("fromStatus") Integer fromStatus,
+                            @Param("toStatus") Integer toStatus, @Param("reviewBy") String reviewBy,
+                            @Param("reviewTime") Date reviewTime, @Param("reviewRemark") String reviewRemark,
+                            @Param("now") Date now);
+
+    int markWithdrawalPaidCas(@Param("id") Long id, @Param("channel") String channel,
+                              @Param("tradeNo") String tradeNo, @Param("voucher") String voucher,
+                              @Param("payoutBy") String payoutBy, @Param("payoutTime") Date payoutTime,
+                              @Param("now") Date now);
+
+    int updateWithdrawalLastError(@Param("id") Long id, @Param("lastError") String lastError,
+                                  @Param("now") Date now);
 }

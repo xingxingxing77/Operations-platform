@@ -98,6 +98,8 @@ class MerchantIsolationIT {
     private static final long APPLY_B = 990_591L;
     private static final long MENU_MERCHANT = 990_595L;
     private static final long MENU_PLATFORM = 990_596L;
+    private static final long WITHDRAWAL_A = 990_611L;
+    private static final long WITHDRAWAL_B = 990_612L;
     private static final long ADMIN_ID = 998_999_106L;
 
     private static final String USERNAME_A = "it_mt6_a";
@@ -165,6 +167,32 @@ class MerchantIsolationIT {
                     + SUB_A + ", " + MERCHANT_A + ", " + ITEM_A + ", 1, 'MT6-A', NULL, NULL, 'IT'),"
                     + "(" + APPLY_B + ", " + ORDER_ID + ", 'IT-MT6-ADMIN-990560', NOW(), 'it_mt6_member', 0, 'IT-MT6 B 商品', 1, 100.00, "
                     + SUB_B + ", " + MERCHANT_B + ", " + ITEM_B + ", 1, 'MT6-B', NULL, NULL, 'IT')");
+            // B-MT9-3 结算/余额/提现夹具：A 可提现 95 冻结 5；B 可提现 40 冻结 10（各一张待审核提现）
+            s.execute("INSERT INTO oms_settlement_config (id, default_commission_rate, default_service_fee_rate, "
+                    + "min_withdrawal_amount, configured, settle_cursor, reversal_cursor, create_time, update_time) VALUES "
+                    + "(1, 0.0500, 0.0200, 1.00, 1, 0, 0, NOW(), NOW())");
+            s.execute("INSERT INTO oms_merchant_balance (merchant_id, available_amount, frozen_amount, total_settled_amount, "
+                    + "total_reversed_amount, total_withdrawn_amount, create_time, update_time) VALUES "
+                    + "(" + MERCHANT_A + ", 95.00, 5.00, 100.00, 0.00, 0.00, NOW(), NOW()),"
+                    + "(" + MERCHANT_B + ", 40.00, 10.00, 50.00, 0.00, 0.00, NOW(), NOW())");
+            s.execute("INSERT INTO oms_merchant_balance_ledger (merchant_id, entry_type, biz_no, withdrawal_id, amount, "
+                    + "frozen_change, available_after, frozen_after, create_time) VALUES "
+                    + "(" + MERCHANT_A + ", 'SETTLE', 'SEED-MT6-A', NULL, 100.00, 0.00, 100.00, 0.00, NOW()),"
+                    + "(" + MERCHANT_A + ", 'WITHDRAW_APPLY', 'WITHDRAW_APPLY:" + WITHDRAWAL_A + "', " + WITHDRAWAL_A + ", -5.00, 5.00, 95.00, 5.00, NOW()),"
+                    + "(" + MERCHANT_B + ", 'SETTLE', 'SEED-MT6-B', NULL, 50.00, 0.00, 50.00, 0.00, NOW()),"
+                    + "(" + MERCHANT_B + ", 'WITHDRAW_APPLY', 'WITHDRAW_APPLY:" + WITHDRAWAL_B + "', " + WITHDRAWAL_B + ", -10.00, 10.00, 40.00, 10.00, NOW())");
+            s.execute("INSERT INTO oms_merchant_settlement (sub_order_id, parent_order_id, merchant_id, merchant_gross_amount, "
+                    + "goods_base_amount, commission_rate, commission_amount, service_fee_rate, service_fee_amount, settled_amount, "
+                    + "reversed_gross_amount, reversed_commission_amount, reversed_service_fee_amount, reversed_net_amount, status, "
+                    + "settled_at, create_time, update_time) VALUES "
+                    + "(" + SUB_A + ", " + ORDER_ID + ", " + MERCHANT_A + ", 100.00, 100.00, 0.0500, 5.00, 0.0200, 2.00, 93.00, "
+                    + "0, 0, 0, 0, 1, NOW(), NOW(), NOW()),"
+                    + "(" + SUB_B + ", " + ORDER_ID + ", " + MERCHANT_B + ", 50.00, 50.00, 0.0500, 2.50, 0.0200, 1.00, 46.50, "
+                    + "0, 0, 0, 0, 1, NOW(), NOW(), NOW())");
+            s.execute("INSERT INTO oms_merchant_withdrawal (id, withdrawal_no, merchant_id, amount, status, request_no, "
+                    + "apply_remark, create_time, update_time) VALUES "
+                    + "(" + WITHDRAWAL_A + ", 'WDMT6A', " + MERCHANT_A + ", 5.00, 0, 'MT6-WA', 'IT', NOW(), NOW()),"
+                    + "(" + WITHDRAWAL_B + ", 'WDMT6B', " + MERCHANT_B + ", 10.00, 0, 'MT6-WB', 'IT', NOW(), NOW())");
         }
     }
 
@@ -179,6 +207,13 @@ class MerchantIsolationIT {
     private static void removeFixtures() throws Exception {
         try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
             s.execute("DELETE FROM ums_merchant_audit_log WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
+            s.execute("DELETE FROM oms_merchant_balance_ledger WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
+            s.execute("DELETE FROM oms_merchant_settlement_adjust WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
+            s.execute("DELETE FROM oms_merchant_settlement WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
+            s.execute("DELETE FROM oms_merchant_withdrawal WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
+            s.execute("DELETE FROM oms_merchant_balance WHERE merchant_id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
+            s.execute("DELETE FROM oms_merchant_rate_log WHERE merchant_id IN (0," + MERCHANT_A + "," + MERCHANT_B + ")");
+            s.execute("DELETE FROM oms_settlement_config WHERE id=1");
             s.execute("DELETE FROM oms_order_return_apply WHERE id IN (" + APPLY_A + "," + APPLY_B + ")");
             s.execute("DELETE FROM oms_order_item WHERE order_id = " + ORDER_ID);
             s.execute("DELETE FROM oms_sub_order WHERE parent_order_id = " + ORDER_ID);
@@ -196,7 +231,7 @@ class MerchantIsolationIT {
     // ---------------- 清单全部商家接口逐个跨商家负向 ----------------
 
     @Test
-    @DisplayName("清单 §2 商家面 22 条全量逐条负向：A 令牌访问 B 的商品/子单/售后一律 404/403 且 B 数据不变")
+    @DisplayName("清单 §2 商家面 29 条全量逐条负向：A 令牌访问 B 的商品/子单/售后/结算提现一律 404/403 且 B 数据不变")
     void everyInventoryMerchantEndpointIsCrossMerchantScoped() throws Exception {
         Set<String> covered = new LinkedHashSet<>();
         String tokenA = login(USERNAME_A, PASSWORD_A);
@@ -449,6 +484,98 @@ class MerchantIsolationIT {
         verify(portalRefundClient, never()).refund(anyLong(), anyString());
         covered.add("POST /merchant/return-apply/{id}/refund");
 
+        // M9-01 余额：query 自报 merchantId=B 被忽略，只返回 A
+        MvcResult settlementBalance = mockMvc.perform(get("/merchant/settlement/balance")
+                        .param("merchantId", String.valueOf(MERCHANT_B))
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(settlementBalance.getResponse().getStatus()).isEqualTo(200);
+        JsonNode balanceData = JSON.readTree(settlementBalance.getResponse().getContentAsString()).get("data");
+        assertThat(balanceData.get("merchantId").asLong()).isEqualTo(MERCHANT_A);
+        assertThat(balanceData.get("availableAmount").decimalValue()).isEqualByComparingTo("95.00");
+        covered.add("GET /merchant/settlement/balance");
+
+        // M9-02 流水：A 只看到自己的账本行
+        MvcResult settlementLedger = mockMvc.perform(get("/merchant/settlement/ledger")
+                        .param("pageSize", "50")
+                        .param("merchantId", String.valueOf(MERCHANT_B))
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(settlementLedger.getResponse().getStatus()).isEqualTo(200);
+        JsonNode ledgerRows = JSON.readTree(settlementLedger.getResponse().getContentAsString()).get("data").get("list");
+        boolean seedA = false;
+        for (JsonNode row : ledgerRows) {
+            assertThat(row.get("merchantId").asLong()).isEqualTo(MERCHANT_A);
+            assertThat(row.get("bizNo").asText()).isNotEqualTo("SEED-MT6-B");
+            if ("SEED-MT6-A".equals(row.get("bizNo").asText())) {
+                seedA = true;
+            }
+        }
+        assertThat(seedA).isTrue();
+        covered.add("GET /merchant/settlement/ledger");
+
+        // M9-03 结算记录：A 列表只有自己；查 B 的 subOrderId 查不到
+        MvcResult settlementList = mockMvc.perform(get("/merchant/settlement/settlements")
+                        .param("pageSize", "50")
+                        .param("merchantId", String.valueOf(MERCHANT_B))
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(settlementList.getResponse().getStatus()).isEqualTo(200);
+        JsonNode settlementRows = JSON.readTree(settlementList.getResponse().getContentAsString()).get("data").get("list");
+        assertThat(settlementRows.size()).isEqualTo(1);
+        assertThat(settlementRows.get(0).get("subOrderId").asLong()).isEqualTo(SUB_A);
+        MvcResult settlementQueryB = mockMvc.perform(get("/merchant/settlement/settlements")
+                        .param("subOrderId", String.valueOf(SUB_B))
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(JSON.readTree(settlementQueryB.getResponse().getContentAsString()).get("data").get("total").asLong())
+                .isZero();
+        covered.add("GET /merchant/settlement/settlements");
+
+        // M9-04 申请提现：body 伪造 merchantId=B 仍只冻 A 的余额（B 余额不变）
+        MvcResult withdrawalApply = mockMvc.perform(post("/merchant/settlement/withdrawal/apply")
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":5.00,\"requestNo\":\"MT6-REQ-A\",\"merchantId\":" + MERCHANT_B + "}"))
+                .andReturn();
+        assertThat(withdrawalApply.getResponse().getStatus()).isEqualTo(200);
+        assertThat(JSON.readTree(withdrawalApply.getResponse().getContentAsString()).get("data").get("merchantId").asLong())
+                .isEqualTo(MERCHANT_A);
+        assertThat(scalarLong("SELECT COUNT(*) FROM oms_merchant_withdrawal WHERE merchant_id=" + MERCHANT_A)).isEqualTo(2L);
+        assertThat(text("SELECT CONCAT(available_amount,'/',frozen_amount) FROM oms_merchant_balance WHERE merchant_id=" + MERCHANT_A))
+                .isEqualTo("90.00/10.00");
+        assertThat(text("SELECT CONCAT(available_amount,'/',frozen_amount) FROM oms_merchant_balance WHERE merchant_id=" + MERCHANT_B))
+                .isEqualTo("40.00/10.00");
+        covered.add("POST /merchant/settlement/withdrawal/apply");
+
+        // M9-05 提现列表：A 列表含自己的待审核单，不含 B 的单
+        MvcResult withdrawalList = mockMvc.perform(get("/merchant/settlement/withdrawal/list")
+                        .param("pageSize", "50")
+                        .param("merchantId", String.valueOf(MERCHANT_B))
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(withdrawalList.getResponse().getStatus()).isEqualTo(200);
+        List<Long> withdrawalIds = ids(JSON.readTree(withdrawalList.getResponse().getContentAsString()).get("data").get("list"), "id");
+        assertThat(withdrawalIds).contains(WITHDRAWAL_A).doesNotContain(WITHDRAWAL_B);
+        covered.add("GET /merchant/settlement/withdrawal/list");
+
+        // M9-06 提现详情：A 查 B 提现 404
+        MvcResult otherWithdrawalDetail = mockMvc.perform(get("/merchant/settlement/withdrawal/" + WITHDRAWAL_B)
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(otherWithdrawalDetail.getResponse().getStatus()).isEqualTo(404);
+        covered.add("GET /merchant/settlement/withdrawal/{id}");
+
+        // M9-07 取消提现：A 取消 B 提现 404 且 B 状态/余额不变
+        MvcResult otherWithdrawalCancel = mockMvc.perform(post("/merchant/settlement/withdrawal/" + WITHDRAWAL_B + "/cancel")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andReturn();
+        assertThat(otherWithdrawalCancel.getResponse().getStatus()).isEqualTo(404);
+        assertThat(scalarLong("SELECT status FROM oms_merchant_withdrawal WHERE id=" + WITHDRAWAL_B)).isZero();
+        assertThat(text("SELECT CONCAT(available_amount,'/',frozen_amount) FROM oms_merchant_balance WHERE merchant_id=" + MERCHANT_B))
+                .isEqualTo("40.00/10.00");
+        covered.add("POST /merchant/settlement/withdrawal/{id}/cancel");
+
         // A/B 两个令牌都还活着（B 未被 A 的操作影响）
         MvcResult profileB = mockMvc.perform(get("/merchant/profile")
                         .header("Authorization", "Bearer " + tokenB))
@@ -457,9 +584,9 @@ class MerchantIsolationIT {
         assertThat(JSON.readTree(profileB.getResponse().getContentAsString()).get("data").get("merchantId").asLong())
                 .isEqualTo(MERCHANT_B);
 
-        // 清单覆盖：22 条由本测试现场解析的清单逐条核对，少一条都失败
+        // 清单覆盖：29 条由本测试现场解析的清单逐条核对，少一条都失败
         Set<String> inventory = parseInventoryKeys();
-        assertThat(inventory).as("清单 §2 商家面接口解析没吃进 22 条").hasSize(22);
+        assertThat(inventory).as("清单 §2 商家面接口解析没吃进 29 条").hasSize(29);
         assertThat(covered).as("清单 §2 商家面接口必须逐条有跨商家/负向断言").containsExactlyInAnyOrderElementsOf(inventory);
     }
 
