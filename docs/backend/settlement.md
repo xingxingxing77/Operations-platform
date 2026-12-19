@@ -1,7 +1,8 @@
 # 商家结算与余额账本（B-MT9）
 
 > 现状（2026-12-19）：B-MT9-1（数据模型与费率配置）、B-MT9-2a（整子单全退运费补记）、B-MT9-2b（结算引擎）、
-> B-MT9-3（余额查询与提现打款）、B-MT9-4（月结单与发票）已落地；前端（B-MT9-5）随后续批次补齐。设计与验收依据见
+> B-MT9-3（余额查询与提现打款）、B-MT9-4（月结单与发票）、B-MT9-5（两 realm 前端页面与契约测试）已落地；
+> 全量回归与收口（B-MT9-6）进行中。设计与验收依据见
 > [`方案/商家维度与多租户/04-MT9-结算佣金提现方案.md`](../../方案/商家维度与多租户/04-MT9-结算佣金提现方案.md)。
 
 ## 1. 数据模型（schema-changes #51/#52）
@@ -56,7 +57,14 @@
 - 月结单接口：商家 M9-08 列表（月份筛选）、M9-09 详情（非本商家 404）；平台 P9-15 生成（`month` 必填、`merchantId` 可选）、P9-16 列表、P9-17 详情。定时 `SettlementStatementTask`（cron 默认 `0 30 1 1 * ?`，仅 `mall.settlement.statement.enabled=true` 装配，默认 true，独立于结算扫描开关）。
 - 发票：`invoice_type=COMMISSION_SERVICE_FEE`，金额取月结单 `net_service_charge`（≤0 400 `INVOICE_AMOUNT_ZERO`）；状态 0 待开票 / 1 已开票 / 2 已拒绝。商家 M9-10 申请（锁月结单行按 `id + merchant_id`，同商家同月已有 0/1 409 `INVOICE_ALREADY_EXISTS`，被拒后可重申，`invoice_no` 撞唯一键重试 3 次仍失败 409 `INVOICE_NO_GENERATE_FAILED`）、M9-11 列表（月份/状态筛选）、M9-12 详情；平台 P9-18 列表（商家/月份/状态筛选）、P9-19 详情、P9-20 开票（必须带 `invoiceCode`+`invoiceNumber`，仅 0 可处理）、P9-21 拒绝（仅 0 可处理）。非 0 状态再处理 409 `INVOICE_STATUS_CONFLICT`；平台面不存在 404 `SETTLEMENT_NOT_FOUND`，商家面越权 404 `MERCHANT_RESOURCE_NOT_FOUND`。
 
-## 7. 对账与回滚
+## 7. 前端页面与联调（B-MT9-5）
+
+- 商家 realm（`mall-admin-web`，路由 `/merchant/settlement/**`）：结算总览（余额卡片、费率、最近流水、去提现）、余额流水、子单结算明细、提现管理（申请/详情/取消）、月结单、发票管理（申请/详情），页面只调 `merchantHttp` 的商家面接口，不传 `merchantId`。
+- 平台 realm（路由 `/platform/settlement/**`，侧栏入口在 `PlatformMerchantMenu.vue` 的静态 links）：结算配置（全局配置、单商家费率覆盖、费率历史、手动触发扫描）、商家结算账户（余额/流水/子单结算记录）、提现审核（通过/拒绝/线下凭证与本地模拟通道打款，界面标「通道未验」）、月结单管理（生成/列表/详情）、发票管理（登记开票/拒绝/详情）。
+- 商家菜单种子 `document/sql/seed-merchant-settlement-menus.sql`（幂等，`realm='merchant'` 6 条；已在原生库执行并登记 schema-changes 2026-12-19 B-MT9-5 节）；`MerchantLayout.vue` 的 `defaultMenus`/`nameToPath` 同步 6 个 name。
+- 真接口契约测试 `contract/merchant-contract.spec.ts`：B-MT9 商家结算形状与未登录 401、平台结算形状与未登录 401、写流程（提现申请/取消/审核/线下打款、月结单生成、发票申请/登记开票，由 `CONTRACT_SETTLEMENT_WRITE=1` 开关控制）；静态契约核对 `docs/api/merchant.yaml` 与 `src/apis/merchant.ts` 路径双向一致。
+
+## 8. 对账与回滚
 
 - 余额恒等式对账：
 ```sql
