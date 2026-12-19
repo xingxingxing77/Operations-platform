@@ -16,3 +16,8 @@ springdoc:
     enabled: false
   swagger-ui:
     enabled: false
+
+mall:
+  settlement:
+    sweep:
+      enabled: true # B-MT9 结算定时扫描

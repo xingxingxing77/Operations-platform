@@ -12,5 +12,5 @@ public interface OmsMerchantSettlementMapper {
 
     OmsMerchantSettlement selectByPrimaryKey(@Param("id") Long id);
 
-    OmsMerchantSettlement selectBySubOrderId(@Param("bySubOrderId") Long bySubOrderId);
+    OmsMerchantSettlement selectBySubOrderId(@Param("subOrderId") Long subOrderId);
 }

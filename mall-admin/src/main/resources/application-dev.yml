@@ -15,3 +15,6 @@ spring:
 mall:
   admin:
     register-enabled: true #仅本地 dev 开放免登录自助注册，用于造测试账号
+  settlement:
+    sweep:
+      enabled: true # B-MT9 结算定时扫描；IT profile 不加载本文件故默认关闭

@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+    B-MT9 结算引擎持久层（mall-admin；显式列别名，admin 未开 map-underscore-to-camel-case）。
+    锁顺序统一：先 oms_sub_order 行锁，再结算行/余额行，避免结算与冲减交叉死锁。
+-->
+<mapper namespace="com.dev.mall.dao.MerchantSettlementDao">
+
+    <select id="selectSettleCandidates" resultType="java.lang.Long">
+        SELECT s.id
+        FROM oms_sub_order s
+        WHERE s.id &gt; #{afterId,jdbcType=BIGINT}
+          AND s.status = 3
+          AND s.merchant_id &lt;&gt; 0
+          AND s.legacy = 0
+          AND NOT EXISTS (SELECT 1 FROM oms_merchant_settlement st WHERE st.sub_order_id = s.id)
+          AND NOT EXISTS (
+              SELECT 1 FROM oms_order_return_apply a
+              WHERE a.sub_order_id = s.id
+                AND (a.status IN (0, 1)
+                     OR (a.status = 2 AND (a.refund_status IS NULL OR a.refund_status &lt;&gt; 1)))
+          )
+        ORDER BY s.id ASC
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectReversalCandidates" resultType="java.lang.Long">
+        SELECT a.id
+        FROM oms_order_return_apply a
+        JOIN oms_merchant_settlement st ON st.sub_order_id = a.sub_order_id
+        WHERE a.id &gt; #{afterId,jdbcType=BIGINT}
+          AND a.refund_status = 1
+          AND NOT EXISTS (SELECT 1 FROM oms_merchant_settlement_adjust adj WHERE adj.return_apply_id = a.id)
+        ORDER BY a.id ASC
+            LIMIT #{limit}
+    </select>
+
+    <select id="selectAppliesForUpdate" resultType="com.dev.mall.model.OmsOrderReturnApply">
+        SELECT id,
+               order_id AS orderId,
+               sub_order_id AS subOrderId,
+               merchant_id AS merchantId,
+               order_item_id AS orderItemId,
+               return_amount AS returnAmount,
+               freight_refund_amount AS freightRefundAmount,
+               return_quantity AS returnQuantity,
+               status,
+               refund_status AS refundStatus
+        FROM oms_order_return_apply
+        WHERE sub_order_id = #{subOrderId,jdbcType=BIGINT}
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="selectSettlementForUpdate" resultType="com.dev.mall.model.OmsMerchantSettlement">
+        SELECT id,
+               sub_order_id AS subOrderId,
+               parent_order_id AS parentOrderId,
+               merchant_id AS merchantId,
+               merchant_gross_amount AS merchantGrossAmount,
+               goods_base_amount AS goodsBaseAmount,
+               commission_rate AS commissionRate,
+               commission_amount AS commissionAmount,
+               service_fee_rate AS serviceFeeRate,
+               service_fee_amount AS serviceFeeAmount,
+               settled_amount AS settledAmount,
+               reversed_gross_amount AS reversedGrossAmount,
+               reversed_commission_amount AS reversedCommissionAmount,
+               reversed_service_fee_amount AS reversedServiceFeeAmount,
+               reversed_net_amount AS reversedNetAmount,
+               status,
+               settled_at AS settledAt,
+               create_time AS createTime,
+               update_time AS updateTime
+        FROM oms_merchant_settlement
+        WHERE sub_order_id = #{subOrderId,jdbcType=BIGINT}
+        FOR UPDATE
+    </select>
+
+    <select id="sumPostSettleReversedGoodsBase" resultType="java.math.BigDecimal">
+        SELECT COALESCE(SUM(reversed_goods_base_amount), 0)
+        FROM oms_merchant_settlement_adjust
+        WHERE settlement_id = #{settlementId,jdbcType=BIGINT}
+          AND phase = 'POST_SETTLE'
+    </select>
+
+    <update id="updateSettlementReversal">
+        UPDATE oms_merchant_settlement
+        SET reversed_gross_amount = #{reversedGross,jdbcType=DECIMAL},
+            reversed_commission_amount = #{reversedCommission,jdbcType=DECIMAL},
+            reversed_service_fee_amount = #{reversedServiceFee,jdbcType=DECIMAL},
+            reversed_net_amount = #{reversedNet,jdbcType=DECIMAL},
+            status = #{status,jdbcType=TINYINT},
+            update_time = #{updateTime,jdbcType=TIMESTAMP}
+        WHERE id = #{id,jdbcType=BIGINT}
+    </update>
+
+    <select id="selectBalanceForUpdate" resultType="com.dev.mall.model.OmsMerchantBalance">
+        SELECT merchant_id AS merchantId,
+               available_amount AS availableAmount,
+               frozen_amount AS frozenAmount,
+               total_settled_amount AS totalSettledAmount,
+               total_reversed_amount AS totalReversedAmount,
+               total_withdrawn_amount AS totalWithdrawnAmount,
+               create_time AS createTime,
+               update_time AS updateTime
+        FROM oms_merchant_balance
+        WHERE merchant_id = #{merchantId,jdbcType=BIGINT}
+        FOR UPDATE
+    </select>
+
+    <insert id="insertBalanceIfAbsent">
+        INSERT IGNORE INTO oms_merchant_balance
+            (merchant_id, available_amount, frozen_amount, total_settled_amount,
+             total_reversed_amount, total_withdrawn_amount, create_time, update_time)
+        VALUES (#{merchantId,jdbcType=BIGINT}, 0.00, 0.00, 0.00, 0.00, 0.00,
+                #{now,jdbcType=TIMESTAMP}, #{now,jdbcType=TIMESTAMP})
+    </insert>
+
+    <update id="updateConfigFields">
+        UPDATE oms_settlement_config
+        SET default_commission_rate = #{defaultCommissionRate,jdbcType=DECIMAL},
+            default_service_fee_rate = #{defaultServiceFeeRate,jdbcType=DECIMAL},
+            min_withdrawal_amount = #{minWithdrawalAmount,jdbcType=DECIMAL},
+            configured = #{configured,jdbcType=TINYINT},
+            updated_by = #{updatedBy,jdbcType=VARCHAR},
+            update_time = #{updateTime,jdbcType=TIMESTAMP}
+        WHERE id = #{id,jdbcType=BIGINT}
+    </update>
+
+    <update id="updateCursors">
+        UPDATE oms_settlement_config
+        SET settle_cursor = #{settleCursor,jdbcType=BIGINT},
+            reversal_cursor = #{reversalCursor,jdbcType=BIGINT}
+        WHERE id = #{id,jdbcType=BIGINT}
+    </update>
+
+    <select id="selectDbNow" resultType="java.util.Date">
+        SELECT NOW()
+    </select>
+</mapper>

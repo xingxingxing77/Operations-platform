@@ -12,5 +12,5 @@ public interface OmsMerchantSettlementAdjustMapper {
 
     OmsMerchantSettlementAdjust selectByPrimaryKey(@Param("id") Long id);
 
-    OmsMerchantSettlementAdjust selectByReturnApplyId(@Param("byReturnApplyId") Long byReturnApplyId);
+    OmsMerchantSettlementAdjust selectByReturnApplyId(@Param("returnApplyId") Long returnApplyId);
 }

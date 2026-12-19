@@ -6,6 +6,7 @@ import com.dev.mall.common.api.MerchantErrorCode;
 import com.dev.mall.common.constant.AuthConstant;
 import com.dev.mall.common.dto.UserDto;
 import com.dev.mall.common.exception.ApiException;
+import com.dev.mall.dao.MerchantSettlementDao;
 import com.dev.mall.dto.MerchantRateParam;
 import com.dev.mall.dto.MerchantRateView;
 import com.dev.mall.dto.SettlementConfigParam;
@@ -50,6 +51,8 @@ public class MerchantSettlementConfigServiceImpl implements MerchantSettlementCo
     private OmsMerchantRateLogMapper rateLogMapper;
     @Autowired
     private UmsMerchantMapper merchantMapper;
+    @Autowired
+    private MerchantSettlementDao settlementDao;
 
     @Override
     @Transactional
@@ -92,9 +95,10 @@ public class MerchantSettlementConfigServiceImpl implements MerchantSettlementCo
         cfg.setConfigured(1);
         cfg.setUpdatedBy(operator);
         cfg.setUpdateTime(now);
-        configMapper.updateByPrimaryKey(cfg);
+        // 只改配置字段，避免把扫描游标写回旧值
+        settlementDao.updateConfigFields(CONFIG_ID, newCommission, newServiceFee, newMin, 1, operator, now);
         insertRateLog(0L, newCommission, newServiceFee, operator, param.getRemark(), now);
-        return toView(cfg);
+        return toView(configMapper.selectByPrimaryKey(CONFIG_ID));
     }
 
     @Override
