@@ -141,6 +141,8 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         realApply.setProductPrice(orderItem.getProductPrice());
         realApply.setProductRealPrice(newPath ? unitReal : orderItem.getRealAmount());
         realApply.setReturnAmount(amount);
+        // B-MT9-2a：创建售后时不确定运费，补记只发生在退款执行复核整子单全退时
+        realApply.setFreightRefundAmount(BigDecimal.ZERO);
         realApply.setReturnName(returnApply.getReturnName());
         realApply.setReturnPhone(returnApply.getReturnPhone());
         realApply.setReason(returnApply.getReason());

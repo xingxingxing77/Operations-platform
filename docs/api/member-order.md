@@ -726,3 +726,11 @@ C 端**不可达**（`/internal/**` 前缀不经网关对外），登记在本�
 - **自动确认收货**：按子单扫描（`OmsPortalOrderServiceImpl.autoConfirmReceive:1030`），候选/ CAS 均排除存在处理中售后（申请状态 0/1）的子单；B-MT5 起优先按 `oms_order_return_apply.sub_order_id = s.id` 直接过滤，旧售后无 `sub_order_id` 时按 `order_id+product_id` 回退关联该子单明细；某子单有售后只跳过它，不影响同父单其他子单；子单 `legacy=1` 与无子单订单继续走旧父单自动确认路径。
 - **接口**：商家 `GET /mall-merchant/merchant/sub-order/list`（`status`/`keyword`/分页，`merchantId` 只取令牌上下文）、`GET /mall-merchant/merchant/sub-order/{id}`（返回含 `items`；非本商家 404）、`POST /mall-merchant/merchant/sub-order/{id}/ship`；会员 `GET /order/list` 与 `GET /order/detail/{orderId}` 返回父单嵌套 `subOrders`（含 `items` 与 `merchantName`），存量订单 `subOrders` 为空由前端合成伪子单。
 - **数据/证据**：`document/sql/upgrade-merchant-mt4.sql`（schema-changes #46：新表 `oms_sub_order` 29 列 + `oms_order_item.sub_order_id`/`idx_sub_order`）；`OrderSplitServiceTest` 9/9、`OrderSplitLifecycleIT` 8/8、`MerchantSubOrderIT` 2/2、旧链路回归 32/32、三发变异均红后还原；门禁 972 全绿（其中 admin 444 含并行会话提交的 11 条，本批新增 9 条）；审查修复补零权重尾差/负实付拦截/分位对齐/支付前实付和校验/legacy 发货守卫。
+
+## 15. 整子单全退运费补记（B-MT9-2a，2026-12-19）
+
+- **列**：`oms_order_return_apply.freight_refund_amount decimal(10,2) NOT NULL DEFAULT 0.00`（schema-changes #52）；创建售后时只算商品金额、该列落 0。
+- **退款执行时复核**：`AlipayRefundServiceImpl.refund` 在 `validateNewPathQuota` 与 `bindRefundTrade` 之前调 `SubOrderFreightRefundService.applyFullRefundFreightIfNeeded`（短事务）：锁子单 → 复核「本次 `freight_refund_amount=0`、无其他非拒绝申请带运费 > 0、其他非拒绝申请 `refund_status` 都已等于 1、全部非拒绝申请（含本次）按明细 `return_quantity` 合计等于该子单全部明细 `product_quantity`、`sub_order.freight_amount>0`」→ 条件更新本次 `return_amount += freight_amount`、`freight_refund_amount = freight_amount`（`WHERE id=? AND freight_refund_amount=0`）并重读上下文。被拒绝申请不计入全退判定；拒绝后仲裁通过（`arbitrate_result=APPROVE`、无寄回单号也可退）再执行时重新复核；包邮（运费 0）无变化；金额绑定后冻结，之后其他申请才成功也不回头补。
+- **额度校验**：执行前 `validateNewPathQuota` 用 `RefundQuotaGuard.assertWithin` 双金额重载——明细上限只算商品金额（其他申请按 `return_amount − freight_refund_amount` 计），子单上限 = 子单商品实付 + 本笔运费（其他申请按 `return_amount` 计），本次商品金额/含运费金额分别入参；创建阶段仍只按商品金额。
+- **积分/成长值比例**：`RefundSideEffectService` 累计/本笔比例基数改为 `return_amount − freight_refund_amount`（`sumBefore` 同步扣运费），运费不参与赠送积分/成长值冲销比例。
+- **证据**：`SubOrderFullRefundFreightIT` 6/6（包邮全退、有运费部分退、分次退到全退且只补一次、拒绝后仲裁通过、前一笔失败重试后补、并发两笔至多一笔带运费且冻结）、退款回归 5 类 25/25 + `LegacyBackfilledOrderIT` 3/3；门禁 1042（common 96 + admin 508 + search 48 + portal 364 + gateway 26）；`RefundQuotaGuardTest` 增加双金额重载用例。

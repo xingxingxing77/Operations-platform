@@ -16,6 +16,8 @@ public class RefundContext {
     private String orderSn;
     private String memberUsername;
     private BigDecimal returnAmount;
+    /** 本次退款中包含的运费（整子单全退时最后一笔成功退款补记；其余为 0）。 */
+    private BigDecimal freightRefundAmount;
     private String refundTradeNo;
     private BigDecimal refundAmount;
     private Integer refundStatus;

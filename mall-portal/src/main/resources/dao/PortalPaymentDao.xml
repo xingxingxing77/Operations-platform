@@ -52,6 +52,7 @@
                a.order_sn        orderSn,
                a.member_username memberUsername,
                a.return_amount   returnAmount,
+               a.freight_refund_amount freightRefundAmount,
                a.refund_trade_no refundTradeNo,
                a.refund_amount   refundAmount,
                a.refund_status   refundStatus,

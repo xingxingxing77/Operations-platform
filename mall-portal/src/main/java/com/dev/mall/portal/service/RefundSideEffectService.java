@@ -62,7 +62,7 @@ public class RefundSideEffectService {
         }
         List<OmsOrderReturnApply> successes = listSuccessfulByOrder(context.getOrderId());
         BigDecimal before = sumBefore(successes, context.getApplyId());
-        BigDecimal current = nvl(context.getReturnAmount());
+        BigDecimal current = refundNetOfFreight(context);
         BigDecimal after = before.add(current);
 
         if (isFullOrderRefunded(context.getOrderId())) {
@@ -154,7 +154,7 @@ public class RefundSideEffectService {
     private void applySingleEffect(String effectType, RefundContext context) {
         List<OmsOrderReturnApply> successes = listSuccessfulByOrder(context.getOrderId());
         BigDecimal before = sumBefore(successes, context.getApplyId());
-        BigDecimal after = before.add(nvl(context.getReturnAmount()));
+        BigDecimal after = before.add(refundNetOfFreight(context));
         BigDecimal pay = nvl(context.getOrderPayAmount());
         switch (effectType) {
             case EFFECT_COUPON_RETURN:
@@ -276,10 +276,15 @@ public class RefundSideEffectService {
                 continue;
             }
             if (row.getId() < currentApplyId) {
-                sum = sum.add(nvl(row.getReturnAmount()));
+                sum = sum.add(nvl(row.getReturnAmount()).subtract(nvl(row.getFreightRefundAmount())));
             }
         }
         return sum;
+    }
+
+    /** 积分/成长值比例基数不含运费（B-MT9-2a）：运费只是补给买家的履约成本，不属于商品成交额。 */
+    private static BigDecimal refundNetOfFreight(RefundContext context) {
+        return nvl(context.getReturnAmount()).subtract(nvl(context.getFreightRefundAmount()));
     }
 
     private static int target(Integer original, BigDecimal cumulative, BigDecimal pay) {

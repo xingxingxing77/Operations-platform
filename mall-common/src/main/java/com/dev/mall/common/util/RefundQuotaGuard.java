@@ -35,6 +35,23 @@ public final class RefundQuotaGuard {
         }
     }
 
+    /**
+     * 商品金额/含运费金额两个入参的守卫重载（B-MT9-2a）：明细上限只看商品金额，
+     * 子单上限含本笔运费；退款执行前校验用，创建阶段仍用 5 参版本（运费恒 0）。
+     */
+    public static void assertWithin(BigDecimal itemCap, BigDecimal itemUsed, BigDecimal subCap,
+                                    BigDecimal subUsed, BigDecimal currentItemAmount, BigDecimal currentSubAmount) {
+        if (currentSubAmount == null || currentSubAmount.signum() <= 0) {
+            throw new ApiException(MerchantErrorCode.RETURN_APPLY_OVER_REFUND);
+        }
+        if (currentItemAmount == null || currentItemAmount.signum() < 0) {
+            throw new ApiException(MerchantErrorCode.RETURN_APPLY_OVER_REFUND);
+        }
+        if (exceeds(itemCap, itemUsed, currentItemAmount) || exceeds(subCap, subUsed, currentSubAmount)) {
+            throw new ApiException(MerchantErrorCode.RETURN_APPLY_OVER_REFUND);
+        }
+    }
+
     /** 校验累计退货数量不超过购买数量，且本次数量为正。 */
     public static void assertQuantityWithin(int purchasedQty, int usedQty, int currentQty) {
         if (currentQty <= 0 || usedQty < 0 || purchasedQty <= 0 || usedQty + currentQty > purchasedQty) {

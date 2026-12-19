@@ -65,4 +65,24 @@ class RefundQuotaGuardTest {
         assertThatThrownBy(() -> RefundQuotaGuard.assertQuantityWithin(2, 0, 0))
                 .isInstanceOf(ApiException.class);
     }
+
+    @Test
+    void freightOverloadSeparatesItemGoodsAmountFromSubOrderAmount() {
+        // 明细 20 商品 + 5 运费：明细上限只看商品 20；子单上限含运费 55
+        assertThatCode(() -> RefundQuotaGuard.assertWithin(
+                d("30.00"), d("0.00"), d("55.00"), d("30.00"), d("20.00"), d("25.00")))
+                .doesNotThrowAnyException();
+        // 明细商品金额超 30 拒绝
+        assertThatThrownBy(() -> RefundQuotaGuard.assertWithin(
+                d("30.00"), d("0.00"), d("55.00"), d("30.00"), d("31.00"), d("25.00")))
+                .isInstanceOf(ApiException.class);
+        // 子单含运费超上限拒绝
+        assertThatThrownBy(() -> RefundQuotaGuard.assertWithin(
+                d("30.00"), d("0.00"), d("55.00"), d("30.00"), d("20.00"), d("26.00")))
+                .isInstanceOf(ApiException.class);
+        // 商品金额为负拒绝
+        assertThatThrownBy(() -> RefundQuotaGuard.assertWithin(
+                d("30.00"), d("0.00"), d("55.00"), d("30.00"), d("-1.00"), d("25.00")))
+                .isInstanceOf(ApiException.class);
+    }
 }

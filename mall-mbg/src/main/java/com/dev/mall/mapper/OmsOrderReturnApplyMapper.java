@@ -30,4 +30,10 @@ public interface OmsOrderReturnApplyMapper {
 
     /** 按退款请求号查已有售后申请（B-MT5 P5-01 幂等）。 */
     OmsOrderReturnApply selectByRefundRequestNo(@Param("refundRequestNo") String refundRequestNo);
+
+    /** 整子单全退时给最后一笔成功退款补记运费（条件更新：仅未补过时生效，B-MT9-2a）。 */
+    int addFreightRefund(@Param("id") Long id, @Param("freightAmount") java.math.BigDecimal freightAmount);
+
+    /** 某子单全部售后申请（B-MT9-2a 全退运费复核用）。 */
+    List<OmsOrderReturnApply> selectBySubOrderId(@Param("subOrderId") Long subOrderId);
 }

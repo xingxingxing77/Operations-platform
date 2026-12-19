@@ -721,6 +721,19 @@
     LIMIT 1
     FOR UPDATE
   </select>
+  <update id="addFreightRefund">
+    UPDATE oms_order_return_apply
+    SET return_amount = return_amount + #{freightAmount,jdbcType=DECIMAL},
+        freight_refund_amount = #{freightAmount,jdbcType=DECIMAL}
+    WHERE id = #{id,jdbcType=BIGINT}
+      AND freight_refund_amount = 0
+  </update>
+  <select id="selectBySubOrderId" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" />
+    FROM oms_order_return_apply
+    WHERE sub_order_id = #{subOrderId,jdbcType=BIGINT}
+    ORDER BY id ASC
+  </select>
   <update id="updateByPrimaryKey" parameterType="com.dev.mall.model.OmsOrderReturnApply">
     update oms_order_return_apply
     set order_id = #{orderId,jdbcType=BIGINT},

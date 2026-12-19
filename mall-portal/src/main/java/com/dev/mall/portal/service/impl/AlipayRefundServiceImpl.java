@@ -73,6 +73,8 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
     private OmsOrderReturnApplyMapper returnApplyMapper;
     @Autowired
     private RefundSideEffectService refundSideEffectService;
+    @Autowired
+    private com.dev.mall.portal.service.SubOrderFreightRefundService subOrderFreightRefundService;
 
     /**
      * 规则 RF{orderReturnApplyId}-{序号}。当前实现只用 1 号，
@@ -119,6 +121,17 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
             Asserts.fail("退款金额超过订单实付金额");
         }
         if (context.getSubOrderId() != null) {
+            context = subOrderFreightRefundService.applyFullRefundFreightIfNeeded(applyId);
+            if (context == null) {
+                Asserts.fail("退货申请不存在");
+            }
+            amount = context.getReturnAmount();
+            if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+                Asserts.fail("退款金额非法");
+            }
+            if (context.getOrderPayAmount() != null && amount.compareTo(context.getOrderPayAmount()) > 0) {
+                Asserts.fail("退款金额超过订单实付金额");
+            }
             validateNewPathQuota(context, amount);
         }
         if (context.getRefundTradeNo() == null) {
@@ -227,13 +240,14 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
                 continue;
             }
             boolean sameItem = item.getId().equals(apply.getOrderItemId());
-            BigDecimal amt = apply.getReturnAmount() == null ? BigDecimal.ZERO : apply.getReturnAmount();
+            BigDecimal fullAmount = apply.getReturnAmount() == null ? BigDecimal.ZERO : apply.getReturnAmount();
+            BigDecimal freightPart = apply.getFreightRefundAmount() == null ? BigDecimal.ZERO : apply.getFreightRefundAmount();
             if (sameItem) {
-                usedItem = usedItem.add(amt);
+                usedItem = usedItem.add(fullAmount.subtract(freightPart));
                 usedQty += apply.getReturnQuantity() == null ? 0 : apply.getReturnQuantity();
             }
             if (sub.getId().equals(apply.getSubOrderId())) {
-                usedSub = usedSub.add(amt);
+                usedSub = usedSub.add(fullAmount);
             }
         }
         int currentQty = context.getReturnQuantity() == null ? 1 : context.getReturnQuantity();
@@ -249,10 +263,13 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
         if (subCap.signum() < 0) {
             subCap = BigDecimal.ZERO;
         }
+        BigDecimal freight = nvl(context.getFreightRefundAmount());
+        BigDecimal currentItemAmount = amount.subtract(freight);
+        BigDecimal currentSubCap = subCap.add(freight);
         RefundQuotaGuard.assertQuantityWithin(
                 item.getProductQuantity() == null ? 0 : item.getProductQuantity(),
                 usedQty, currentQty);
-        RefundQuotaGuard.assertWithin(itemCap, usedItem, subCap, usedSub, amount);
+        RefundQuotaGuard.assertWithin(itemCap, usedItem, currentSubCap, usedSub, currentItemAmount, amount);
     }
 
     private static BigDecimal nvl(BigDecimal v) {
