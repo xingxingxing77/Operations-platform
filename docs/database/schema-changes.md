@@ -1361,3 +1361,12 @@ SELECT realm, COUNT(*) FROM ums_menu GROUP BY realm; -- 执行后应看到平台
 | 残留 | 未匹配售后 9 条（id 18~26） | 9 | 9 | 对应订单 17/18/19 在 `oms_order_item` 无任何明细（源数据缺口），按规格不猜、留 NULL 并登记 |
 
 **真实执行与三栏验证（2026-12-18，`.qoder-tmp/mt8/backfill_real_result.json`）**：第一遍影响行数 `0/0/152/186/13/4/10`；第二遍 7 条语句全部 0 行、两次指纹全同（幂等）。结构栏：`ums_merchant` 9 列 / `ums_merchant_user` 9 列 / `oms_sub_order` 29 列 + `uk_parent_merchant`、`uk_sub_order_sn` 在位；`pms_product.merchant_id`、`oms_cart_item.merchant_id`、`oms_order_item.sub_order_id`、`oms_order_return_apply` 7 个新列、`ums_menu.realm` 均在位。数据栏：关键表 MD5 仅 `oms_order_item`、`oms_order_return_apply`、`oms_sub_order` 变化（其余 `pms_product/pms_sku_stock/oms_cart_item/oms_order/ums_member/ums_menu/sms_coupon/sms_coupon_history` 不变）；行数仅 `oms_sub_order` 3→155 变化。金额栏：153 个父单逐单核对六项（total/pay/freight/promotion/coupon/integration）差异 **0 行**；`legacy=1` 子单 152 = 存量父单数、无子单父单 0、孤儿明细 0、明细子单父单错配 0、重复 legacy 子单 0、售后挂错 0；9 条残留售后未挂明细见上（源订单无明细）。见 `.qoder-tmp/mt8/snapshot_real_before.json`、`snapshot_after.json`。
+
+## 2026-12-19 · B-MT9-5 商家结算菜单种子与契约夹具（DML，零 DDL）
+
+> 归属：B-MT9-5 前端两 realm 联调；本机原生 MySQL `8.0.40:3307 / mall`。执行前当场全量备份 `H:\mall-cloud-backup\daily\2026-12-19\mall-native-before-mt95-seed-fixture-20261219-215105.sql`（1,701,880 B / SHA-256 `8258e29a2d5bc41e1f88b92fdb78c60562a9d34645bcce1e9d45bcf3617e0b04` / 118 CREATE TABLE / `Dump completed` / exit 0）。
+
+| 脚本 | 类型 | 改了什么 | 结果 | 回滚 |
+|---|---|---|---|---|
+| `document/sql/seed-merchant-settlement-menus.sql` | DML 种子 | `ums_menu` 追加 6 条 `realm='merchant'` 结算菜单（merchantSettlement 结算总览 / merchantSettlementLedger 余额流水 / merchantSettlementDetail 子单结算明细 / merchantWithdrawal 提现管理 / merchantStatement 月结单 / merchantInvoice 发票管理，sort 7~12） | ✅ 已执行（rc=0；新增 id 35~40，商家菜单共 12 条；按 `(realm='merchant', name)` 判重，重复执行不新增） | `DELETE FROM ums_menu WHERE realm='merchant' AND name IN ('merchantSettlement','merchantSettlementLedger','merchantSettlementDetail','merchantWithdrawal','merchantStatement','merchantInvoice');` |
+| 契约联调夹具（脚本内联，未落文件） | DML 夹具 | `oms_settlement_config` 行 id=1（5%/2%/最低 1 元/configured=1）；9101 余额 100 与种子流水；9101/9102 月结单 2026-10（净服务费 10） | ✅ 已执行（rc=0；契约测试通过后库内留存 2 笔 9101 提现、1 张 9101 发票、3 份月结单、9101/9102/9103 余额与 SETTLE 流水，属测试数据，不参与结算扫描之外的业务判据） | 按 `merchant_id IN (9101,9102,9103)` 或 `biz_no LIKE 'CONTRACT-MT95%'` 清理对应行；D92 四步回滚时以本节备份恢复 |

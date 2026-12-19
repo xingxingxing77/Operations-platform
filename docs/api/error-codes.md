@@ -108,3 +108,16 @@
 | `RETURN_APPLY_ARBITRATION_EXPIRED` | 会员申诉或平台仲裁超过可配置时限（默认 48 小时，`mall.merchant.return-appeal-hours`） | 409（门户 `appeal` / 平台 `arbitrate`；body code 409） |
 | `SETTLEMENT_CONFIG_INVALID` | 结算配置非法：费率越界、生效两费率之和大于 1、最低提现额为负或小数位超限（B-MT9-1） | 400（`MerchantSettlementConfigServiceImpl`；平台面 body code 400） |
 | `SETTLEMENT_NOT_FOUND` | 平台面结算资源不存在（商家/提现/月结单/发票/结算记录；B-MT9-1 起） | 404（`MerchantSettlementConfigServiceImpl.requireMerchant` 等；平台面 body code 404） |
+| `SETTLEMENT_CONFIG_NOT_INITIALIZED` | 全局结算费率尚未显式配置（configured=0）时触发结算扫描（B-MT9-2b） | 409（`MerchantSettlementSweepService` / 平台面 body code 409） |
+| `SETTLEMENT_PARAM_INVALID` | 结算/月结单/发票参数缺失或非法（B-MT9-3/4） | 400（`SettlementErrorCode`；商家面 HTTP 400、平台面 body code 400） |
+| `WITHDRAWAL_AMOUNT_INVALID` | 提现金额非法、低于最低额、超过可用余额或欠款不可提（B-MT9-3） | 400（`MerchantWithdrawalService`） |
+| `WITHDRAWAL_STATUS_CONFLICT` | 提现当前状态不允许该操作（B-MT9-3） | 409（`MerchantWithdrawalService`） |
+| `WITHDRAWAL_DUPLICATE_REQUEST` | 同一 request_no 用于内容不一致的提现申请（B-MT9-3） | 409（`MerchantWithdrawalService`） |
+| `PAYOUT_CHANNEL_UNAVAILABLE` | 请求的打款通道未装配或不可用（B-MT9-3） | 400（`MerchantWithdrawalService`） |
+| `PAYOUT_VOUCHER_REQUIRED` | 线下打款未登记凭证或流水号（B-MT9-3） | 400（`MerchantWithdrawalService`） |
+| `STATEMENT_MONTH_INVALID` | 月结单月份格式非法（非 YYYY-MM；B-MT9-4） | 400（`MerchantStatementService` / `MerchantInvoiceService`） |
+| `STATEMENT_MONTH_NOT_CLOSED` | 尝试生成未结束月份的月结单（B-MT9-4） | 409（`MerchantStatementService`） |
+| `INVOICE_AMOUNT_ZERO` | 该月净佣金和服务费不大于 0，无票可开（B-MT9-4） | 400（`MerchantInvoiceService`） |
+| `INVOICE_ALREADY_EXISTS` | 同商家同月已有待开票或已开票申请（B-MT9-4） | 409（`MerchantInvoiceService`） |
+| `INVOICE_STATUS_CONFLICT` | 发票申请当前状态不允许该操作（B-MT9-4） | 409（`MerchantInvoiceService`） |
+| `INVOICE_NO_GENERATE_FAILED` | 发票申请单号连续撞唯一键生成失败（B-MT9-4） | 409（`MerchantInvoiceService`） |

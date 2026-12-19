@@ -525,6 +525,386 @@ paths:
                 $ref: '#/components/schemas/MerchantRateLogPage'
         '401': { description: 无平台登录态 }
         '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/run:
+    post:
+      summary: 手动触发结算/冲减扫描（P9-06；费率未配置返回 409 SETTLEMENT_CONFIG_NOT_INITIALIZED）
+      security: [ { PlatformBearer: [] } ]
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000 } }
+      responses:
+        '200': { description: 扫描结果（settledCount/reversedCount/skippedCount；失败时 body code 400/409） }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/balance/{merchantId}:
+    get:
+      summary: 查商家余额与有效费率（P9-07）
+      security: [ { PlatformBearer: [] } ]
+      parameters: [ { name: merchantId, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 余额与费率视图；商家不存在 body code 404 SETTLEMENT_NOT_FOUND }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/ledger:
+    get:
+      summary: 查商家余额流水（P9-08；merchantId 必填）
+      security: [ { PlatformBearer: [] } ]
+      parameters:
+        - { name: merchantId, in: query, required: true, schema: { type: integer, format: int64 } }
+        - { name: entryType, in: query, schema: { type: string } }
+        - { name: startTime, in: query, schema: { type: string } }
+        - { name: endTime, in: query, schema: { type: string } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 余额流水分页 }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/settlements:
+    get:
+      summary: 查子单结算记录（P9-09；可按商家/子单/时间筛选）
+      security: [ { PlatformBearer: [] } ]
+      parameters:
+        - { name: merchantId, in: query, schema: { type: integer, format: int64 } }
+        - { name: subOrderId, in: query, schema: { type: integer, format: int64 } }
+        - { name: startTime, in: query, schema: { type: string } }
+        - { name: endTime, in: query, schema: { type: string } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 子单结算记录分页 }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/withdrawal/list:
+    get:
+      summary: 平台提现列表（P9-10）
+      security: [ { PlatformBearer: [] } ]
+      parameters:
+        - { name: merchantId, in: query, schema: { type: integer, format: int64 } }
+        - { name: status, in: query, schema: { type: integer } }
+        - { name: startTime, in: query, schema: { type: string } }
+        - { name: endTime, in: query, schema: { type: string } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 提现分页 }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/withdrawal/{id}:
+    get:
+      summary: 平台提现详情（P9-11）
+      security: [ { PlatformBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 提现详情；不存在 body code 404 SETTLEMENT_NOT_FOUND }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/withdrawal/{id}/approve:
+    post:
+      summary: 提现审核通过（P9-12）
+      security: [ { PlatformBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                remark: { type: string }
+      responses:
+        '200': { description: 更新后的提现；状态冲突 body code 409 WITHDRAWAL_STATUS_CONFLICT }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/withdrawal/{id}/reject:
+    post:
+      summary: 提现审核拒绝并解冻（P9-13）
+      security: [ { PlatformBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                remark: { type: string }
+      responses:
+        '200': { description: 更新后的提现；状态冲突 body code 409 WITHDRAWAL_STATUS_CONFLICT }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/withdrawal/{id}/payout:
+    post:
+      summary: 提现打款（P9-14；offline 登记凭证 / local 本地模拟通道）
+      security: [ { PlatformBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                channel: { type: string, enum: [offline, local] }
+                voucher: { type: string }
+                remark: { type: string }
+      responses:
+        '200': { description: 更新后的提现；缺凭证 400 PAYOUT_VOUCHER_REQUIRED；通道不可用 400 PAYOUT_CHANNEL_UNAVAILABLE }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/statement/generate:
+    post:
+      summary: 生成月结单（P9-15；只允许已结束月份，merchantId 可空表示批量）
+      security: [ { PlatformBearer: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                month: { type: string, example: "2026-11" }
+                merchantId: { type: integer, format: int64 }
+      responses:
+        '200': { description: 生成的月结单列表；格式非法 body 400 STATEMENT_MONTH_INVALID；未结束月份 body 409 STATEMENT_MONTH_NOT_CLOSED }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/statement/list:
+    get:
+      summary: 平台月结单列表（P9-16；可按商家/月份筛选）
+      security: [ { PlatformBearer: [] } ]
+      parameters:
+        - { name: merchantId, in: query, schema: { type: integer, format: int64 } }
+        - { name: month, in: query, schema: { type: string } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 月结单分页 }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/statement/{id}:
+    get:
+      summary: 平台月结单详情（P9-17）
+      security: [ { PlatformBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 月结单详情；不存在 body code 404 SETTLEMENT_NOT_FOUND }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/invoice/list:
+    get:
+      summary: 平台发票申请列表（P9-18；可按商家/月份/状态筛选）
+      security: [ { PlatformBearer: [] } ]
+      parameters:
+        - { name: merchantId, in: query, schema: { type: integer, format: int64 } }
+        - { name: month, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: integer } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 发票申请分页 }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/invoice/{id}:
+    get:
+      summary: 平台发票申请详情（P9-19）
+      security: [ { PlatformBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 发票申请详情；不存在 body code 404 SETTLEMENT_NOT_FOUND }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/invoice/{id}/issue:
+    post:
+      summary: 登记开票（P9-20；仅待开票可处理）
+      security: [ { PlatformBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invoiceCode, invoiceNumber]
+              properties:
+                invoiceCode: { type: string }
+                invoiceNumber: { type: string }
+                invoiceFileUrl: { type: string }
+                remark: { type: string }
+      responses:
+        '200': { description: 更新后的发票申请；状态冲突 body code 409 INVOICE_STATUS_CONFLICT }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-admin/merchant/settlement/invoice/{id}/reject:
+    post:
+      summary: 拒绝开票（P9-21；仅待开票可处理）
+      security: [ { PlatformBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                remark: { type: string }
+      responses:
+        '200': { description: 更新后的发票申请；状态冲突 body code 409 INVOICE_STATUS_CONFLICT }
+        '401': { description: 无平台登录态 }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/balance:
+    get:
+      summary: 商家余额与有效费率（M9-01）
+      security: [ { MerchantBearer: [] } ]
+      responses:
+        '200': { description: 余额与费率视图（无余额行按 0 展示） }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/ledger:
+    get:
+      summary: 商家余额流水分页（M9-02）
+      security: [ { MerchantBearer: [] } ]
+      parameters:
+        - { name: entryType, in: query, schema: { type: string } }
+        - { name: startTime, in: query, schema: { type: string } }
+        - { name: endTime, in: query, schema: { type: string } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 余额流水分页（仅当前商家） }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/settlements:
+    get:
+      summary: 商家子单结算记录分页（M9-03）
+      security: [ { MerchantBearer: [] } ]
+      parameters:
+        - { name: subOrderId, in: query, schema: { type: integer, format: int64 } }
+        - { name: startTime, in: query, schema: { type: string } }
+        - { name: endTime, in: query, schema: { type: string } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 子单结算记录分页（仅当前商家） }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/withdrawal/apply:
+    post:
+      summary: 申请提现（M9-04）
+      security: [ { MerchantBearer: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: number, format: double }
+                requestNo: { type: string }
+                remark: { type: string }
+      responses:
+        '200': { description: 提现申请；金额非法 400 WITHDRAWAL_AMOUNT_INVALID；同请求号异额 409 WITHDRAWAL_DUPLICATE_REQUEST }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/withdrawal/list:
+    get:
+      summary: 商家提现列表（M9-05）
+      security: [ { MerchantBearer: [] } ]
+      parameters:
+        - { name: status, in: query, schema: { type: integer } }
+        - { name: startTime, in: query, schema: { type: string } }
+        - { name: endTime, in: query, schema: { type: string } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 提现分页（仅当前商家） }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/withdrawal/{id}:
+    get:
+      summary: 商家提现详情（M9-06；非当前商家 404）
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 提现详情 }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND（不存在或不属于当前商家） }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/withdrawal/{id}/cancel:
+    post:
+      summary: 取消待审核提现（M9-07）
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 更新后的提现；状态冲突 409 WITHDRAWAL_STATUS_CONFLICT }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/statement/list:
+    get:
+      summary: 商家月结单列表（M9-08）
+      security: [ { MerchantBearer: [] } ]
+      parameters:
+        - { name: month, in: query, schema: { type: string } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 月结单分页（仅当前商家） }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/statement/{id}:
+    get:
+      summary: 商家月结单详情（M9-09；非当前商家 404）
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 月结单详情 }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/invoice/apply:
+    post:
+      summary: 申请开票（M9-10）
+      security: [ { MerchantBearer: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [statementId, title]
+              properties:
+                statementId: { type: integer, format: int64 }
+                title: { type: string }
+                taxNo: { type: string }
+      responses:
+        '200': { description: 发票申请；净服务费≤0 400 INVOICE_AMOUNT_ZERO；同月已有待开/已开 409 INVOICE_ALREADY_EXISTS }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND（月结单不存在或不属于当前商家） }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/invoice/list:
+    get:
+      summary: 商家发票申请列表（M9-11）
+      security: [ { MerchantBearer: [] } ]
+      parameters:
+        - { name: month, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: integer } }
+        - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        '200': { description: 发票申请分页（仅当前商家） }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
+  /mall-merchant/merchant/settlement/invoice/{id}:
+    get:
+      summary: 商家发票申请详情（M9-12；非当前商家 404）
+      security: [ { MerchantBearer: [] } ]
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer, format: int64 } } ]
+      responses:
+        '200': { description: 发票申请详情 }
+        '404': { description: MERCHANT_RESOURCE_NOT_FOUND }
+        '401': { description: MERCHANT_UNAUTHENTICATED }
+        '403': { description: MERCHANT_REALM_FORBIDDEN }
 components:
   securitySchemes:
     MerchantBearer:
@@ -706,6 +1086,123 @@ components:
         operator: { type: string }
         remark: { type: string }
         createTime: { type: string, format: date-time }
+    SettlementBalanceView:
+      type: object
+      properties:
+        merchantId: { type: integer, format: int64 }
+        availableAmount: { type: number, format: double }
+        frozenAmount: { type: number, format: double }
+        totalSettledAmount: { type: number, format: double }
+        totalReversedAmount: { type: number, format: double }
+        totalWithdrawnAmount: { type: number, format: double }
+        commissionRate: { type: number, format: double, nullable: true }
+        serviceFeeRate: { type: number, format: double, nullable: true }
+        effectiveCommissionRate: { type: number, format: double }
+        effectiveServiceFeeRate: { type: number, format: double }
+        defaultCommissionRate: { type: number, format: double }
+        defaultServiceFeeRate: { type: number, format: double }
+        minWithdrawalAmount: { type: number, format: double }
+    MerchantBalanceLedger:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        merchantId: { type: integer, format: int64 }
+        entryType: { type: string }
+        bizNo: { type: string }
+        subOrderId: { type: integer, format: int64, nullable: true }
+        returnApplyId: { type: integer, format: int64, nullable: true }
+        withdrawalId: { type: integer, format: int64, nullable: true }
+        amount: { type: number, format: double }
+        frozenChange: { type: number, format: double }
+        availableAfter: { type: number, format: double }
+        frozenAfter: { type: number, format: double }
+        grossAmount: { type: number, format: double, nullable: true }
+        commissionAmount: { type: number, format: double, nullable: true }
+        serviceFeeAmount: { type: number, format: double, nullable: true }
+        remark: { type: string }
+        createTime: { type: string, format: date-time }
+    MerchantSettlementRecord:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        subOrderId: { type: integer, format: int64 }
+        parentOrderId: { type: integer, format: int64 }
+        merchantId: { type: integer, format: int64 }
+        merchantGrossAmount: { type: number, format: double }
+        goodsBaseAmount: { type: number, format: double }
+        commissionRate: { type: number, format: double }
+        commissionAmount: { type: number, format: double }
+        serviceFeeRate: { type: number, format: double }
+        serviceFeeAmount: { type: number, format: double }
+        settledAmount: { type: number, format: double }
+        reversedGrossAmount: { type: number, format: double }
+        reversedCommissionAmount: { type: number, format: double }
+        reversedServiceFeeAmount: { type: number, format: double }
+        reversedNetAmount: { type: number, format: double }
+        status: { type: integer, description: 1已结算 2已全额冲回 3无可结算金额 }
+        settledAt: { type: string, format: date-time }
+    MerchantWithdrawal:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        withdrawalNo: { type: string }
+        merchantId: { type: integer, format: int64 }
+        amount: { type: number, format: double }
+        status: { type: integer, description: 0待审核 1审核通过待打款 2已打款 3已拒绝 4已取消 }
+        requestNo: { type: string }
+        applyRemark: { type: string }
+        reviewBy: { type: string }
+        reviewTime: { type: string, format: date-time }
+        reviewRemark: { type: string }
+        payoutChannel: { type: string }
+        payoutTradeNo: { type: string }
+        payoutVoucher: { type: string }
+        payoutBy: { type: string }
+        payoutTime: { type: string, format: date-time }
+        lastError: { type: string }
+        createTime: { type: string, format: date-time }
+    MerchantStatement:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        merchantId: { type: integer, format: int64 }
+        statementMonth: { type: string }
+        openingAvailable: { type: number, format: double }
+        openingFrozen: { type: number, format: double }
+        settledGross: { type: number, format: double }
+        settledCommission: { type: number, format: double }
+        settledServiceFee: { type: number, format: double }
+        settledNet: { type: number, format: double }
+        refundReversalGross: { type: number, format: double }
+        refundReversalCommission: { type: number, format: double }
+        refundReversalServiceFee: { type: number, format: double }
+        refundReversalNet: { type: number, format: double }
+        withdrawalAmount: { type: number, format: double }
+        withdrawalCount: { type: integer }
+        netServiceCharge: { type: number, format: double }
+        closingAvailable: { type: number, format: double }
+        closingFrozen: { type: number, format: double }
+        generatedAt: { type: string, format: date-time }
+    MerchantInvoice:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        invoiceNo: { type: string }
+        merchantId: { type: integer, format: int64 }
+        statementId: { type: integer, format: int64 }
+        statementMonth: { type: string }
+        invoiceType: { type: string }
+        amount: { type: number, format: double }
+        title: { type: string }
+        taxNo: { type: string }
+        status: { type: integer, description: 0待开票 1已开票 2已拒绝 }
+        invoiceCode: { type: string }
+        invoiceNumber: { type: string }
+        invoiceFileUrl: { type: string }
+        applyTime: { type: string, format: date-time }
+        handleBy: { type: string }
+        handleTime: { type: string, format: date-time }
+        handleRemark: { type: string }
     CommonResult:
       type: object
       properties:
