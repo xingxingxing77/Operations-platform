@@ -1,6 +1,7 @@
 package com.dev.mall.model;
 
 import java.io.Serializable;
+import java.math.BigDecimal;
 import java.util.Date;
 
 /**
@@ -23,6 +24,12 @@ public class UmsMerchant implements Serializable {
     private Integer status;
 
     private String settleAccount;
+
+    /** 单商家佣金率覆盖；NULL=用全局默认（B-MT9）。 */
+    private BigDecimal commissionRate;
+
+    /** 单商家服务费率覆盖；NULL=用全局默认（B-MT9）。 */
+    private BigDecimal serviceFeeRate;
 
     private Date createTime;
 
@@ -84,6 +91,22 @@ public class UmsMerchant implements Serializable {
 
     public void setSettleAccount(String settleAccount) {
         this.settleAccount = settleAccount;
+    }
+
+    public BigDecimal getCommissionRate() {
+        return commissionRate;
+    }
+
+    public void setCommissionRate(BigDecimal commissionRate) {
+        this.commissionRate = commissionRate;
+    }
+
+    public BigDecimal getServiceFeeRate() {
+        return serviceFeeRate;
+    }
+
+    public void setServiceFeeRate(BigDecimal serviceFeeRate) {
+        this.serviceFeeRate = serviceFeeRate;
     }
 
     public Date getCreateTime() {

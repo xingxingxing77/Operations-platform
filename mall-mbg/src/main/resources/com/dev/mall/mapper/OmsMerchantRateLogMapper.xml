@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.mapper.OmsMerchantRateLogMapper">
+  <resultMap id="BaseResultMap" type="com.dev.mall.model.OmsMerchantRateLog">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="merchant_id" jdbcType="BIGINT" property="merchantId" />
+    <result column="commission_rate" jdbcType="DECIMAL" property="commissionRate" />
+    <result column="service_fee_rate" jdbcType="DECIMAL" property="serviceFeeRate" />
+    <result column="operator" jdbcType="VARCHAR" property="operator" />
+    <result column="remark" jdbcType="VARCHAR" property="remark" />
+    <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
+  </resultMap>
+  <sql id="Base_Column_List">
+    id, merchant_id, commission_rate, service_fee_rate, operator, remark, create_time
+  </sql>
+  <insert id="insert" parameterType="com.dev.mall.model.OmsMerchantRateLog" useGeneratedKeys="true" keyProperty="id">
+    INSERT INTO oms_merchant_rate_log (id, merchant_id, commission_rate, service_fee_rate, operator, remark, create_time) VALUES (#{id,jdbcType=BIGINT}, #{merchantId,jdbcType=BIGINT}, #{commissionRate,jdbcType=DECIMAL}, #{serviceFeeRate,jdbcType=DECIMAL}, #{operator,jdbcType=VARCHAR}, #{remark,jdbcType=VARCHAR}, #{createTime,jdbcType=TIMESTAMP})
+  </insert>
+  <select id="selectByPrimaryKey" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List"/> FROM oms_merchant_rate_log WHERE id = #{id,jdbcType=BIGINT}
+  </select>
+  <select id="selectList" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List"/> FROM oms_merchant_rate_log <where><if test="merchantId != null">AND merchant_id = #{merchantId,jdbcType=BIGINT}</if></where> ORDER BY create_time DESC, id DESC
+  </select>
+</mapper>

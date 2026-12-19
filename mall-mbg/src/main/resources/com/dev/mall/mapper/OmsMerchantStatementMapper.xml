@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.mapper.OmsMerchantStatementMapper">
+  <resultMap id="BaseResultMap" type="com.dev.mall.model.OmsMerchantStatement">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="merchant_id" jdbcType="BIGINT" property="merchantId" />
+    <result column="statement_month" jdbcType="VARCHAR" property="statementMonth" />
+    <result column="opening_available" jdbcType="DECIMAL" property="openingAvailable" />
+    <result column="opening_frozen" jdbcType="DECIMAL" property="openingFrozen" />
+    <result column="settled_gross" jdbcType="DECIMAL" property="settledGross" />
+    <result column="settled_commission" jdbcType="DECIMAL" property="settledCommission" />
+    <result column="settled_service_fee" jdbcType="DECIMAL" property="settledServiceFee" />
+    <result column="settled_net" jdbcType="DECIMAL" property="settledNet" />
+    <result column="refund_reversal_gross" jdbcType="DECIMAL" property="refundReversalGross" />
+    <result column="refund_reversal_commission" jdbcType="DECIMAL" property="refundReversalCommission" />
+    <result column="refund_reversal_service_fee" jdbcType="DECIMAL" property="refundReversalServiceFee" />
+    <result column="refund_reversal_net" jdbcType="DECIMAL" property="refundReversalNet" />
+    <result column="withdrawal_amount" jdbcType="DECIMAL" property="withdrawalAmount" />
+    <result column="withdrawal_count" jdbcType="INTEGER" property="withdrawalCount" />
+    <result column="net_service_charge" jdbcType="DECIMAL" property="netServiceCharge" />
+    <result column="closing_available" jdbcType="DECIMAL" property="closingAvailable" />
+    <result column="closing_frozen" jdbcType="DECIMAL" property="closingFrozen" />
+    <result column="generated_at" jdbcType="TIMESTAMP" property="generatedAt" />
+    <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
+    <result column="update_time" jdbcType="TIMESTAMP" property="updateTime" />
+  </resultMap>
+  <sql id="Base_Column_List">
+    id, merchant_id, statement_month, opening_available, opening_frozen, settled_gross, settled_commission, settled_service_fee, settled_net, refund_reversal_gross, refund_reversal_commission, refund_reversal_service_fee, refund_reversal_net, withdrawal_amount, withdrawal_count, net_service_charge, closing_available, closing_frozen, generated_at, create_time, update_time
+  </sql>
+  <insert id="insert" parameterType="com.dev.mall.model.OmsMerchantStatement" useGeneratedKeys="true" keyProperty="id">
+    INSERT INTO oms_merchant_statement (id, merchant_id, statement_month, opening_available, opening_frozen, settled_gross, settled_commission, settled_service_fee, settled_net, refund_reversal_gross, refund_reversal_commission, refund_reversal_service_fee, refund_reversal_net, withdrawal_amount, withdrawal_count, net_service_charge, closing_available, closing_frozen, generated_at, create_time, update_time) VALUES (#{id,jdbcType=BIGINT}, #{merchantId,jdbcType=BIGINT}, #{statementMonth,jdbcType=VARCHAR}, #{openingAvailable,jdbcType=DECIMAL}, #{openingFrozen,jdbcType=DECIMAL}, #{settledGross,jdbcType=DECIMAL}, #{settledCommission,jdbcType=DECIMAL}, #{settledServiceFee,jdbcType=DECIMAL}, #{settledNet,jdbcType=DECIMAL}, #{refundReversalGross,jdbcType=DECIMAL}, #{refundReversalCommission,jdbcType=DECIMAL}, #{refundReversalServiceFee,jdbcType=DECIMAL}, #{refundReversalNet,jdbcType=DECIMAL}, #{withdrawalAmount,jdbcType=DECIMAL}, #{withdrawalCount,jdbcType=INTEGER}, #{netServiceCharge,jdbcType=DECIMAL}, #{closingAvailable,jdbcType=DECIMAL}, #{closingFrozen,jdbcType=DECIMAL}, #{generatedAt,jdbcType=TIMESTAMP}, #{createTime,jdbcType=TIMESTAMP}, #{updateTime,jdbcType=TIMESTAMP})
+  </insert>
+  <select id="selectByPrimaryKey" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List"/> FROM oms_merchant_statement WHERE id = #{id,jdbcType=BIGINT}
+  </select>
+</mapper>

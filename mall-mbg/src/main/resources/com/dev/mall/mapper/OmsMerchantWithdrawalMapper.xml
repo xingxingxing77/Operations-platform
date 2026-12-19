@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.mapper.OmsMerchantWithdrawalMapper">
+  <resultMap id="BaseResultMap" type="com.dev.mall.model.OmsMerchantWithdrawal">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="withdrawal_no" jdbcType="VARCHAR" property="withdrawalNo" />
+    <result column="merchant_id" jdbcType="BIGINT" property="merchantId" />
+    <result column="amount" jdbcType="DECIMAL" property="amount" />
+    <result column="status" jdbcType="TINYINT" property="status" />
+    <result column="request_no" jdbcType="VARCHAR" property="requestNo" />
+    <result column="apply_remark" jdbcType="VARCHAR" property="applyRemark" />
+    <result column="review_by" jdbcType="VARCHAR" property="reviewBy" />
+    <result column="review_time" jdbcType="TIMESTAMP" property="reviewTime" />
+    <result column="review_remark" jdbcType="VARCHAR" property="reviewRemark" />
+    <result column="payout_channel" jdbcType="VARCHAR" property="payoutChannel" />
+    <result column="payout_trade_no" jdbcType="VARCHAR" property="payoutTradeNo" />
+    <result column="payout_voucher" jdbcType="VARCHAR" property="payoutVoucher" />
+    <result column="payout_by" jdbcType="VARCHAR" property="payoutBy" />
+    <result column="payout_time" jdbcType="TIMESTAMP" property="payoutTime" />
+    <result column="last_error" jdbcType="VARCHAR" property="lastError" />
+    <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
+    <result column="update_time" jdbcType="TIMESTAMP" property="updateTime" />
+  </resultMap>
+  <sql id="Base_Column_List">
+    id, withdrawal_no, merchant_id, amount, status, request_no, apply_remark, review_by, review_time, review_remark, payout_channel, payout_trade_no, payout_voucher, payout_by, payout_time, last_error, create_time, update_time
+  </sql>
+  <insert id="insert" parameterType="com.dev.mall.model.OmsMerchantWithdrawal" useGeneratedKeys="true" keyProperty="id">
+    INSERT INTO oms_merchant_withdrawal (id, withdrawal_no, merchant_id, amount, status, request_no, apply_remark, review_by, review_time, review_remark, payout_channel, payout_trade_no, payout_voucher, payout_by, payout_time, last_error, create_time, update_time) VALUES (#{id,jdbcType=BIGINT}, #{withdrawalNo,jdbcType=VARCHAR}, #{merchantId,jdbcType=BIGINT}, #{amount,jdbcType=DECIMAL}, #{status,jdbcType=TINYINT}, #{requestNo,jdbcType=VARCHAR}, #{applyRemark,jdbcType=VARCHAR}, #{reviewBy,jdbcType=VARCHAR}, #{reviewTime,jdbcType=TIMESTAMP}, #{reviewRemark,jdbcType=VARCHAR}, #{payoutChannel,jdbcType=VARCHAR}, #{payoutTradeNo,jdbcType=VARCHAR}, #{payoutVoucher,jdbcType=VARCHAR}, #{payoutBy,jdbcType=VARCHAR}, #{payoutTime,jdbcType=TIMESTAMP}, #{lastError,jdbcType=VARCHAR}, #{createTime,jdbcType=TIMESTAMP}, #{updateTime,jdbcType=TIMESTAMP})
+  </insert>
+  <select id="selectByPrimaryKey" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List"/> FROM oms_merchant_withdrawal WHERE id = #{id,jdbcType=BIGINT}
+  </select>
+</mapper>

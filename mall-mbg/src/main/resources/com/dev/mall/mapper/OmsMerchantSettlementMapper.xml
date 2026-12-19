@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.mapper.OmsMerchantSettlementMapper">
+  <resultMap id="BaseResultMap" type="com.dev.mall.model.OmsMerchantSettlement">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="sub_order_id" jdbcType="BIGINT" property="subOrderId" />
+    <result column="parent_order_id" jdbcType="BIGINT" property="parentOrderId" />
+    <result column="merchant_id" jdbcType="BIGINT" property="merchantId" />
+    <result column="merchant_gross_amount" jdbcType="DECIMAL" property="merchantGrossAmount" />
+    <result column="goods_base_amount" jdbcType="DECIMAL" property="goodsBaseAmount" />
+    <result column="commission_rate" jdbcType="DECIMAL" property="commissionRate" />
+    <result column="commission_amount" jdbcType="DECIMAL" property="commissionAmount" />
+    <result column="service_fee_rate" jdbcType="DECIMAL" property="serviceFeeRate" />
+    <result column="service_fee_amount" jdbcType="DECIMAL" property="serviceFeeAmount" />
+    <result column="settled_amount" jdbcType="DECIMAL" property="settledAmount" />
+    <result column="reversed_gross_amount" jdbcType="DECIMAL" property="reversedGrossAmount" />
+    <result column="reversed_commission_amount" jdbcType="DECIMAL" property="reversedCommissionAmount" />
+    <result column="reversed_service_fee_amount" jdbcType="DECIMAL" property="reversedServiceFeeAmount" />
+    <result column="reversed_net_amount" jdbcType="DECIMAL" property="reversedNetAmount" />
+    <result column="status" jdbcType="TINYINT" property="status" />
+    <result column="settled_at" jdbcType="TIMESTAMP" property="settledAt" />
+    <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
+    <result column="update_time" jdbcType="TIMESTAMP" property="updateTime" />
+  </resultMap>
+  <sql id="Base_Column_List">
+    id, sub_order_id, parent_order_id, merchant_id, merchant_gross_amount, goods_base_amount, commission_rate, commission_amount, service_fee_rate, service_fee_amount, settled_amount, reversed_gross_amount, reversed_commission_amount, reversed_service_fee_amount, reversed_net_amount, status, settled_at, create_time, update_time
+  </sql>
+  <insert id="insert" parameterType="com.dev.mall.model.OmsMerchantSettlement" useGeneratedKeys="true" keyProperty="id">
+    INSERT INTO oms_merchant_settlement (id, sub_order_id, parent_order_id, merchant_id, merchant_gross_amount, goods_base_amount, commission_rate, commission_amount, service_fee_rate, service_fee_amount, settled_amount, reversed_gross_amount, reversed_commission_amount, reversed_service_fee_amount, reversed_net_amount, status, settled_at, create_time, update_time) VALUES (#{id,jdbcType=BIGINT}, #{subOrderId,jdbcType=BIGINT}, #{parentOrderId,jdbcType=BIGINT}, #{merchantId,jdbcType=BIGINT}, #{merchantGrossAmount,jdbcType=DECIMAL}, #{goodsBaseAmount,jdbcType=DECIMAL}, #{commissionRate,jdbcType=DECIMAL}, #{commissionAmount,jdbcType=DECIMAL}, #{serviceFeeRate,jdbcType=DECIMAL}, #{serviceFeeAmount,jdbcType=DECIMAL}, #{settledAmount,jdbcType=DECIMAL}, #{reversedGrossAmount,jdbcType=DECIMAL}, #{reversedCommissionAmount,jdbcType=DECIMAL}, #{reversedServiceFeeAmount,jdbcType=DECIMAL}, #{reversedNetAmount,jdbcType=DECIMAL}, #{status,jdbcType=TINYINT}, #{settledAt,jdbcType=TIMESTAMP}, #{createTime,jdbcType=TIMESTAMP}, #{updateTime,jdbcType=TIMESTAMP})
+  </insert>
+  <select id="selectByPrimaryKey" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List"/> FROM oms_merchant_settlement WHERE id = #{id,jdbcType=BIGINT}
+  </select>
+  <select id="selectBySubOrderId" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List"/> FROM oms_merchant_settlement WHERE sub_order_id = #{subOrderId,jdbcType=BIGINT}
+  </select>
+</mapper>

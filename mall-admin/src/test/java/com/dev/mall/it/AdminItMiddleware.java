@@ -80,7 +80,11 @@ final class AdminItMiddleware {
             // B-MT1：商家两表 ums_merchant / ums_merchant_user + ums_menu.realm（+2 表，见 EXPECTED_TABLES）
             "upgrade-merchant-mt1.sql",
             // B-MT6：商家操作审计日志 ums_merchant_audit_log（+1 表，见 EXPECTED_TABLES）
-            "upgrade-merchant-mt6.sql");
+            "upgrade-merchant-mt6.sql",
+            // B-MT9-1：结算/佣金/提现 9 表 + ums_merchant 费率覆盖两列（+9 表，见 EXPECTED_TABLES）
+            "upgrade-merchant-mt9-settlement.sql",
+            // B-MT9-1：oms_order_return_apply.freight_refund_amount（只改列，不加表数）
+            "upgrade-merchant-mt9-return-freight.sql");
 
     /**
      * 灌完全部脚本后的期望表数（含视图）。三个模块各自的夹具不一样，期望值也各自独立：
@@ -94,8 +98,9 @@ final class AdminItMiddleware {
      * 2026-12-15 B-MT1：`upgrade-merchant-mt1.sql` 建 ums_merchant / ums_merchant_user 两表（+2）⇒ 107；
      *   `ums_menu.realm` 是改表不加表数。
      * 2026-12-17 B-MT6：`upgrade-merchant-mt6.sql` 建 ums_merchant_audit_log（+1）⇒ 110。
+     * 2026-12-19 B-MT9-1：`upgrade-merchant-mt9-settlement.sql` 建 9 张结算表（+9）⇒ 119；return-freight 只改列不加表数。
      */
-    private static final int EXPECTED_TABLES = 110;  // 改脚本清单必须同步这个数（沿革见上面逐批台账与 mall-portal 同名清单）
+    private static final int EXPECTED_TABLES = 119;  // 改脚本清单必须同步这个数（沿革见上面逐批台账与 mall-portal 同名清单）
 
     private static volatile boolean started;
 

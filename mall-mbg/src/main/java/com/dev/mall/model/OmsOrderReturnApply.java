@@ -29,6 +29,9 @@ public class OmsOrderReturnApply implements Serializable {
     @Schema(title = "退款金额")
     private BigDecimal returnAmount;
 
+    @Schema(title = "本次退款中包含的运费（退款执行时复核为最后一笔凑齐全退的那一笔；创建售后时为 0）")
+    private BigDecimal freightRefundAmount;
+
     @Schema(title = "退货人姓名")
     private String returnName;
 
@@ -186,6 +189,14 @@ public class OmsOrderReturnApply implements Serializable {
 
     public void setReturnAmount(BigDecimal returnAmount) {
         this.returnAmount = returnAmount;
+    }
+
+    public BigDecimal getFreightRefundAmount() {
+        return freightRefundAmount;
+    }
+
+    public void setFreightRefundAmount(BigDecimal freightRefundAmount) {
+        this.freightRefundAmount = freightRefundAmount;
     }
 
     public String getReturnName() {
@@ -450,6 +461,7 @@ public class OmsOrderReturnApply implements Serializable {
         sb.append(", createTime=").append(createTime);
         sb.append(", memberUsername=").append(memberUsername);
         sb.append(", returnAmount=").append(returnAmount);
+        sb.append(", freightRefundAmount=").append(freightRefundAmount);
         sb.append(", returnName=").append(returnName);
         sb.append(", returnPhone=").append(returnPhone);
         sb.append(", status=").append(status);

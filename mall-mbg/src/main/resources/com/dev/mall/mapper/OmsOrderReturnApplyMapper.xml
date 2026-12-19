@@ -10,6 +10,7 @@
     <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
     <result column="member_username" jdbcType="VARCHAR" property="memberUsername" />
     <result column="return_amount" jdbcType="DECIMAL" property="returnAmount" />
+    <result column="freight_refund_amount" jdbcType="DECIMAL" property="freightRefundAmount" />
     <result column="return_name" jdbcType="VARCHAR" property="returnName" />
     <result column="return_phone" jdbcType="VARCHAR" property="returnPhone" />
     <result column="status" jdbcType="INTEGER" property="status" />
@@ -102,7 +103,7 @@
   </sql>
   <sql id="Base_Column_List">
     id, order_id, company_address_id, product_id, order_sn, create_time, member_username, 
-    return_amount, return_name, return_phone, status, handle_time, product_pic, product_name, 
+    return_amount, freight_refund_amount, return_name, return_phone, status, handle_time, product_pic, product_name, 
     product_brand, product_attr, product_count, product_price, product_real_price, reason, 
     description, proof_pics, handle_note, handle_man, receive_man, receive_time, receive_note,
     company, company_no,
@@ -144,7 +145,7 @@
     </selectKey>
     insert into oms_order_return_apply (order_id, company_address_id, product_id, 
       order_sn, create_time, member_username, 
-      return_amount, return_name, return_phone, 
+      return_amount, freight_refund_amount, return_name, return_phone, 
       status, handle_time, product_pic, 
       product_name, product_brand, product_attr, 
       product_count, product_price, product_real_price, 
@@ -155,7 +156,7 @@
       sub_order_id, merchant_id, order_item_id, return_quantity, refund_request_no, appeal_time, arbitrate_result, refund_trade_no, refund_amount, refund_status)
     values (#{orderId,jdbcType=BIGINT}, #{companyAddressId,jdbcType=BIGINT}, #{productId,jdbcType=BIGINT}, 
       #{orderSn,jdbcType=VARCHAR}, #{createTime,jdbcType=TIMESTAMP}, #{memberUsername,jdbcType=VARCHAR}, 
-      #{returnAmount,jdbcType=DECIMAL}, #{returnName,jdbcType=VARCHAR}, #{returnPhone,jdbcType=VARCHAR}, 
+      #{returnAmount,jdbcType=DECIMAL}, #{freightRefundAmount,jdbcType=DECIMAL}, #{returnName,jdbcType=VARCHAR}, #{returnPhone,jdbcType=VARCHAR}, 
       #{status,jdbcType=INTEGER}, #{handleTime,jdbcType=TIMESTAMP}, #{productPic,jdbcType=VARCHAR}, 
       #{productName,jdbcType=VARCHAR}, #{productBrand,jdbcType=VARCHAR}, #{productAttr,jdbcType=VARCHAR}, 
       #{productCount,jdbcType=INTEGER}, #{productPrice,jdbcType=DECIMAL}, #{productRealPrice,jdbcType=DECIMAL}, 
@@ -200,6 +201,9 @@
       </if>
       <if test="returnAmount != null">
         return_amount,
+      </if>
+      <if test="freightRefundAmount != null">
+        freight_refund_amount,
       </if>
       <if test="returnName != null">
         return_name,
@@ -294,36 +298,6 @@
       <if test="refundStatus != null">
         refund_status,
       </if>
-      <if test="subOrderId != null">
-        #{subOrderId,jdbcType=BIGINT},
-      </if>
-      <if test="merchantId != null">
-        #{merchantId,jdbcType=BIGINT},
-      </if>
-      <if test="orderItemId != null">
-        #{orderItemId,jdbcType=BIGINT},
-      </if>
-      <if test="returnQuantity != null">
-        #{returnQuantity,jdbcType=INTEGER},
-      </if>
-      <if test="refundRequestNo != null">
-        #{refundRequestNo,jdbcType=VARCHAR},
-      </if>
-      <if test="appealTime != null">
-        #{appealTime,jdbcType=TIMESTAMP},
-      </if>
-      <if test="arbitrateResult != null">
-        #{arbitrateResult,jdbcType=VARCHAR},
-      </if>
-      <if test="refundTradeNo != null">
-        #{refundTradeNo,jdbcType=VARCHAR},
-      </if>
-      <if test="refundAmount != null">
-        #{refundAmount,jdbcType=DECIMAL},
-      </if>
-      <if test="refundStatus != null">
-        #{refundStatus,jdbcType=INTEGER},
-      </if>
     </trim>
     <trim prefix="values (" suffix=")" suffixOverrides=",">
       <if test="orderId != null">
@@ -346,6 +320,9 @@
       </if>
       <if test="returnAmount != null">
         #{returnAmount,jdbcType=DECIMAL},
+      </if>
+      <if test="freightRefundAmount != null">
+        #{freightRefundAmount,jdbcType=DECIMAL},
       </if>
       <if test="returnName != null">
         #{returnName,jdbcType=VARCHAR},
@@ -410,6 +387,36 @@
       <if test="companyNo != null">
         #{companyNo,jdbcType=VARCHAR},
       </if>
+      <if test="subOrderId != null">
+        #{subOrderId,jdbcType=BIGINT},
+      </if>
+      <if test="merchantId != null">
+        #{merchantId,jdbcType=BIGINT},
+      </if>
+      <if test="orderItemId != null">
+        #{orderItemId,jdbcType=BIGINT},
+      </if>
+      <if test="returnQuantity != null">
+        #{returnQuantity,jdbcType=INTEGER},
+      </if>
+      <if test="refundRequestNo != null">
+        #{refundRequestNo,jdbcType=VARCHAR},
+      </if>
+      <if test="appealTime != null">
+        #{appealTime,jdbcType=TIMESTAMP},
+      </if>
+      <if test="arbitrateResult != null">
+        #{arbitrateResult,jdbcType=VARCHAR},
+      </if>
+      <if test="refundTradeNo != null">
+        #{refundTradeNo,jdbcType=VARCHAR},
+      </if>
+      <if test="refundAmount != null">
+        #{refundAmount,jdbcType=DECIMAL},
+      </if>
+      <if test="refundStatus != null">
+        #{refundStatus,jdbcType=INTEGER},
+      </if>
     </trim>
   </insert>
   <select id="countByExample" parameterType="com.dev.mall.model.OmsOrderReturnApplyExample" resultType="java.lang.Long">
@@ -444,6 +451,9 @@
       </if>
       <if test="row.returnAmount != null">
         return_amount = #{row.returnAmount,jdbcType=DECIMAL},
+      </if>
+      <if test="row.freightRefundAmount != null">
+        freight_refund_amount = #{row.freightRefundAmount,jdbcType=DECIMAL},
       </if>
       <if test="row.returnName != null">
         return_name = #{row.returnName,jdbcType=VARCHAR},
@@ -547,6 +557,7 @@
       create_time = #{row.createTime,jdbcType=TIMESTAMP},
       member_username = #{row.memberUsername,jdbcType=VARCHAR},
       return_amount = #{row.returnAmount,jdbcType=DECIMAL},
+      freight_refund_amount = #{row.freightRefundAmount,jdbcType=DECIMAL},
       return_name = #{row.returnName,jdbcType=VARCHAR},
       return_phone = #{row.returnPhone,jdbcType=VARCHAR},
       status = #{row.status,jdbcType=INTEGER},
@@ -603,6 +614,9 @@
       </if>
       <if test="returnAmount != null">
         return_amount = #{returnAmount,jdbcType=DECIMAL},
+      </if>
+      <if test="freightRefundAmount != null">
+        freight_refund_amount = #{freightRefundAmount,jdbcType=DECIMAL},
       </if>
       <if test="returnName != null">
         return_name = #{returnName,jdbcType=VARCHAR},
@@ -716,6 +730,7 @@
       create_time = #{createTime,jdbcType=TIMESTAMP},
       member_username = #{memberUsername,jdbcType=VARCHAR},
       return_amount = #{returnAmount,jdbcType=DECIMAL},
+      freight_refund_amount = #{freightRefundAmount,jdbcType=DECIMAL},
       return_name = #{returnName,jdbcType=VARCHAR},
       return_phone = #{returnPhone,jdbcType=VARCHAR},
       status = #{status,jdbcType=INTEGER},

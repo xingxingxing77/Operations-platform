@@ -90,7 +90,7 @@
 
 > 落点：商家面拦截器 / 平台登录拦截器直接写 **真 HTTP 状态码 + CommonResult JSON**（`code` 与 HTTP 同值）；
 > 登录失败由 `POST /mall-merchant/merchant/login` 直接回 HTTP 401。与 §A 的 `/ops/**` 不同，这里先落 B-MT1 已实现的码，
-> B-MT2~B-MT5 的码按批次逐条追加，⛔ 不先占空行。
+> B-MT2~B-MT9 的码按批次逐条追加，⛔ 不先占空行。
 
 | 码 | 语义 | 落点 |
 |---|---|---|
@@ -106,3 +106,5 @@
 | `RETURN_APPLY_OVER_REFUND` | 累计退款额度超过明细行实付或子单商品实付，或退货数量超过购买数量 | 409（`RefundQuotaGuard`；售后创建与退款执行前双处校验，门户面 body code 409） |
 | `RETURN_APPLY_DUPLICATE_REQUEST` | 同一退款请求号已用于内容不一致的售后申请 | 409（`OmsPortalOrderReturnApplyServiceImpl.create`；同内容幂等返回成功） |
 | `RETURN_APPLY_ARBITRATION_EXPIRED` | 会员申诉或平台仲裁超过可配置时限（默认 48 小时，`mall.merchant.return-appeal-hours`） | 409（门户 `appeal` / 平台 `arbitrate`；body code 409） |
+| `SETTLEMENT_CONFIG_INVALID` | 结算配置非法：费率越界、生效两费率之和大于 1、最低提现额为负或小数位超限（B-MT9-1） | 400（`MerchantSettlementConfigServiceImpl`；平台面 body code 400） |
+| `SETTLEMENT_NOT_FOUND` | 平台面结算资源不存在（商家/提现/月结单/发票/结算记录；B-MT9-1 起） | 404（`MerchantSettlementConfigServiceImpl.requireMerchant` 等；平台面 body code 404） |

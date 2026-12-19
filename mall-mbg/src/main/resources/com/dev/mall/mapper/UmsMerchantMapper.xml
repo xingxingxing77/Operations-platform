@@ -9,17 +9,19 @@
     <result column="contact_phone" jdbcType="VARCHAR" property="contactPhone" />
     <result column="status" jdbcType="TINYINT" property="status" />
     <result column="settle_account" jdbcType="VARCHAR" property="settleAccount" />
+    <result column="commission_rate" jdbcType="DECIMAL" property="commissionRate" />
+    <result column="service_fee_rate" jdbcType="DECIMAL" property="serviceFeeRate" />
     <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
     <result column="update_time" jdbcType="TIMESTAMP" property="updateTime" />
   </resultMap>
 
   <sql id="Base_Column_List">
-    id, merchant_no, name, contact_name, contact_phone, status, settle_account, create_time, update_time
+    id, merchant_no, name, contact_name, contact_phone, status, settle_account, commission_rate, service_fee_rate, create_time, update_time
   </sql>
 
   <insert id="insert" parameterType="com.dev.mall.model.UmsMerchant" useGeneratedKeys="true" keyProperty="id">
-    INSERT INTO ums_merchant (merchant_no, name, contact_name, contact_phone, status, settle_account, create_time, update_time)
-    VALUES (#{merchantNo}, #{name}, #{contactName}, #{contactPhone}, #{status}, #{settleAccount}, #{createTime}, #{updateTime})
+    INSERT INTO ums_merchant (merchant_no, name, contact_name, contact_phone, status, settle_account, commission_rate, service_fee_rate, create_time, update_time)
+    VALUES (#{merchantNo}, #{name}, #{contactName}, #{contactPhone}, #{status}, #{settleAccount}, #{commissionRate}, #{serviceFeeRate}, #{createTime}, #{updateTime})
   </insert>
 
   <select id="selectByPrimaryKey" parameterType="java.lang.Long" resultMap="BaseResultMap">
@@ -45,4 +47,19 @@
     SET status = #{status}, update_time = NOW()
     WHERE id = #{id}
   </update>
+
+  <update id="updateSettlementRate">
+    UPDATE ums_merchant
+    SET commission_rate = #{commissionRate,jdbcType=DECIMAL},
+        service_fee_rate = #{serviceFeeRate,jdbcType=DECIMAL},
+        update_time = NOW()
+    WHERE id = #{id,jdbcType=BIGINT}
+  </update>
+
+  <select id="selectRateOverrides" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List" />
+    FROM ums_merchant
+    WHERE commission_rate IS NOT NULL OR service_fee_rate IS NOT NULL
+    ORDER BY id
+  </select>
 </mapper>

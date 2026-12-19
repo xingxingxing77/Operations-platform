@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.mapper.OmsSettlementConfigMapper">
+  <resultMap id="BaseResultMap" type="com.dev.mall.model.OmsSettlementConfig">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="default_commission_rate" jdbcType="DECIMAL" property="defaultCommissionRate" />
+    <result column="default_service_fee_rate" jdbcType="DECIMAL" property="defaultServiceFeeRate" />
+    <result column="min_withdrawal_amount" jdbcType="DECIMAL" property="minWithdrawalAmount" />
+    <result column="configured" jdbcType="TINYINT" property="configured" />
+    <result column="settle_cursor" jdbcType="BIGINT" property="settleCursor" />
+    <result column="reversal_cursor" jdbcType="BIGINT" property="reversalCursor" />
+    <result column="updated_by" jdbcType="VARCHAR" property="updatedBy" />
+    <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
+    <result column="update_time" jdbcType="TIMESTAMP" property="updateTime" />
+  </resultMap>
+  <sql id="Base_Column_List">
+    id, default_commission_rate, default_service_fee_rate, min_withdrawal_amount, configured, settle_cursor, reversal_cursor, updated_by, create_time, update_time
+  </sql>
+  <insert id="insert" parameterType="com.dev.mall.model.OmsSettlementConfig">
+    INSERT INTO oms_settlement_config (id, default_commission_rate, default_service_fee_rate, min_withdrawal_amount, configured, settle_cursor, reversal_cursor, updated_by, create_time, update_time) VALUES (#{id,jdbcType=BIGINT}, #{defaultCommissionRate,jdbcType=DECIMAL}, #{defaultServiceFeeRate,jdbcType=DECIMAL}, #{minWithdrawalAmount,jdbcType=DECIMAL}, #{configured,jdbcType=TINYINT}, #{settleCursor,jdbcType=BIGINT}, #{reversalCursor,jdbcType=BIGINT}, #{updatedBy,jdbcType=VARCHAR}, #{createTime,jdbcType=TIMESTAMP}, #{updateTime,jdbcType=TIMESTAMP})
+  </insert>
+  <select id="selectByPrimaryKey" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List"/> FROM oms_settlement_config WHERE id = #{id,jdbcType=BIGINT}
+  </select>
+  <update id="updateByPrimaryKey" parameterType="com.dev.mall.model.OmsSettlementConfig">
+    UPDATE oms_settlement_config SET default_commission_rate=#{defaultCommissionRate,jdbcType=DECIMAL}, default_service_fee_rate=#{defaultServiceFeeRate,jdbcType=DECIMAL}, min_withdrawal_amount=#{minWithdrawalAmount,jdbcType=DECIMAL}, configured=#{configured,jdbcType=TINYINT}, settle_cursor=#{settleCursor,jdbcType=BIGINT}, reversal_cursor=#{reversalCursor,jdbcType=BIGINT}, updated_by=#{updatedBy,jdbcType=VARCHAR}, update_time=#{updateTime,jdbcType=TIMESTAMP} WHERE id=#{id,jdbcType=BIGINT}
+  </update>
+</mapper>

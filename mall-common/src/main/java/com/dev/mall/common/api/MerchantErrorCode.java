@@ -39,7 +39,15 @@ public enum MerchantErrorCode implements IErrorCode {
 
     /** 申诉或平台仲裁超过可配置时限。 */
     RETURN_APPLY_ARBITRATION_EXPIRED(409,
-            "RETURN_APPLY_ARBITRATION_EXPIRED: 售后申诉或仲裁已超过时限");
+            "RETURN_APPLY_ARBITRATION_EXPIRED: 售后申诉或仲裁已超过时限"),
+
+    /** 结算配置非法：费率越界、生效两费率之和大于 1 或最低提现额为负。 */
+    SETTLEMENT_CONFIG_INVALID(400,
+            "SETTLEMENT_CONFIG_INVALID: 结算配置非法（费率需在 0~1 且佣金率+服务费率不超过 1）"),
+
+    /** 平台面结算记录不存在（商家/提现/月结单/发票等）。 */
+    SETTLEMENT_NOT_FOUND(404,
+            "SETTLEMENT_NOT_FOUND: 结算记录或商家不存在");
 
     private final long code;
     private final String message;

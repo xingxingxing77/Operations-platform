@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.mapper.OmsMerchantBalanceLedgerMapper">
+  <resultMap id="BaseResultMap" type="com.dev.mall.model.OmsMerchantBalanceLedger">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="merchant_id" jdbcType="BIGINT" property="merchantId" />
+    <result column="entry_type" jdbcType="VARCHAR" property="entryType" />
+    <result column="biz_no" jdbcType="VARCHAR" property="bizNo" />
+    <result column="sub_order_id" jdbcType="BIGINT" property="subOrderId" />
+    <result column="return_apply_id" jdbcType="BIGINT" property="returnApplyId" />
+    <result column="withdrawal_id" jdbcType="BIGINT" property="withdrawalId" />
+    <result column="amount" jdbcType="DECIMAL" property="amount" />
+    <result column="frozen_change" jdbcType="DECIMAL" property="frozenChange" />
+    <result column="available_after" jdbcType="DECIMAL" property="availableAfter" />
+    <result column="frozen_after" jdbcType="DECIMAL" property="frozenAfter" />
+    <result column="gross_amount" jdbcType="DECIMAL" property="grossAmount" />
+    <result column="commission_amount" jdbcType="DECIMAL" property="commissionAmount" />
+    <result column="service_fee_amount" jdbcType="DECIMAL" property="serviceFeeAmount" />
+    <result column="remark" jdbcType="VARCHAR" property="remark" />
+    <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
+  </resultMap>
+  <sql id="Base_Column_List">
+    id, merchant_id, entry_type, biz_no, sub_order_id, return_apply_id, withdrawal_id, amount, frozen_change, available_after, frozen_after, gross_amount, commission_amount, service_fee_amount, remark, create_time
+  </sql>
+  <insert id="insert" parameterType="com.dev.mall.model.OmsMerchantBalanceLedger" useGeneratedKeys="true" keyProperty="id">
+    INSERT INTO oms_merchant_balance_ledger (id, merchant_id, entry_type, biz_no, sub_order_id, return_apply_id, withdrawal_id, amount, frozen_change, available_after, frozen_after, gross_amount, commission_amount, service_fee_amount, remark, create_time) VALUES (#{id,jdbcType=BIGINT}, #{merchantId,jdbcType=BIGINT}, #{entryType,jdbcType=VARCHAR}, #{bizNo,jdbcType=VARCHAR}, #{subOrderId,jdbcType=BIGINT}, #{returnApplyId,jdbcType=BIGINT}, #{withdrawalId,jdbcType=BIGINT}, #{amount,jdbcType=DECIMAL}, #{frozenChange,jdbcType=DECIMAL}, #{availableAfter,jdbcType=DECIMAL}, #{frozenAfter,jdbcType=DECIMAL}, #{grossAmount,jdbcType=DECIMAL}, #{commissionAmount,jdbcType=DECIMAL}, #{serviceFeeAmount,jdbcType=DECIMAL}, #{remark,jdbcType=VARCHAR}, #{createTime,jdbcType=TIMESTAMP})
+  </insert>
+  <select id="selectByPrimaryKey" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List"/> FROM oms_merchant_balance_ledger WHERE id = #{id,jdbcType=BIGINT}
+  </select>
+</mapper>

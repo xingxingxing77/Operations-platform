@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.mapper.OmsMerchantSettlementAdjustMapper">
+  <resultMap id="BaseResultMap" type="com.dev.mall.model.OmsMerchantSettlementAdjust">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="settlement_id" jdbcType="BIGINT" property="settlementId" />
+    <result column="sub_order_id" jdbcType="BIGINT" property="subOrderId" />
+    <result column="merchant_id" jdbcType="BIGINT" property="merchantId" />
+    <result column="return_apply_id" jdbcType="BIGINT" property="returnApplyId" />
+    <result column="phase" jdbcType="VARCHAR" property="phase" />
+    <result column="refunded_buyer_amount" jdbcType="DECIMAL" property="refundedBuyerAmount" />
+    <result column="reversed_platform_subsidy" jdbcType="DECIMAL" property="reversedPlatformSubsidy" />
+    <result column="reversed_freight_amount" jdbcType="DECIMAL" property="reversedFreightAmount" />
+    <result column="reversed_gross_amount" jdbcType="DECIMAL" property="reversedGrossAmount" />
+    <result column="reversed_goods_base_amount" jdbcType="DECIMAL" property="reversedGoodsBaseAmount" />
+    <result column="reversed_commission_amount" jdbcType="DECIMAL" property="reversedCommissionAmount" />
+    <result column="reversed_service_fee_amount" jdbcType="DECIMAL" property="reversedServiceFeeAmount" />
+    <result column="net_reversal_amount" jdbcType="DECIMAL" property="netReversalAmount" />
+    <result column="create_time" jdbcType="TIMESTAMP" property="createTime" />
+  </resultMap>
+  <sql id="Base_Column_List">
+    id, settlement_id, sub_order_id, merchant_id, return_apply_id, phase, refunded_buyer_amount, reversed_platform_subsidy, reversed_freight_amount, reversed_gross_amount, reversed_goods_base_amount, reversed_commission_amount, reversed_service_fee_amount, net_reversal_amount, create_time
+  </sql>
+  <insert id="insert" parameterType="com.dev.mall.model.OmsMerchantSettlementAdjust" useGeneratedKeys="true" keyProperty="id">
+    INSERT INTO oms_merchant_settlement_adjust (id, settlement_id, sub_order_id, merchant_id, return_apply_id, phase, refunded_buyer_amount, reversed_platform_subsidy, reversed_freight_amount, reversed_gross_amount, reversed_goods_base_amount, reversed_commission_amount, reversed_service_fee_amount, net_reversal_amount, create_time) VALUES (#{id,jdbcType=BIGINT}, #{settlementId,jdbcType=BIGINT}, #{subOrderId,jdbcType=BIGINT}, #{merchantId,jdbcType=BIGINT}, #{returnApplyId,jdbcType=BIGINT}, #{phase,jdbcType=VARCHAR}, #{refundedBuyerAmount,jdbcType=DECIMAL}, #{reversedPlatformSubsidy,jdbcType=DECIMAL}, #{reversedFreightAmount,jdbcType=DECIMAL}, #{reversedGrossAmount,jdbcType=DECIMAL}, #{reversedGoodsBaseAmount,jdbcType=DECIMAL}, #{reversedCommissionAmount,jdbcType=DECIMAL}, #{reversedServiceFeeAmount,jdbcType=DECIMAL}, #{netReversalAmount,jdbcType=DECIMAL}, #{createTime,jdbcType=TIMESTAMP})
+  </insert>
+  <select id="selectByPrimaryKey" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List"/> FROM oms_merchant_settlement_adjust WHERE id = #{id,jdbcType=BIGINT}
+  </select>
+  <select id="selectByReturnApplyId" resultMap="BaseResultMap">
+    SELECT <include refid="Base_Column_List"/> FROM oms_merchant_settlement_adjust WHERE return_apply_id = #{returnApplyId,jdbcType=BIGINT}
+  </select>
+</mapper>
