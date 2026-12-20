@@ -428,6 +428,7 @@ def test_metric_executor_persists_redis_memory_firing_incident(monkeypatch):
     assert rr.status == "ok" and rr.scanned == 1 and rr.hits == 1, rr.note
     assert writes[0]["incident_type"] == "REDIS_MEMORY_HIGH"
     assert writes[0]["fingerprint"] == "M4:mall-admin:service"
-    assert writes[0]["title"].startswith("Redis 内存占用超阈值：0.7500 > 0.7000")
+    assert writes[0]["title"].startswith("Redis 内存占用偏高（75.0%，超过阈值 70.0%）")
+    assert writes[0]["evidences"][0][2]["summary"].startswith("Redis 内存占用偏高")
     assert writes[0]["evidences"][0][2]["row"]["used_memory"] == 201_326_592
     assert writes[0]["evidences"][0][2]["row"]["maxmemory"] == 268_435_456

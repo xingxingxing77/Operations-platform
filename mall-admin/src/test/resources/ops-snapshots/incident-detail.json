@@ -5,16 +5,25 @@
     "incident" : {
       "create_time" : "<time>",
       "detected_at" : "<time>",
+      "domain_label" : null,
       "id" : 5,
       "incident_no" : "INC-1",
+      "needs_my_action" : true,
+      "next_suggestion" : "到修复审批队列查看并审批这份修复计划",
       "order_sn" : "SN-1",
       "owner_admin_id" : 7,
       "owner_nick_name" : "运维负责人",
       "owner_username" : "ops-owner",
+      "plan_status" : 3,
       "severity" : 2,
       "status" : 2,
+      "status_label" : "处理中",
       "title" : "probe",
-      "type" : "PAY_ORDER_MISMATCH"
+      "title_display" : "probe",
+      "treatment_stage" : "AWAITING_APPROVAL",
+      "treatment_stage_label" : "诊断完成待你审批",
+      "type" : "PAY_ORDER_MISMATCH",
+      "type_label" : "支付成功但订单状态异常"
     },
     "latest_diagnosis" : {
       "create_time" : "<time>",

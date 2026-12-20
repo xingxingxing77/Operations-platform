@@ -222,19 +222,32 @@ components:
         owner_admin_id: { type: integer, nullable: true, description: "负责人 ums_admin.id；NULL=未指派。列表/详情/报障/关单/指派回读同形" }
         owner_username: { type: string, nullable: true, description: "负责人 ums_admin.username（LEFT JOIN 回读）" }
         owner_nick_name: { type: string, nullable: true, description: "负责人 ums_admin.nick_name（LEFT JOIN 回读；前端优先显示昵称，空则用户名）" }
-        plan_status: { type: integer, nullable: true, description: "仅列表：当前活动计划 status" }
+        plan_status: { type: integer, nullable: true, description: "当前活动计划 status（列表/详情/写口回读）；无活动计划为 null" }
+        # Q-P2 展示语义（可选字段；旧字段全部保留）
+        title_display: { type: string, description: "面向值班人的人话标题（后端按已知模板兜底翻译；未知模板原样返回）" }
+        type_label: { type: string, description: "异常类型中文名；未知类型回显原码" }
+        status_label: { type: string, description: "事件状态中文名（待处理/处理中/等待修复/已解决/已升级/已关闭/误报）" }
+        domain_label: { type: string, nullable: true, description: "有效业务域中文名；系统类事件为「系统组件」；其余派生不出为 null（不印 UNKNOWN 占位）" }
+        treatment_stage: { type: string, description: "当前经手环节码：PENDING_DIAGNOSIS/DIAGNOSING/AWAITING_APPROVAL/REPAIRING/AWAITING_CLOSE_CONFIRM/MANUAL/CLOSED" }
+        treatment_stage_label: { type: string, description: "当前经手环节中文名（替代原负责人列的展示语义）" }
+        needs_my_action: { type: boolean, description: "是否「待我处理」（待审批/待确认关闭/待人工处理）" }
+        next_suggestion: { type: string, description: "下一步建议一句（按当前经手环节推导）" }
 
     Evidence:
       type: object
-      description: "v1.20 定稿（04 §A2.1）：前端用 reference_id/observed_at；⛔ 旧键 source/fact_at/expires_at（数据模型无来源）"
+      description: "裸表列（id/source_type/reference_id/payload/observed_at/collected_by）保留；Q-P2 追加只读展示字段（summary/source_label/kind_label/fact_at），旧数据无 summary 时按已知 payload 键给保守摘要、未知结构可空；⛔ 前端补造证据"
       properties:
         id: { type: integer }
         incident_id: { type: integer }
         kind: { type: string, enum: [db_snapshot, external_api, rag, audit], nullable: true, description: "source_type 1~4 的稳定名；未登记 ⇒ null" }
+        kind_label: { type: string, nullable: true, description: "Q-P2：类型中文名（数据库读数/外部接口读数/知识库资料/系统巡检记录）" }
         source_type: { type: integer, description: "1 DB_SNAPSHOT / 2 EXTERNAL_API / 3 RAG / 4 AUDIT（03 §3.2）" }
         reference_id: { type: string, description: "表名:主键 或 接口+参数摘要" }
+        source_label: { type: string, nullable: true, description: "Q-P2：来源友好名（system-health:* 归「系统健康巡检」；其余按 source_type）" }
         payload: { type: string, description: "存储快照原文（JSON 编码字符串）；客户端解析" }
+        summary: { type: string, nullable: true, description: "Q-P2：人话摘要；新写入证据带 summary，旧数据按 system-health 已知键保守翻译，未知结构不编造（可空）" }
         observed_at: { type: string, format: date-time }
+        fact_at: { type: string, format: date-time, nullable: true, description: "Q-P2：展示用事实时间，取 observed_at；无观测时间为 null" }
         collected_by: { type: string, description: "detector / diagnoser / verifier / human" }
 
     DiagnosisRun:
@@ -884,6 +897,28 @@ paths:
       responses:
         '202': { description: "已受理（data: run_id/status/poll_url；已有活动 run 时返回该 run）" }
         '200': { description: "错误体（code=404 OPS_INCIDENT_NOT_FOUND 等，CommonResult 包装）" }
+
+  /ops/incidents/{incidentNo}/investigate:
+    x-mallops-service: mall-admin
+    post:
+      tags: [diagnosis]
+      summary: 定向调查（只跑指定业务域调查员；202 受理）
+      description: "Q-P3（方案/异常事件中心重构/00-方案总览.md §4.3）。请求体 {domain}：只对指定业务域运行单域调查员采集证据并给补查结论/建议，不触发整套多智能体诊断、不自动起草计划、不审批不执行、不改事件状态与修复计划状态。成功时建一条 ops_diagnosis_run（diagnosis 预埋 kind=directed_investigation/domain 标记，由 worker 只跑该域）并写 action=INVESTIGATE 审计。拒绝：domain 缺失/非 A-E ⇒ 400 INVESTIGATE_DOMAIN_INVALID；事件不存在 ⇒ 404 INCIDENT_NOT_FOUND；同一事件已有进行中的诊断/调查运行（status 1/2/6）⇒ 409 INVESTIGATE_RUN_IN_PROGRESS（含并发唯一键冲突）。"
+      x-mallops-batch: Q-P3
+      x-mallops-status: implemented
+      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [domain]
+              properties:
+                domain: { type: string, enum: [A, B, C, D, E], description: "要补查的业务域（严格大写）" }
+      responses:
+        '202': { description: "已受理（data: run_id/status=QUEUED/domain/poll_url；Location 指向 /ops/diagnoses/{runId}）" }
+        '200': { description: "错误体（COMMONRESULT）：400 INVESTIGATE_DOMAIN_INVALID / 404 INCIDENT_NOT_FOUND / 409 INVESTIGATE_RUN_IN_PROGRESS；401/403 鉴权与权限门同其他写口" }
 
   /ops/diagnosis-tickets/{runId}:
     x-mallops-service: mall-admin

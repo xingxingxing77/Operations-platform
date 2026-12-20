@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app import db_ops, log_shipping, ops_actions, ops_events, ops_rules, ops_state, tracing
-from app.agents import ops_diagnosis
+from app.agents import ops_diagnosis, ops_investigators
 from app.ops_concurrency import ModelCallGate
 from app.tracecontext import TraceContext, parse_traceparent
 
@@ -395,6 +395,137 @@ def record_root_trace_link(runtime: DiagnosisRuntime, run: dict,
         return False
 
 
+def _directed_marker(run: dict) -> dict | None:
+    """读取 Q-P3 定向调查标记（ops_diagnosis_run.diagnosis 在建 run 时预埋）；非定向 run 返回 None。"""
+    raw = (run or {}).get("diagnosis")
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", errors="replace")
+    if isinstance(raw, str):
+        if not raw.strip():
+            return None
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(raw, dict) or raw.get("kind") != "directed_investigation":
+        return None
+    return raw
+
+
+def _directed_snapshot(*, domain: str, incident: dict, model_version: str,
+                       findings=None, unresolved=None, missing=None, tool_calls=None,
+                       agent_status: str = "DONE", error: str | None = None) -> dict:
+    """定向调查终态快照：与正常诊断同形但只含单域结果，不产计划草稿。"""
+    findings = findings or []
+    unresolved = unresolved or []
+    missing = missing or []
+    if error:
+        summary = f"{domain or '指定'} 域定向调查失败：{error}"
+    else:
+        summary = f"{domain} 域定向调查完成：{len(findings)} 条发现"
+        if missing:
+            summary += f"，{len(missing)} 项未补齐"
+    diagnosis = {
+        "kind": "directed_investigation",
+        "domain": domain,
+        "findings": findings,
+        "unresolved": unresolved,
+        "missing_evidence": missing,
+        "summary": summary,
+        "incident_type": (incident or {}).get("type") or "UNKNOWN",
+    }
+    if error:
+        diagnosis["error"] = error
+    return {
+        "agents": [{
+            "agent_id": domain,
+            "role": "INVESTIGATOR",
+            "status": agent_status,
+            "objective": f"{domain} 域定向调查（只补查本域证据）",
+            "tool_calls": len(tool_calls or []),
+        }],
+        "messages": [],
+        "step_trace": tool_calls or [],
+        "diagnosis": diagnosis,
+        "hypotheses": [],
+        "missing_evidence": missing,
+        "model_version": model_version,
+        "plan_generation_status": "SKIPPED",
+        "plan_generation_reason": "DIRECTED_INVESTIGATION",
+        "terminal_reason": (f"DIRECTED_INVESTIGATION_FAILED:{error}" if error else "DIRECTED_INVESTIGATION")[:191],
+    }
+
+
+async def _run_directed_investigation(marker: dict, *, run: dict, run_id: int, runtime: DiagnosisRuntime,
+                                      executor: Callable, log: "ops_diagnosis.EvidenceLog",
+                                      writer: ops_events.OpsEventWriter | None, finish: Callable,
+                                      model_version: str, cancel_check: Callable[[], bool],
+                                      lease_lost: asyncio.Event) -> dict:
+    """Q-P3：只跑指定业务域调查员（只读采集证据 + 补查结论/建议）。
+
+    不触发整套多智能体诊断、不自动起草计划、不审批不执行、不改事件状态与修复计划；
+    证据仍走 `ops_run_append_evidence`（run/owner/fence + 租约约束）与既有证据行。
+    """
+    domain = str(marker.get("domain") or "").strip()
+    incident = runtime.load_incident(run_id) or {}
+    if domain not in ops_investigators.INVESTIGATOR_DOMAINS:
+        snapshot = _directed_snapshot(domain=domain, incident=incident, model_version=model_version,
+                                      findings=[], unresolved=[], missing=[], tool_calls=[],
+                                      agent_status="FAILED", error=f"invalid-domain:{domain}")
+        done = finish(4, snapshot)
+        return {"result": "FAILED", "run_id": run_id, "code": done.get("result_code"),
+                "reason": "DIRECTED_INVALID_DOMAIN"}
+    task = ops_state.TaskSpec(task_id=f"directed-{domain.lower()}-1", domain=domain,
+                              objective=f"{domain} 域定向调查（只补查本域证据）", tool_hints=[])
+    ops_diagnosis._emit(writer, ops_events.node_started(run_id, "directed_investigate"))
+    ops_diagnosis._emit(writer, ops_events.agent_started(run_id, domain, "INVESTIGATOR", task.task_id))
+    tools = runtime.tools_for(domain, evidence_sink=log.sink, incident=incident)
+    result = await ops_investigators.run_investigator(
+        domain, incident=incident, task=task, executor=executor, tools=tools,
+        index=log.index, incident_id=int(incident.get("id") or run.get("incident_id") or 0))
+    if lease_lost.is_set():
+        return {"result": "LEASE_LOST", "run_id": run_id, "code": "LEASE_LOST"}
+    tool_results = [row for row in (result.get("tool_results") or []) if isinstance(row, dict)]
+    tool_calls = [{
+        "run_id": run_id, "round": 0, "phase": "directed", "agent": domain, "role": "INVESTIGATOR",
+        "tool": row.get("tool") or row.get("reason") or "unknown",
+        "params": row.get("params"), "object_ref": row.get("object_ref"),
+        "dependency": row.get("dependency"), "ok": bool(row.get("ok")),
+        "ms": int(row.get("ms") or 0), "attempts": int(row.get("attempts") or 1),
+        "reason": row.get("reason"), "evidence_id": row.get("evidence_id"),
+    } for row in tool_results]
+    if cancel_check():
+        finish(6, None)
+        snapshot = _directed_snapshot(domain=domain, incident=incident, model_version=model_version,
+                                      findings=[], unresolved=[], missing=[], tool_calls=tool_calls,
+                                      agent_status="CANCELLED", error="cancelled-by-request")
+        snapshot["terminal_reason"] = "CANCELLED_BY_REQUEST"
+        done = finish(7, snapshot)
+        return {"result": "CANCELLED", "run_id": run_id, "code": done.get("result_code"),
+                "status": done.get("actual_status")}
+    if not result.get("ok"):
+        reason = str(result.get("reason") or "unknown")
+        ops_diagnosis._emit(writer, ops_events.agent_failed(run_id, domain, reason))
+        snapshot = _directed_snapshot(domain=domain, incident=incident, model_version=model_version,
+                                      findings=[], unresolved=[], missing=[],
+                                      tool_calls=tool_calls, agent_status="FAILED", error=reason)
+        done = finish(4, snapshot)
+        return {"result": "FAILED", "run_id": run_id, "code": done.get("result_code"),
+                "reason": reason}
+    final = result.get("result")
+    findings = [item.model_dump(mode="json") for item in (final.findings if final else [])]
+    unresolved = list(final.unresolved if final else [])
+    missing = list(final.missing_evidence if final else [])
+    ops_diagnosis._emit(writer, ops_events.agent_completed(run_id, domain, "DONE", "定向补查完成"))
+    snapshot = _directed_snapshot(domain=domain, incident=incident, model_version=model_version,
+                                  findings=findings, unresolved=unresolved, missing=missing,
+                                  tool_calls=tool_calls, agent_status="DONE")
+    done = finish(3, snapshot)
+    return {"result": "DONE", "run_id": run_id, "code": done.get("result_code"),
+            "status": done.get("actual_status"), "domain": domain,
+            "findings": len(findings), "missing_evidence": len(missing)}
+
+
 async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
                         trace_settings=None, **kwargs) -> dict:
     """worker 入口：可选开一条后台根 trace（L1c），再交 `_run_diagnosis` 执行。
@@ -542,6 +673,12 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
                 on_exhausted=lambda: LOGGER.warning("length_retry_exhausted：run_id=%s", run_id))
         if call_gate is not None:
             model_executor = call_gate.wrap(model_executor, cancel_check=cancel_or_lease_lost)
+        directed = _directed_marker(run)
+        if directed is not None:
+            return await _run_directed_investigation(
+                directed, run=run, run_id=run_id, runtime=runtime, executor=model_executor,
+                log=log, writer=writer, finish=finish, model_version=model_version,
+                cancel_check=cancel_or_lease_lost, lease_lost=lease_lost)
         max_rounds = int(getattr(runtime, "max_followup_rounds",
                                  ops_diagnosis.MAX_FOLLOWUP_ROUNDS) or 0)
         max_rounds = max(1, max_rounds)
@@ -1051,7 +1188,7 @@ def _db_runtime(settings) -> DiagnosisRuntime:
     def load_run(run_id: int) -> dict:
         row = _reader_one(
             "SELECT r.id, r.incident_id, r.status, r.fence, r.budget_overrun, r.trace_id,"
-            " r.create_time, i.order_id"
+            " r.create_time, r.diagnosis, i.order_id"
             " FROM ops_diagnosis_run r LEFT JOIN ops_incident i ON i.id = r.incident_id"
             " WHERE r.id = %s", (run_id,))
         if row is None:

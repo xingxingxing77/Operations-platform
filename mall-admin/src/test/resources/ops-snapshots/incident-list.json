@@ -4,15 +4,23 @@
   "data" : {
     "list" : [ {
       "create_time" : "<time>",
+      "domain_label" : null,
       "id" : 5,
       "incident_no" : "INC-1",
+      "needs_my_action" : false,
+      "next_suggestion" : "等待诊断完成；如需补查某一侧证据，可发起定向调查",
       "owner_admin_id" : 7,
       "owner_nick_name" : "运维负责人",
       "owner_username" : "ops-owner",
       "resolved_at" : null,
       "severity" : 2,
       "status" : 2,
-      "title" : "probe"
+      "status_label" : "处理中",
+      "title" : "probe",
+      "title_display" : "probe",
+      "treatment_stage" : "DIAGNOSING",
+      "treatment_stage_label" : "系统诊断中",
+      "type_label" : "其他异常"
     } ],
     "pageNum" : 1,
     "pageSize" : 20,

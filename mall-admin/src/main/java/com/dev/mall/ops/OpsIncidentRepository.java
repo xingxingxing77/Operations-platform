@@ -44,11 +44,25 @@ public class OpsIncidentRepository {
                 + DERIVED_DOMAIN_EXPR.replace("fingerprint", alias + ".fingerprint") + ")";
     }
 
+    /** 定向调查运行在 diagnosis JSON 里带 kind=directed_investigation 标记；正常诊断/统计查询需排除它们。 */
+    static final String RUN_NOT_DIRECTED_SQL =
+            "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.diagnosis, '$.kind')), '') <> 'directed_investigation'";
+
+    /** 最新修复计划状态（列表/详情/写口回读共用）。 */
+    private static final String PLAN_STATUS_SUBQUERY = " (SELECT p.status FROM ops_repair_plan p"
+            + " WHERE p.incident_id = i.id AND p.plan_active IS NOT NULL ORDER BY p.id DESC LIMIT 1) AS plan_status";
+
+    /** 最新一次正常诊断运行状态（排除定向调查运行）。 */
+    private static final String LATEST_RUN_STATUS_SUBQUERY = " (SELECT r.status FROM ops_diagnosis_run r"
+            + " WHERE r.incident_id = i.id AND " + RUN_NOT_DIRECTED_SQL
+            + " ORDER BY r.id DESC LIMIT 1) AS latest_run_status";
+
     /** 写入接口回读用的列，与列表接口的行字段一致；负责人展示名走 ums_admin 左连接；不把表的全部列直接返回给前端。 */
     private static final String INCIDENT_SELECT = "SELECT i.incident_no, i.type, i.severity, i.status, i.title, i.order_sn,"
             + " i.detected_at, i.last_seen_at, i.detect_count, "
             + domainExpr("i") + " AS domain, i.resolved_at, i.owner_admin_id,"
-            + " u.username AS owner_username, u.nick_name AS owner_nick_name";
+            + " u.username AS owner_username, u.nick_name AS owner_nick_name,"
+            + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY;
 
     /** 五个事件读口共用的表源：负责人展示名 LEFT JOIN ums_admin，不改变事件行数。 */
     private static final String INCIDENT_FROM = " FROM ops_incident i LEFT JOIN ums_admin u ON u.id = i.owner_admin_id";
@@ -58,7 +72,7 @@ public class OpsIncidentRepository {
             + " i.fingerprint, i.type, i.severity, i.status, i.order_id, i.order_sn, i.trace_id, i.title,"
             + " i.detected_at, i.last_seen_at, i.detect_count, i.fingerprint_active, i.resolved_at, i.source,"
             + " i.owner_admin_id, u.username AS owner_username, u.nick_name AS owner_nick_name, "
-            + domainExpr("i") + " AS domain";
+            + domainExpr("i") + " AS domain," + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY;
 
     /** 备注接口回读用的列，与审计接口返回的七个字段一致。 */
     private static final String NOTE_SELECT = "SELECT id, actor, action, before_state, after_state, detail,"
@@ -86,8 +100,7 @@ public class OpsIncidentRepository {
                 + " i.detected_at, i.last_seen_at, i.detect_count, "
                 + domainExpr("i") + " AS domain, i.resolved_at,"
                 + " i.owner_admin_id, u.username AS owner_username, u.nick_name AS owner_nick_name,"
-                + " (SELECT p.status FROM ops_repair_plan p WHERE p.incident_id = i.id"
-                + "  AND p.plan_active IS NOT NULL ORDER BY p.id DESC LIMIT 1) AS plan_status"
+                + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY
                 + INCIDENT_FROM + where + " ORDER BY i.id DESC LIMIT ? OFFSET ?", pageArgs);
     }
 
@@ -289,8 +302,52 @@ public class OpsIncidentRepository {
     }
 
     Map<String, Object> latestDiagnosis(Connection c, long incidentId) throws SQLException {
-        return queryOne(c, "SELECT id, status, create_time, finished_at"
-                + " FROM ops_diagnosis_run WHERE incident_id = ? ORDER BY id DESC LIMIT 1", incidentId);
+        return queryOne(c, "SELECT r.id, r.status, r.create_time, r.finished_at"
+                + " FROM ops_diagnosis_run r WHERE r.incident_id = ? AND " + RUN_NOT_DIRECTED_SQL
+                + " ORDER BY r.id DESC LIMIT 1", incidentId);
+    }
+
+    /** 进行中的诊断/调查运行 id（status 1/2/6）；定向调查发起前用它判断冲突。 */
+    Long activeDiagnosisRunId(Connection c, long incidentId) throws SQLException {
+        Map<String, Object> row = queryOne(c, "SELECT id FROM ops_diagnosis_run WHERE incident_id = ?"
+                + " AND status IN (1, 2, 6) ORDER BY id LIMIT 1", incidentId);
+        return row == null ? null : ((Number) row.get("id")).longValue();
+    }
+
+    /**
+     * 定向调查运行：在 diagnosis 里预埋 kind=directed_investigation/domain 标记，worker 据此只跑指定域调查员。
+     * 列清单与 G-85 的 INSERT 授权一致（trace_id 为 NULL，不伪造 traceparent）。
+     */
+    long insertInvestigationRun(Connection c, long incidentId, String markerJson) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO ops_diagnosis_run (incident_id, trace_id, diagnosis, queue_deadline_at, convergence_deadline_at)"
+                        + " VALUES (?, NULL, ?, DATE_ADD(NOW(), INTERVAL 120 SECOND),"
+                        + " DATE_ADD(DATE_ADD(NOW(), INTERVAL 120 SECOND), INTERVAL 5 SECOND))",
+                Statement.RETURN_GENERATED_KEYS)) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, markerJson);
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (!keys.next()) {
+                    throw new SQLException("定向调查建 run 未取得自增 id");
+                }
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    /** 定向调查发起审计（action=INVESTIGATE，after_state=QUEUED）；只追加不更新。 */
+    void insertInvestigationAudit(Connection c, long incidentId, String actor, String detailJson, String eventKey)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO ops_audit_event (incident_id, actor, action, before_state, after_state, detail, event_key)"
+                        + " VALUES (?, ?, 'INVESTIGATE', NULL, 'QUEUED', ?, ?)")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, actor);
+            ps.setString(3, detailJson);
+            ps.setString(4, eventKey);
+            ps.executeUpdate();
+        }
     }
 
     List<Map<String, Object>> evidence(Connection c, long incidentId) throws SQLException {
@@ -314,7 +371,8 @@ public class OpsIncidentRepository {
         return query(c, "SELECT r.id, r.status, r.create_time, r.finished_at,"
                 + " r.model_version, " + RUN_STEP_COUNT_SQL + " AS step_count,"
                 + " " + RUN_DURATION_MS_SQL + " AS duration_ms"
-                + " FROM ops_diagnosis_run r WHERE r.incident_id = ? ORDER BY r.id ASC", incidentId);
+                + " FROM ops_diagnosis_run r WHERE r.incident_id = ? AND " + RUN_NOT_DIRECTED_SQL
+                + " ORDER BY r.id ASC", incidentId);
     }
 
     List<Map<String, Object>> audit(Connection c, long incidentId) throws SQLException {

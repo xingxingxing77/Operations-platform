@@ -136,7 +136,8 @@ def _evidence_snapshot_row(rule: Rule, row: dict) -> tuple[int, str, dict]:
     """DB_SNAPSHOT 证据：源表 + 主键引用 + 整行快照。证据里存快照而不是"事后再去查"的引用，
     因为源行随时可能被改。"""
     key = row.get(rule.key_field)
-    return 1, f"{rule.object_name}:{key}", {"rule": rule.rule_id, "row": row}
+    return 1, f"{rule.object_name}:{key}", {"summary": _title(rule, row),
+                                            "rule": rule.rule_id, "row": row}
 
 
 def _process_hit(rule: Rule, row: dict, portal_query, writer,
@@ -165,7 +166,8 @@ def _process_hit(rule: Rule, row: dict, portal_query, writer,
         evidences = [
             _evidence_snapshot_row(rule, row),
             (2, f"GET /internal/ops/payments/active-query?orderSn={order_sn}&orderId={order_id}",
-             {"trade_status": fact.trade_status, "amount": fact.amount,
+             {"summary": f"支付渠道查单：{fact.trade_status}，金额 {fact.amount}（订单 {order_sn}）",
+              "trade_status": fact.trade_status, "amount": fact.amount,
               "channel": fact.channel, "queried_at": fact.queried_at}),
         ]
     else:
@@ -487,7 +489,8 @@ def _drain_one(writer, entry: dict, portal_query) -> tuple[str, str]:
             db_ops.append_evidence(
                 writer, incident_id=int(entry["incident_id"]), source_type=2,
                 reference_id=f"GET /internal/ops/payments/active-query?orderSn={order_sn}",
-                payload={"trade_status": fact.trade_status, "amount": fact.amount,
+                payload={"summary": f"支付渠道查单：{fact.trade_status}，金额 {fact.amount}（订单 {order_sn}）",
+                         "trade_status": fact.trade_status, "amount": fact.amount,
                          "channel": fact.channel, "queried_at": fact.queried_at,
                          "backfill": True, "evidence_key": entry.get("evidence_key")})
             status = db_ops.mark_evidence_backlog(writer, entry_id=int(entry["id"]),
@@ -503,7 +506,8 @@ def _drain_one(writer, entry: dict, portal_query) -> tuple[str, str]:
         db_ops.append_evidence(
             writer, incident_id=int(entry["incident_id"]), source_type=4,
             reference_id=str(entry.get("reference_id") or f"backlog-gap:{entry['incident_id']}"),
-            payload={"reason": "incident_without_evidence", "queued_at": payload.get("queued_at"),
+            payload={"summary": "历史事件缺少证据：原始证据不可重建，本条为缺证审计记录",
+                     "reason": "incident_without_evidence", "queued_at": payload.get("queued_at"),
                      "note": "历史缺证补偿：原始证据不可重建，本条为缺证审计记录"})
         status = db_ops.mark_evidence_backlog(writer, entry_id=int(entry["id"]),
                                               ok=True, manage_transaction=False)

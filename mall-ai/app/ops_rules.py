@@ -400,8 +400,8 @@ RULES: tuple[Rule, ...] = (
         rule_id="M1", domain="E", incident_type="HTTP_5XX_RATE_HIGH", severity=2,
         object_name="service", key_field="object_id", source="metric",
         sql=None, params=(),
-        title_tpl="HTTP 5xx 率超阈值：{server_error_rate:.4f} > {threshold:.4f}"
-                  "（窗口 {window_seconds}s，{server_errors_delta}/{total_delta}）",
+        title_tpl="接口 5xx 错误率 {server_error_rate:.1%}，超过阈值 {threshold:.1%}"
+                  "（窗口 {window_seconds} 秒，{server_errors_delta}/{total_delta} 次请求）",
         tier="READ-ONLY", risk_level=1, repairable=False,
         impl_ref="方案/检测面与告警治理/00-方案总览.md §7 C-P3；"
                  "jobs/ops_detect.py 按快照 object_id 读取两次同对象快照",
@@ -411,8 +411,8 @@ RULES: tuple[Rule, ...] = (
         rule_id="M2", domain="E", incident_type="HTTP_P99_HIGH", severity=2,
         object_name="service", key_field="object_id", source="metric",
         sql=None, params=(),
-        title_tpl="HTTP 窗口 p99 超阈值：{window_p99_ms:.1f}ms > {threshold_ms:.1f}ms"
-                  "（N={histogram_samples_delta}，rank={target_rank}）",
+        title_tpl="接口 P99 响应时间 {window_p99_ms:.1f} 毫秒，超过阈值 {threshold_ms:.1f} 毫秒"
+                  "（样本 {histogram_samples_delta} 条，第 {target_rank} 位）",
         tier="READ-ONLY", risk_level=1, repairable=False,
         impl_ref="方案/检测面与告警治理/00-方案总览.md §7 C-P3；"
                  "同一 object_id 两次快照的有限桶累计差分，不使用快照 p95/p99",
@@ -422,8 +422,7 @@ RULES: tuple[Rule, ...] = (
         rule_id="M3", domain="E", incident_type="DATASOURCE_POOL_EXHAUSTED", severity=2,
         object_name="service", key_field="object_id", source="metric",
         sql=None, params=(),
-        title_tpl="数据库连接池耗尽：active={active} max={max} waiting={waiting}"
-                  " utilization={pool_utilization:.4f}",
+        title_tpl="数据库连接池已满（{active} 个连接在用 / 上限 {max}，{waiting} 个等待）",
         tier="READ-ONLY", risk_level=1, repairable=False,
         impl_ref="方案/检测面与告警治理/00-方案总览.md §7 C-P3；"
                  "取最新 admin 快照的 datasource 瞬时值",
@@ -433,8 +432,7 @@ RULES: tuple[Rule, ...] = (
         rule_id="M4", domain="E", incident_type="REDIS_MEMORY_HIGH", severity=2,
         object_name="service", key_field="object_id", source="metric",
         sql=None, params=(),
-        title_tpl="Redis 内存占用超阈值：{redis_memory_utilization:.4f} > {threshold:.4f}"
-                  "（used_memory={used_memory} maxmemory={maxmemory} 字节）",
+        title_tpl="Redis 内存占用偏高（{redis_memory_utilization:.1%}，超过阈值 {threshold:.1%}）",
         tier="READ-ONLY", risk_level=1, repairable=False,
         impl_ref="方案/Redis缓存防护/00-方案总览.md 第 5 节末 R-P8；"
                  "取最新 admin 快照的 redis 瞬时值（used_memory/maxmemory 字节）",

@@ -28,6 +28,8 @@
 | `INCIDENT_REASON_REQUIRED` | 关单理由空 | 关闭事件必须填写理由 | `message` 前缀（close 口） |
 | `INCIDENT_NOT_FOUND` | 事件号不存在 | 这个事件不存在（可能已被清理） | `message` 前缀（incident 全族） |
 | `INCIDENT_NOT_CLOSABLE` | 当前态不可关（只许 RESOLVED/FALSE_POSITIVE） | 只有「已解决 / 误报」的事件才能关闭（当前状态：…） | `message` 前缀（close 口） |
+| `INVESTIGATE_DOMAIN_INVALID` | 定向调查 domain 缺失/非法/非大写 | 定向调查必须选择 A~E 中的一个业务域 | `message` 前缀（investigate 口，400） |
+| `INVESTIGATE_RUN_IN_PROGRESS` | 该事件已有进行中的诊断或调查运行（status 1/2/6） | 这个事件正在诊断或调查中，请等当前运行结束后再发起 | `message` 前缀（investigate 口，409） |
 | `ACTION_NOT_FOUND` | 动作不在注册表 | 这个动作不在动作注册表里 | `message` 前缀（schema 口） |
 | `DASHBOARD_RANGE_INVALID` | `range` 非法 | 时间范围只能是 24h 或 7d | `message` 前缀（dashboard） |
 | `DASHBOARD_DIST_WINDOW_INVALID` | `distWindow` 非法 | 分布窗口只能是 1h / 6h / 12h | `message` 前缀（dashboard） |

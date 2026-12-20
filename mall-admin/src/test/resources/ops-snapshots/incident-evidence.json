@@ -5,13 +5,17 @@
     "create_time" : "<time>",
     "id" : 11,
     "kind" : "db_snapshot",
+    "kind_label" : "数据库读数",
     "payload" : "{}",
+    "source_label" : "数据库快照",
     "source_type" : 1
   }, {
     "create_time" : "<time>",
     "id" : 12,
     "kind" : "external_api",
+    "kind_label" : "外部接口读数",
     "payload" : "{}",
+    "source_label" : "外部接口",
     "source_type" : 2
   } ]
 }

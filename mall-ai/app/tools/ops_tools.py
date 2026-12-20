@@ -394,6 +394,22 @@ def _bound_facts(facts, cuts: set[str]) -> None:
         raise ValueError("facts-too-large")
 
 
+_TOOL_HUMAN_NAMES: dict[str, str] = {
+    "db_readonly:order_snapshot": "订单快照",
+    "db_readonly:order_history": "订单操作历史",
+    "db_readonly:payment_facts": "支付事实",
+    "db_readonly:stock_snapshot": "库存快照",
+    "db_readonly:goods_snapshot": "商品快照",
+    "db_readonly:after_sale_snapshot": "售后单快照",
+    "active_pay_query": "支付渠道查单",
+}
+
+
+def _tool_human_name(tool: str) -> str:
+    """工具名 → 人话名；未知工具保留原名，不编造业务含义。"""
+    return _TOOL_HUMAN_NAMES.get(tool, tool)
+
+
 async def _record_facts(tool, params, scope, facts, cuts, stats, domain, source_type,
                         reference_id, evidence_sink, *, attempts: int = 1) -> dict:
     """`attempts`：上游传输的真实尝试次数（HTTP 只读重试=2；DB 工具默认 1），进 L5c 调用轨迹。"""
@@ -413,6 +429,7 @@ async def _record_facts(tool, params, scope, facts, cuts, stats, domain, source_
            "truncated": bool(cuts), "truncation": sorted(cuts), "evidence_id": None, "reason": None}
     if evidence_sink is not None:
         payload = {**stats, **{k: v for k, v in out.items() if k not in ("ok", "tool")},
+                   "summary": f"{_tool_human_name(tool)}：{len(rows)} 条读数",
                    "scope_source": scope.source if scope else None}
         record = {"domain": domain, "source_type": source_type, "reference_id": reference_id,
                   "payload": copy.deepcopy(payload)}
@@ -761,7 +778,8 @@ def _timeline_tool(order_timeline, evidence_sink, scope: ObjectScope | None = No
         if result.get("ok") and evidence_sink is not None:
             data = result.get("data") or {}
             record = {"domain": "A", "source_type": 2, "reference_id": f"order:{order_id}",
-                      "payload": {"history": len(data.get("history") or []),
+                      "payload": {"summary": f"订单 {order_id} 的链路时间线：{len(data.get('history') or [])} 个阶段",
+                                  "history": len(data.get("history") or []),
                                   "object_ref": {"type": "order", "id": order_id},
                                   "scope_source": scope.source if scope else None}}
             out["evidence_id"] = await asyncio.to_thread(evidence_sink, record)
@@ -807,7 +825,8 @@ def _trade_events_tool(trade_events, evidence_sink, scope: ObjectScope | None = 
         if result.get("ok") and evidence_sink is not None:
             rows = result.get("data") or []
             record = {"domain": "E", "source_type": 2, "reference_id": f"trade-events:{order_id}",
-                      "payload": {"event_count": len(rows),
+                      "payload": {"summary": f"订单 {order_id} 的交易事件：{len(rows)} 条",
+                                  "event_count": len(rows),
                                   "event_types": sorted({str(r.get("event_type"))
                                                          for r in rows if isinstance(r, Mapping)}),
                                   "object_ref": {"type": "order", "id": order_id},

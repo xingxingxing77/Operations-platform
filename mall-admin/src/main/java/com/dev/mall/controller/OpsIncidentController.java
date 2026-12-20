@@ -11,6 +11,8 @@ import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -150,6 +152,33 @@ public class OpsIncidentController {
             return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         return incidentService.close(incidentNo, body, actor(adminId));
+    }
+
+    /**
+     * 定向调查：请求体 {@code {domain:"A".."E"}}，只对指定业务域发起单域调查员补查。
+     * 返回 202 表示已受理（run 已排队，不代表已完成）；同一事件有进行中诊断/调查运行时返回 409 冲突。
+     */
+    @Operation(summary = "定向调查（只跑指定业务域调查员；202=受理≠完成）")
+    @RequestMapping(value = "/{incidentNo}/investigate", method = RequestMethod.POST)
+    @ResponseBody
+    public ResponseEntity<CommonResult<Map<String, Object>>> investigate(
+            @PathVariable("incidentNo") String incidentNo,
+            @RequestBody(required = false) Map<String, Object> body) {
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
+        }
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage()));
+        }
+        Long adminId = opsUser.getId();
+        if (adminId == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
+        }
+        return incidentService.investigate(incidentNo, body, actor(adminId));
     }
 
     /** 事件详情：事件本身，加上最新一版修复计划和最新一次诊断的摘要。 */

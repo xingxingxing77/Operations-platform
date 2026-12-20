@@ -120,7 +120,8 @@ def test_success_returns_rows_and_sinks_evidence_with_types():
     assert res["ok"] is True and res["data"] == _rows()
     assert res["evidence_id"] == 42
     assert sunk == [{"domain": "E", "source_type": 2, "reference_id": "trade-events:7",
-                     "payload": {"event_count": 1,
+                     "payload": {"summary": "订单 7 的交易事件：1 条",
+                                 "event_count": 1,
                                  "event_types": ["pay.callback.rejected"],
                                  "object_ref": {"type": "order", "id": 7},
                                  "scope_source": None}}], sunk
@@ -139,7 +140,8 @@ def test_empty_ledger_is_a_real_reading_and_still_evidence():
 
     res = _run(ops_tools._trade_events_tool(empty, sink), {"order_id": 7})
     assert res["ok"] is True and res["data"] == [] and res["evidence_id"] == 43
-    assert sunk[0]["payload"] == {"event_count": 0, "event_types": [],
+    assert sunk[0]["payload"] == {"summary": "订单 7 的交易事件：0 条",
+                                  "event_count": 0, "event_types": [],
                                   "object_ref": {"type": "order", "id": 7},
                                   "scope_source": None}
 

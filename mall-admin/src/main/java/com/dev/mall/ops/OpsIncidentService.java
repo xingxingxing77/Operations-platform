@@ -5,6 +5,8 @@ import com.dev.mall.common.api.IErrorCode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 
 import javax.sql.DataSource;
@@ -164,6 +166,30 @@ public class OpsIncidentService {
         }
     };
 
+    private static final IErrorCode INVESTIGATE_DOMAIN_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INVESTIGATE_DOMAIN_INVALID: domain 只能是 A、B、C、D、E（严格大写）";
+        }
+    };
+
+    private static final IErrorCode INVESTIGATION_RUN_IN_PROGRESS = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 409;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INVESTIGATE_RUN_IN_PROGRESS: 该事件已有进行中的诊断或调查运行";
+        }
+    };
+
     /**
      * 人工报障的归并指纹占位：文法沿用检测器 {@code mall-ai/app/ops_rules.py#fingerprint}
      * 的 {@code {规则}:{对象主键}:{对象表名}}，只是规则位取固定串 {@code MANUAL}。
@@ -236,6 +262,9 @@ public class OpsIncidentService {
             try (Connection c = dataSource.getConnection()) {
                 rows = repository.listIncidents(c, whereAll.toString(), argsAll,
                         pageSize, (pageNum - 1) * pageSize);
+            }
+            for (Map<String, Object> row : rows) {
+                OpsIncidentDisplay.decorate(row);
             }
             Map<String, Long> severityCounts;
             try (Connection c = dataSource.getConnection()) {
@@ -319,6 +348,7 @@ public class OpsIncidentService {
                             throw new SQLException("报障回读失败：" + incidentNo);
                         }
                         data.put("created", true);
+                        OpsIncidentDisplay.decorate(data);
                         c.commit();
                         committed = true;
                         return CommonResult.success(data);
@@ -330,6 +360,7 @@ public class OpsIncidentService {
                             Map<String, Object> winner = repository.activeIncidentByFingerprint(c, fingerprint);
                             if (winner != null) {
                                 winner.put("created", false);
+                                OpsIncidentDisplay.decorate(winner);
                                 return CommonResult.success(winner);
                             }
                             continue; // 该指纹此刻已不在活动状态集合里（事件刚转终态），重试插入
@@ -363,6 +394,8 @@ public class OpsIncidentService {
         payload.put("order_sn", orderSn);
         payload.put("title", title);
         payload.put("description", description);
+        // Q-P2：证据落盘即带人话摘要（优先按说明；没有说明用标题），旧字段全部保留
+        payload.put("summary", description == null ? title : title + "：" + description);
         return payload;
     }
 
@@ -482,6 +515,7 @@ public class OpsIncidentService {
                 if (row == null) {
                     throw new SQLException("关单回读失败：" + incidentNo);
                 }
+                OpsIncidentDisplay.decorate(row);
                 c.commit();
                 committed = true;
                 return CommonResult.success(row);
@@ -555,6 +589,7 @@ public class OpsIncidentService {
                     }
                     row.put("changed", false);
                     row.put("duplicate", false);
+                    OpsIncidentDisplay.decorate(row);
                     c.commit();
                     committed = true;
                     return CommonResult.success(row);
@@ -589,6 +624,7 @@ public class OpsIncidentService {
                 }
                 row.put("changed", true);
                 row.put("duplicate", duplicate);
+                OpsIncidentDisplay.decorate(row);
                 c.commit();
                 committed = true;
                 return CommonResult.success(row);
@@ -622,6 +658,77 @@ public class OpsIncidentService {
         return ownerAdminId == null ? "null" : String.valueOf(ownerAdminId);
     }
 
+    /**
+     * 定向调查（Q-P3）：只对指定业务域发起一次单域调查，用于已有结论后补某侧证据。
+     *
+     * <p>事务内写一条 ops_diagnosis_run（diagnosis 预埋 kind=directed_investigation/domain 标记，
+     * 由 worker 只跑指定域调查员、不触发整套诊断、不审批不执行、不改修复计划状态），并写一条
+     * action=INVESTIGATE 审计；同一事件有进行中的诊断/调查运行时返回 409 冲突。
+     * 业务校验（domain、事件存在、无活动运行）全部在打开写事务前/事务内读后判定。
+     */
+    public ResponseEntity<CommonResult<Map<String, Object>>> investigate(
+            String incidentNo, Map<String, Object> body, String actor) {
+        Object rawDomain = body == null ? null : body.get("domain");
+        if (!(rawDomain instanceof String) || !REPORT_DOMAINS.contains(rawDomain)) {
+            return ResponseEntity.ok(CommonResult.failed(INVESTIGATE_DOMAIN_INVALID));
+        }
+        String domain = (String) rawDomain;
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> incident = repository.incidentIdByNo(c, incidentNo);
+            if (incident == null) {
+                return ResponseEntity.ok(CommonResult.failed(INCIDENT_NOT_FOUND));
+            }
+            long incidentId = ((Number) incident.get("id")).longValue();
+            if (repository.activeDiagnosisRunId(c, incidentId) != null) {
+                return ResponseEntity.ok(CommonResult.failed(INVESTIGATION_RUN_IN_PROGRESS));
+            }
+            c.setAutoCommit(false);
+            boolean committed = false;
+            try {
+                Map<String, Object> marker = new LinkedHashMap<>();
+                marker.put("kind", "directed_investigation");
+                marker.put("domain", domain);
+                long runId = repository.insertInvestigationRun(c, incidentId, json(marker));
+                Map<String, Object> detail = new LinkedHashMap<>();
+                detail.put("incident_no", incidentNo);
+                detail.put("run_id", runId);
+                detail.put("domain", domain);
+                detail.put("trigger", "POST /ops/incidents/" + incidentNo + "/investigate");
+                repository.insertInvestigationAudit(c, incidentId, actor, json(detail),
+                        "incident:" + incidentId + ":INVESTIGATE:" + runId);
+                c.commit();
+                committed = true;
+                Map<String, Object> data = new LinkedHashMap<>();
+                data.put("run_id", runId);
+                data.put("status", "QUEUED");
+                data.put("domain", domain);
+                data.put("poll_url", "/ops/diagnoses/" + runId);
+                return ResponseEntity.status(HttpStatus.ACCEPTED)
+                        .header("Location", "/ops/diagnoses/" + runId)
+                        .body(CommonResult.success(data));
+            } catch (SQLIntegrityConstraintViolationException dup) {
+                c.rollback();
+                String message = dup.getMessage() == null ? "" : dup.getMessage();
+                if (message.contains("uk_ops_run_active")) {
+                    return ResponseEntity.ok(CommonResult.failed(INVESTIGATION_RUN_IN_PROGRESS));
+                }
+                throw dup;
+            } finally {
+                if (!committed) {
+                    try {
+                        c.rollback();
+                    } catch (SQLException rollbackError) {
+                        LOGGER.error("ROLLBACK_FAILED（ops 事件面，详见服务端日志）", rollbackError);
+                    }
+                }
+                c.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            LOGGER.error("WRITE_FAILED（ops 事件面，详见服务端日志）", e);
+            return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED"));
+        }
+    }
+
     /** 事件详情：事件本身，加上最新一版修复计划和最新一次诊断的摘要。三段各自开连接，照拆分前的粒度。 */
     public CommonResult<Map<String, Object>> detail(String incidentNo) {
         try {
@@ -641,6 +748,13 @@ public class OpsIncidentService {
             try (Connection c = dataSource.getConnection()) {
                 latestDiagnosis = repository.latestDiagnosis(c, incidentId);
             }
+            if (incident.get("plan_status") == null && latestPlan != null) {
+                incident.put("plan_status", latestPlan.get("status"));
+            }
+            if (incident.get("latest_run_status") == null && latestDiagnosis != null) {
+                incident.put("latest_run_status", latestDiagnosis.get("status"));
+            }
+            OpsIncidentDisplay.decorate(incident);
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("incident", incident);
             data.put("latest_plan", latestPlan);
@@ -665,6 +779,7 @@ public class OpsIncidentService {
             }
             for (Map<String, Object> row : rows) {
                 row.put("kind", OpsViewNormals.kindOf(row.get("source_type")));
+                OpsEvidenceDisplay.decorate(row);
             }
             return CommonResult.success(rows);
         } catch (SQLException e) {

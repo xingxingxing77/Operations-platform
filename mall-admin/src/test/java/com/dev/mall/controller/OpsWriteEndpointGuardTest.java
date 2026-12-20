@@ -142,6 +142,8 @@ class OpsWriteEndpointGuardTest {
         assertEquals(FORBIDDEN, c.report(new LinkedHashMap<>()).getCode(), "人工报障必须 403");
         assertEquals(FORBIDDEN, c.note("INC-20261026-NOPE", body("note", "x")).getCode(), "加备注必须 403");
         assertEquals(FORBIDDEN, c.close("INC-20261026-NOPE", body("reason", "x")).getCode(), "关闭事件必须 403");
+        assertEquals(FORBIDDEN, c.investigate("INC-20261026-NOPE", body("domain", "A")).getBody().getCode(),
+                "定向调查必须 403");
         assertNeverConnected();
     }
 
@@ -150,6 +152,12 @@ class OpsWriteEndpointGuardTest {
         loginWithPermission();
         // 有权限时报障空 body 要落到"标题必填"那一档（同一个方法体里的下一道校验），不是 403
         assertNotEquals(FORBIDDEN, incidentController().report(new LinkedHashMap<>()).getCode());
+        // 阳性对照：有权限 + domain 缺失 ⇒ 进业务层返回 400 INVESTIGATE_DOMAIN_INVALID，不是 403
+        ResponseEntity<CommonResult<Map<String, Object>>> inv =
+                incidentController().investigate("INC-NOPE", new LinkedHashMap<>());
+        assertNotEquals(HttpStatus.FORBIDDEN, inv.getStatusCode());
+        assertNotEquals(FORBIDDEN, inv.getBody().getCode());
+        assertTrue(String.valueOf(inv.getBody().getMessage()).contains("INVESTIGATE_DOMAIN_INVALID"));
     }
 
     @Test
@@ -207,6 +215,8 @@ class OpsWriteEndpointGuardTest {
         assertEquals(UNAUTHORIZED, incident.report(new LinkedHashMap<>()).getCode());
         assertEquals(UNAUTHORIZED, incident.note("INC-NO-ID", body("note", "x")).getCode());
         assertEquals(UNAUTHORIZED, incident.close("INC-NO-ID", body("reason", "x")).getCode());
+        assertEquals(HttpStatus.UNAUTHORIZED,
+                incident.investigate("INC-NO-ID", body("domain", "A")).getStatusCode());
         assertNeverConnected();
     }
 

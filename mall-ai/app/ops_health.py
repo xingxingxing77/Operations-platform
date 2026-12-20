@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
@@ -383,10 +384,81 @@ def observe_health(db_query, *, now: dt.datetime | None = None,
                               fetch=log_buffer_fetch))
 
 
+#: 系统作业的人话名（Q-P2 标题模板；与前端/Java 兜底同一口径）。
+JOB_HUMAN_LABELS: dict[str, str] = {
+    "ops_ready_probe": "mall-ai 服务探活",
+    "ops_alert_dispatcher": "告警派发任务",
+    "ops_metrics_snapshot": "指标快照采集",
+    "ops_evidence_backlog": "证据补偿队列",
+    "log_ingest": "集中日志采集",
+    "log_buffer": "日志采集缓冲",
+    "ops_supervisor": "后台作业看护",
+}
+
+_CONSECUTIVE_FAILURES = re.compile(r"^consecutive_failures_(\d+)$")
+
+
+def job_label(job_id: str) -> str:
+    """作业 id → 人话名；未知作业保留 id 原文，不编造名称。"""
+    return JOB_HUMAN_LABELS.get(job_id, f"系统作业 {job_id}")
+
+
+def reason_text(reason: str | None) -> str:
+    """英文原因码 → 中文短语；翻不出回空串（调用方退到保留原码的兜底标题）。"""
+    raw = str(reason or "").strip()
+    match = _CONSECUTIVE_FAILURES.match(raw)
+    if match:
+        return f"连续失败 {match.group(1)} 次"
+    return {
+        "stale": "已停摆",
+        "missing": "没有心跳",
+        "unavailable": "暂时不可用",
+        "over_limit": "超出上限",
+        "failed": "有失败待重试",
+    }.get(raw, "")
+
+
+def _short_time(value) -> str:
+    if isinstance(value, dt.datetime):
+        return value.strftime("%m-%d %H:%M:%S")
+    raw = str(value or "")
+    match = re.match(r"^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2}:\d{2})", raw)
+    return f"{match.group(2)}-{match.group(3)} {match.group(4)}" if match else raw
+
+
+def _error_text(code: str | None) -> str:
+    raw = str(code or "")
+    if raw == "unreachable":
+        return "连不上"
+    if raw == "timeout":
+        return "超时"
+    if raw.startswith("http-"):
+        return f"HTTP {raw[5:]}"
+    return raw
+
+
+def _job_title(job: JobHealth) -> str:
+    label = job_label(job.job_id)
+    human = reason_text(job.reason)
+    return f"{label}{human}" if human else f"{label}异常（{job.status}/{job.reason}）"
+
+
+def _job_summary(job: JobHealth) -> str:
+    parts = [_job_title(job)]
+    if job.last_success_at:
+        parts.append(f"最后一次成功 {_short_time(job.last_success_at)}")
+    if job.error_code:
+        parts.append(f"报错：{_error_text(job.error_code)}（{job.error_code}）")
+    if job.last_heartbeat_at:
+        parts.append(f"最近心跳 {_short_time(job.last_heartbeat_at)}")
+    return "；".join(parts)
+
+
 def raise_incidents(conn, snapshot: HealthSnapshot, *, db_ops_module) -> list[tuple[str, int, bool]]:
     """把 stale/missing 写成系统类 incident（稳定指纹；重复巡检只累加 detect_count）。
 
     返回 `[(job_id, incident_id, created)]`。DB 写失败由调用方处理（巡检进程记录并退出非零）。
+    Q-P2：标题直接写人话模板，证据 payload 带人话 summary；原始键值全部保留供技术信息。
     """
     out: list[tuple[str, int, bool]] = []
     for job in snapshot.alerts():
@@ -395,8 +467,9 @@ def raise_incidents(conn, snapshot: HealthSnapshot, *, db_ops_module) -> list[tu
             fingerprint=f"{SYSTEM_INCIDENT_PREFIX}{job.job_id}",
             incident_type=SYSTEM_INCIDENT_TYPE,
             severity=2,
-            title=f"系统作业异常：{job.job_id}（{job.status}/{job.reason}）",
+            title=_job_title(job),
             evidences=((4, f"system-health:{job.job_id}:{job.status}", {
+                "summary": _job_summary(job),
                 "job_id": job.job_id,
                 "status": job.status,
                 "reason": job.reason,
@@ -411,13 +484,15 @@ def raise_incidents(conn, snapshot: HealthSnapshot, *, db_ops_module) -> list[tu
     backlog = snapshot.backlog
     if backlog is not None and backlog.needs_alert:
         state = "unavailable" if not backlog.available else "failed"
+        state_label = "暂时不可用" if state == "unavailable" else "有失败待重试"
         incident_id, created, _ = db_ops_module.upsert_incident_with_evidence(
             conn,
             fingerprint=f"{SYSTEM_INCIDENT_PREFIX}ops_evidence_backlog",
             incident_type=SYSTEM_INCIDENT_TYPE,
             severity=2,
-            title=f"系统作业异常：证据补偿队列（{state}）",
+            title=f"证据补偿队列{state_label}",
             evidences=((4, f"system-health:ops_evidence_backlog:{state}", {
+                "summary": f"证据补偿队列{state_label}；待处理 {backlog.pending} 条，失败 {backlog.failed} 条",
                 "available": backlog.available,
                 "pending": backlog.pending,
                 "failed": backlog.failed,
@@ -428,13 +503,15 @@ def raise_incidents(conn, snapshot: HealthSnapshot, *, db_ops_module) -> list[tu
     ingest = snapshot.log_ingest
     if ingest is not None and ingest.needs_alert:
         reason = "unavailable" if not ingest.available else "stale"
+        reason_label = "暂时不可用" if reason == "unavailable" else "断流"
         incident_id, created, _ = db_ops_module.upsert_incident_with_evidence(
             conn,
             fingerprint=f"{SYSTEM_INCIDENT_PREFIX}log_ingest",
             incident_type=SYSTEM_INCIDENT_TYPE,
             severity=2,
-            title=f"系统作业异常：集中日志断流（{reason}）",
+            title=f"集中日志采集{reason_label}",
             evidences=((4, f"system-health:log_ingest:{reason}", {
+                "summary": f"集中日志采集{reason_label}；已有文档 {ingest.docs} 篇，最新 {_short_time(ingest.newest_at)}",
                 "es_url_configured": ingest.configured,
                 "available": ingest.available,
                 "docs": ingest.docs,
@@ -447,13 +524,15 @@ def raise_incidents(conn, snapshot: HealthSnapshot, *, db_ops_module) -> list[tu
     buffer = snapshot.log_buffer
     if buffer is not None and buffer.needs_alert:
         reason = "unavailable" if not buffer.available else "over_limit"
+        reason_label = "暂时不可用" if reason == "unavailable" else "超出上限"
         incident_id, created, _ = db_ops_module.upsert_incident_with_evidence(
             conn,
             fingerprint=f"{SYSTEM_INCIDENT_PREFIX}log_buffer",
             incident_type=SYSTEM_INCIDENT_TYPE,
             severity=2,
-            title=f"系统作业异常：日志采集缓冲（{reason}）",
+            title=f"日志采集缓冲{reason_label}",
             evidences=((4, f"system-health:log_buffer:{reason}", {
+                "summary": f"日志采集缓冲{reason_label}；当前 {buffer.max_buffer_bytes} 字节，上限 {buffer.limit_bytes} 字节",
                 "metrics_url_configured": buffer.configured,
                 "available": buffer.available,
                 "max_buffer_bytes": buffer.max_buffer_bytes,
@@ -511,7 +590,8 @@ def append_recovery_evidence(reader_query, writer_conn, snapshot: HealthSnapshot
             incident_id=incident_id,
             source_type=4,
             reference_id=reference,
-            payload={"job_id": key, "status": "healthy", "note": note,
+            payload={"summary": f"{job_label(key)}已恢复",
+                     "job_id": key, "status": "healthy", "note": note,
                      "recovered_at": now.isoformat()},
             observed_at=now,
             collected_by="ops_health")
