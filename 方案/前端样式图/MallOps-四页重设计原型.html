@@ -1373,12 +1373,13 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
       </section>
 
       <!-- ============================================================
-           屏 4 · 交易链路与运行记录
+           屏 4 · 交易链路与运行记录（历史参考；2026-12-20 起深色版式只作历史参考）
            ============================================================ -->
       <section class="screen" id="screen-trace" aria-labelledby="h-trace">
         <div class="notes" data-notes>
-          <h3>设计注解 · 交易链路与运行记录（对齐目标图 5 · 深色服务拓扑工作台，后端能力对照见第 4 条）</h3>
+          <h3>设计注解 · 交易链路与运行记录（历史参考；2026-12-20 起目标图 5 深色版式只作历史参考，现行设计真源为 05 目录浅色重设计原型 交易链路与运行记录-浅色重设计原型.html）</h3>
           <ol>
+            <li><b>设计真源已切换（2026-12-20）</b>：本屏深色服务拓扑画布 + 深色右侧洞察面板版式只作历史参考；现行设计真源为 <span class="mono">mall-admin-web/方案/前端样式图/05-交易链路与运行记录/交易链路与运行记录-浅色重设计原型.html</span> 与三张代表页图，方案见 <span class="mono">mall-dev/方案/交易链路与运行记录重构/00-方案总览.md</span>（Z 线）与 <span class="mono">mall-admin-web/方案/MallOps功能整合/08-交易链路与运行记录前端实现方案-r2.md</span>；T-P1~T-P3 的 service-map / service-metrics 接口成果继续有效。</li>
             <li><b>版式一比一复刻目标图 5</b>：顶部筛选条（15m / Environment / Workflow / Services / + Add Filters / Clear All）→ 左「深色服务依赖拓扑画布」（圆形服务节点 + 虚线调用边 + 延迟标 + 选中节点浮层双迷你图）→ 右「服务洞察面板」（Service Requests &amp; Errors、Service &amp; Dependency Latency、Dependencies、Traces 搜索）。</li>
             <li><b>画布动态</b>：节点可点选、悬停（右侧面板与浮层卡跟随）；异常调用路径金边虚线流动、根因节点呼吸环；缩放滑块与 +/− 即时缩放；Show Legend 展开图例；<b>节点和曲线当前为演示数据</b>。</li>
             <li><b>右侧视觉</b>：请求量面积图 + 错误率折线；延迟折线（P50 / P90 / P99 可点切换，图例标 This service / Others）；依赖链编号小圆节点；Trace ID 搜索框；图表每 2.4 秒滚动刷新一次（演示数据；系统开启「减少动态效果」时静止）。</li>
