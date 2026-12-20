@@ -808,7 +808,7 @@ body.annot #screen-trace .tp-app{margin-top:0;height:calc(100vh - 250px)}
 @media (prefers-reduced-motion:reduce){.tp-edge.flow,.tp-node.root .tp-ring::after{animation:none}}
 @media (max-width:1160px){#screen-trace .tp-app{--tp-side-w:320px}}
 @media (max-width:860px){.tp-body{grid-template-columns:minmax(0,1fr)}.tp-resizer{display:none}.tp-side-expand{display:none!important}.tp-canvas-wrap{height:420px}.tp-side{border-left:0;border-top:1px solid var(--tp-border)}}
-/* ---------- 修复审批与执行中心（对齐目标图 4 · Entity Viewer 版式） ---------- */
+/* ---------- 修复审批与执行中心（历史参考；目标图 4 于 2026-12-19 作废设计真源） ---------- */
 :root{
   --ev-top:#32353a; --ev-rail:#26292e; --ev-rail-ico:#9aa0a6;
   --ev-panel:#f4f5f7; --ev-card:#ffffff; --ev-border:#e2e4e8;
@@ -1562,13 +1562,13 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
       </section>
 
       <!-- ============================================================
-           屏 3 · 修复审批与执行中心（对齐目标图 4 · Entity Viewer 版式）
+           屏 3 · 修复审批与执行中心（历史参考；目标图 4 于 2026-12-19 作废设计真源）
            ============================================================ -->
       <section class="screen" id="screen-repairs" aria-labelledby="h-repairs">
         <div class="notes" data-notes>
-          <h3>设计注解 · 修复审批与执行中心（对齐目标图 4 版式，后端能力一一对上）</h3>
+          <h3>设计注解 · 修复审批与执行中心（历史参考；2026-12-19 起目标图 4 只作历史参考，设计以 mall-dev 方案/修复审批与执行中心重构/00-方案总览.md 为准）</h3>
           <ol>
-            <li><b>版式一比一还原目标图 4</b>：深色顶栏 → 左侧图标栏 → 左「目录 / 状态树」→ 中「总览 Tiles + 计划详情（页签）」→ 右「Agentic SRE 对话栏」。</li>
+            <li><b>版式一比一还原目标图 4（已作废，仅作历史参考）</b>：深色顶栏 → 左侧图标栏 → 左「目录 / 状态树」→ 中「总览 Tiles + 计划详情（页签）」→ 右「Agentic SRE 对话栏」。</li>
             <li><b>左树</b>＝修复计划状态树：业务域 → 计划；色块＝状态（红 待审批 / 已升级，橙 已批准 / 执行中，绿 已解决）。点计划节点会同步中栏详情与右栏对话上下文。</li>
             <li><b>中栏 Tiles</b>＝修复计划队列 + 状态时间线色带；点 tile 切换计划。详情五个页签：概览 / 前置条件 / 差异预览 / 审批与执行 / 审计记录，字段全部来自后端已有读面。</li>
             <li><b>右栏对话</b>＝Agentic SRE 只读问答（原型内为演示回复；真实实现要接后端只读诊断对话接口，当前为演示占位，⛔ 不冒充已接入）。对话不能直接执行修复。</li>
@@ -2485,7 +2485,7 @@ body.annot #screen-repairs .ev-app{margin-top:0;height:calc(100vh - 250px)}
     });
   });
 
-  /* ---------------- 屏 3：修复审批与执行中心（对齐目标图 4 版式） ---------------- */
+  /* ---------------- 屏 3：修复审批与执行中心（历史参考；目标图 4 于 2026-12-19 作废设计真源） ---------------- */
   var activePlan = plans[0].id, challengeTaken = false, repApproved = false, repDomainFilter = '';
   var repTreeCollapsed = {}, repKw = '';
   var DOMAIN_ORDER = ['订单交易', '支付资金', '库存履约', '售后营销', '消息链路'];
