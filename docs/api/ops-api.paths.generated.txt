@@ -36,6 +36,7 @@ GET /ops/observability/orders/{orderId}/timeline
 GET /ops/observability/orders/{orderId}/traces
 GET /ops/observability/service-map
 GET /ops/observability/service-metrics
+GET /ops/observability/service-traces
 GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall
 GET /ops/observability/traces/{traceId}
 GET /ops/orders/{orderSn}/timeline

@@ -1633,6 +1633,32 @@ paths:
         '400': { description: "SERVICE_METRICS_SERVICE_INVALID / SERVICE_METRICS_WINDOW_INVALID / SERVICE_METRICS_STEP_INVALID" }
         '404': { description: "SERVICE_NOT_FOUND" }
 
+  /ops/observability/service-traces:
+    x-mallops-service: mall-admin
+    get:
+      tags: [observability]
+      summary: 按服务最近样本链路读口（Z-P4；只读窗口 trace 摘要）
+      description: |
+        Z-P4。后台登录态 + mall.ops.enabled 门控。service 必填（去空白后 1~64 字符；空/超长 400 SERVICE_TRACES_SERVICE_INVALID）；
+        window ∈ 15m/1h/6h/24h（缺省 15m，服务端当前时刻为锚点）；limit 缺省 10、范围 1~50（越界/非整数 400 SERVICE_TRACES_LIMIT_INVALID）。
+        按服务读取与 service-map 同口径窗口 trace（复用 TraceWindowStore 与同一 mall.ops.observability.service-map.trace-limit 预算），
+        返回最近 limit 条链路摘要 traces[]（trace_id/entry_operation/start_at/duration_us/error/span_count）：
+        只保留含目标服务 span 的 trace；入口操作取根 span 操作名（去 URL 查询串/片段并限长 256）；start_at 取最早 span 起点，
+        duration_us 取最晚 end − 最早 start（读不到为 null，⛔ 补 0）；error 沿用 T-P1 判定（任一 span 命中即 true）；
+        按 start_at 降序、同起点按 trace_id 升序，起点缺失排最后；limit 在排序后截取。
+        输出仅白名单摘要字段，不含 tags/凭据；无数据（含服务不存在或窗口内无 trace）⇒ 200 + traces=[]（不 404）；
+        Zipkin 未配置/超时/非 200/坏响应 ⇒ 200 + partial=true + errors[{source:"zipkin",code,retryable}] + 空 traces；
+        达到 trace 预算 ⇒ coverage.truncated=true、warnings 含 TRACE_LIMIT_REACHED 且 partial=true（errors 为空）。
+      x-mallops-batch: Z-P4
+      x-mallops-status: implemented
+      parameters:
+        - { name: service, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 64 } }
+        - { name: window, in: query, required: false, schema: { type: string, enum: [15m, 1h, 6h, 24h], default: 15m } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 50, default: 10 } }
+      responses:
+        '200': { description: "data = {schema_version, generated_at, partial, errors[], next_cursor, service, window, env, limit, source, traces[](trace_id/entry_operation/start_at/duration_us/error/span_count), coverage{trace_limit/traces_scanned/truncated/services_seen[]/metric_basis/warnings[]}}" }
+        '400': { description: "SERVICE_TRACES_SERVICE_INVALID / SERVICE_TRACES_WINDOW_INVALID / SERVICE_TRACES_LIMIT_INVALID" }
+
   /ops/runbook/search:
     x-mallops-service: mall-admin
     get:

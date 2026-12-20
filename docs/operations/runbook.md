@@ -608,6 +608,10 @@ SELECT id, status, queue_deadline_at, started_at, deadline_at, convergence_deadl
 - `GET /ops/observability/service-metrics`（T-P2）：`service` 必填（去空白后 1~64 字符）、`window=15m|1h|6h|24h`、
   `step` 可选（只接受窗口推导的固定步长：60/300/900/3600）；固定桶 `series`/`others_series`（空桶计数 0、错误率与分位 null）
   与 `dependencies`（与拓扑同源）；服务不存在 404 `SERVICE_NOT_FOUND`；参数非法 400 固定码；Zipkin 故障 `partial=true` + 固定空桶。
+- `GET /ops/observability/service-traces`（Z-P4）：`service` 必填（去空白后 1~64 字符）、`window=15m|1h|6h|24h`（缺省 15m）、
+  `limit` 缺省 10（1~50）；返回该服务窗口内最近链路摘要 `traces[]`（`trace_id`/`entry_operation`/`start_at`/`duration_us`/`error`/`span_count`，
+  最近优先，仅白名单字段、不含 tags）；无数据 200 空列表；参数非法 400 固定码；Zipkin 故障 `partial=true + errors[]`；
+  复用 `mall.ops.observability.service-map.trace-limit` 预算，达到上限 `coverage.truncated=true` + `TRACE_LIMIT_REACHED`。
 
 **口径**：存储未配置 / 超时或 5xx / 404 未命中分别回 `not_configured / unavailable / not_found`，
 并带 `partial=true + errors[]`；⛔ 用空 span 列表冒充「这条 trace 没有调用」。

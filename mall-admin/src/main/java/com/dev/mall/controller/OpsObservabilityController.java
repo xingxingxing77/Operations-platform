@@ -106,6 +106,16 @@ public class OpsObservabilityController {
         return observabilityService.serviceMetrics(service, window, step);
     }
 
+    @Operation(summary = "按服务最近样本链路（Z-P4；只读窗口 trace 摘要，⛔ 造数据）")
+    @RequestMapping(value = "/service-traces", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> serviceTraces(
+            @RequestParam(value = "service", required = false) String service,
+            @RequestParam(value = "window", required = false) String window,
+            @RequestParam(value = "limit", required = false) String limit) {
+        return observabilityService.serviceTraces(service, window, limit);
+    }
+
     @Operation(summary = "集中日志查询（L1e；至少一个关联标识）")
     @RequestMapping(value = "/logs", method = RequestMethod.GET)
     @ResponseBody

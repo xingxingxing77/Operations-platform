@@ -41,6 +41,8 @@ public class OpsObservabilityService {
     private static final String DEFAULT_OBSERVABILITY_ENV = "dev";
     private static final int DEFAULT_SERVICE_MAP_TRACE_LIMIT = 2000;
     private static final int MAX_SERVICE_MAP_TRACE_LIMIT = 5000;
+    private static final int DEFAULT_SERVICE_TRACES_LIMIT = 10;
+    private static final int MAX_SERVICE_TRACES_LIMIT = 50;
     private static final Map<String, WindowSpec> OBSERVABILITY_WINDOWS = Map.of(
             "15m", new WindowSpec(15L * 60_000L, 60, 15),
             "1h", new WindowSpec(60L * 60_000L, 300, 12),
@@ -491,6 +493,90 @@ public class OpsObservabilityService {
         return CommonResult.success(data);
     }
 
+    /**
+     * 按服务最近样本链路（Z-P4）：只读返回该服务窗口内最近的链路摘要（链路 ID、入口操作、开始时间、耗时、是否出错）。
+     *
+     * <p>{@code service} 必填（去空白后 1~64 字符）；{@code window} 四档缺省 15m；{@code limit} 缺省 10、范围 1~50。
+     * 复用与 service-map 相同的窗口口径、trace 预算、截断与脱敏规则；无数据（含服务不存在）⇒ 200 + {@code traces=[]}，
+     * 不假装 404；Zipkin 未配置/超时/坏响应 ⇒ 200 + {@code partial=true + errors} + 空列表；达到 trace 预算
+     * ⇒ {@code coverage.truncated=true} + {@code TRACE_LIMIT_REACHED} + {@code partial=true}。
+     */
+    public CommonResult<Map<String, Object>> serviceTraces(String serviceRaw, String windowRaw, String limitRaw) {
+        Map<String, Object> data = envelope();
+        String service = serviceRaw == null ? "" : serviceRaw.trim();
+        if (service.isEmpty() || service.length() > 64) {
+            data.put("service", serviceRaw);
+            return CommonResult.failed(400L, "SERVICE_TRACES_SERVICE_INVALID", data);
+        }
+        String window = blank(windowRaw) ? "15m" : windowRaw.trim();
+        WindowSpec spec = OBSERVABILITY_WINDOWS.get(window);
+        if (spec == null) {
+            data.put("service", service);
+            data.put("window", windowRaw);
+            return CommonResult.failed(400L, "SERVICE_TRACES_WINDOW_INVALID", data);
+        }
+        int limit = DEFAULT_SERVICE_TRACES_LIMIT;
+        if (!blank(limitRaw)) {
+            Integer parsed = parsePositiveInt(limitRaw.trim());
+            if (parsed == null || parsed < 1 || parsed > MAX_SERVICE_TRACES_LIMIT) {
+                data.put("service", service);
+                data.put("window", window);
+                data.put("limit", limitRaw);
+                return CommonResult.failed(400L, "SERVICE_TRACES_LIMIT_INVALID", data);
+            }
+            limit = parsed;
+        }
+        data.put("service", service);
+        data.put("window", window);
+        data.put("env", observabilityEnv);
+        data.put("limit", limit);
+        data.put("source", "zipkin");
+        data.put("traces", new ArrayList<>());
+        data.put("coverage", defaultServiceMapCoverage());
+
+        if (!(traceStore instanceof TraceWindowStore windowStore)) {
+            markPartial(data, "zipkin", "ZIPKIN_NOT_CONFIGURED", false);
+            return CommonResult.success(data);
+        }
+        long endTsMillis = clock.millis();
+        WindowScan scan = scanServiceWindow(windowStore, service, endTsMillis, spec.windowMillis());
+        if (scan.failed()) {
+            markPartial(data, "zipkin", scan.failureCode(),
+                    scan.failureStatus() == TraceStore.Status.UNAVAILABLE);
+            return CommonResult.success(data);
+        }
+        ServiceTraceSummarizer.Result summaries =
+                ServiceTraceSummarizer.summarize(scan.traces(), service, limit);
+        List<String> warnings = new ArrayList<>();
+        if (scan.truncated()) {
+            warnings.add(ServiceMapAggregator.WARNING_TRACE_LIMIT_REACHED);
+        }
+        data.put("traces", traceSummaryMaps(summaries.traces()));
+        data.put("coverage", coverageMap(new ServiceMapAggregator.Coverage(
+                serviceMapTraceLimit, summaries.traces_scanned(), scan.truncated(),
+                summaries.services_seen(), ServiceMapAggregator.METRIC_BASIS, warnings)));
+        if (scan.truncated()) {
+            data.put("partial", true);
+        }
+        return CommonResult.success(data);
+    }
+
+    /** Z-P4 按服务窗口拉取：复用 T-P1/T-P2 的 TraceWindowStore、trace 预算与截断口径。 */
+    private WindowScan scanServiceWindow(TraceWindowStore windowStore, String service,
+                                         long endTsMillis, long windowMillis) {
+        TraceWindowStore.TraceWindowFetch fetch =
+                windowStore.tracesByService(service, endTsMillis, windowMillis, serviceMapTraceLimit);
+        if (fetch == null) {
+            return WindowScan.failure(TraceStore.Status.UNAVAILABLE, "ZIPKIN_UNAVAILABLE");
+        }
+        if (!fetch.ok()) {
+            return WindowScan.failure(fetch.status(), fetch.errorCode());
+        }
+        List<TraceWindowStore.WindowTrace> merged = ServiceMapAggregator.mergeTraces(fetch.traces());
+        boolean truncated = fetch.truncated() || merged.size() >= serviceMapTraceLimit;
+        return new WindowScan(false, null, null, List.of(service), merged, truncated);
+    }
+
     /** T-P1/T-P2 共用的窗口拉取：服务列表 → 按服务拉 trace（共享 trace 预算、按 traceId 合并）。 */
     private WindowScan scanWindow(TraceWindowStore windowStore, long endTsMillis, long windowMillis) {
         TraceWindowStore.ServiceList serviceList = windowStore.services();
@@ -660,6 +746,22 @@ public class OpsObservabilityService {
             map.put("p50_ms", node.p50_ms());
             map.put("p90_ms", node.p90_ms());
             map.put("p99_ms", node.p99_ms());
+            out.add(map);
+        }
+        return out;
+    }
+
+    private static List<Map<String, Object>> traceSummaryMaps(
+            List<ServiceTraceSummarizer.TraceSummary> summaries) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (ServiceTraceSummarizer.TraceSummary summary : summaries) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("trace_id", summary.trace_id());
+            map.put("entry_operation", summary.entry_operation());
+            map.put("start_at", summary.start_at());
+            map.put("duration_us", summary.duration_us());
+            map.put("error", summary.error());
+            map.put("span_count", summary.span_count());
             out.add(map);
         }
         return out;
