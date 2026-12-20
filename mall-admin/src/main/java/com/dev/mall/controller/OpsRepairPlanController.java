@@ -65,8 +65,8 @@ public class OpsRepairPlanController {
     // 只读接口
     // ------------------------------------------------------------------
 
-    /** 分页查询修复计划，可按状态、事件编号、业务域、关键字和风险档位筛选；只读接口，不校验运营权限。 */
-    @Operation(summary = "修复计划列表（筛选 + 分页）")
+    /** 分页查询修复计划，可按状态、事件编号、业务域、关键字、风险档位与状态页签筛选；只读接口，不校验运营权限。 */
+    @Operation(summary = "修复计划列表（筛选 + 状态页签 stage + 分页）")
     @RequestMapping(value = "/repair-plans", method = RequestMethod.GET)
     @ResponseBody
     public CommonResult<CommonPage<Map<String, Object>>> listRepairPlans(
@@ -75,17 +75,42 @@ public class OpsRepairPlanController {
             @RequestParam(value = "domain", required = false) String domain,
             @RequestParam(value = "keyword", required = false) String keyword,
             @RequestParam(value = "riskLevel", required = false) String riskLevel,
+            @RequestParam(value = "stage", required = false) String stage,
             @RequestParam(value = "pageNum", required = false, defaultValue = "1") Integer pageNum,
             @RequestParam(value = "pageSize", required = false, defaultValue = "20") Integer pageSize) {
-        return planService.listRepairPlans(status, incidentNo, domain, keyword, riskLevel, pageNum, pageSize);
+        UserDto viewer = readViewer();
+        return planService.listRepairPlans(status, incidentNo, domain, keyword, riskLevel, stage,
+                viewerName(viewer),
+                OpsPermissionChecker.granted(viewer, OpsPermissionChecker.Kind.APPROVE),
+                OpsPermissionChecker.granted(viewer, OpsPermissionChecker.Kind.EXECUTE),
+                pageNum, pageSize);
     }
 
-    /** 计划详情：计划本体、前置条件、参数、是否需要人工审批以及状态变更轨迹。 */
-    @Operation(summary = "修复计划详情（前置条件逐条 + 参数 + 状态机轨迹）")
+    /** 队列状态页签的全局计数（不按当前页）；pending_my_action 按当前登录人职责分离计算。 */
+    @Operation(summary = "修复计划队列状态计数（全局，不按当前页）")
+    @RequestMapping(value = "/repair-plans/summary", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> repairPlanSummary(
+            @RequestParam(value = "incidentNo", required = false) String incidentNo,
+            @RequestParam(value = "domain", required = false) String domain,
+            @RequestParam(value = "keyword", required = false) String keyword,
+            @RequestParam(value = "riskLevel", required = false) String riskLevel) {
+        UserDto viewer = readViewer();
+        return planService.repairPlanSummary(incidentNo, domain, keyword, riskLevel,
+                viewerName(viewer),
+                OpsPermissionChecker.granted(viewer, OpsPermissionChecker.Kind.APPROVE),
+                OpsPermissionChecker.granted(viewer, OpsPermissionChecker.Kind.EXECUTE));
+    }
+
+    /** 计划详情：计划本体、前置条件、参数、诊断运行、下一步动作与状态变更轨迹。 */
+    @Operation(summary = "修复计划详情（前置条件逐条 + 参数 + 下一步动作 + 状态机轨迹）")
     @RequestMapping(value = "/repair-plans/{planId}", method = RequestMethod.GET)
     @ResponseBody
     public CommonResult<Map<String, Object>> repairPlanDetail(@PathVariable("planId") long planId) {
-        return planService.repairPlanDetail(planId);
+        UserDto viewer = readViewer();
+        return planService.repairPlanDetail(planId, viewerName(viewer),
+                OpsPermissionChecker.granted(viewer, OpsPermissionChecker.Kind.APPROVE),
+                OpsPermissionChecker.granted(viewer, OpsPermissionChecker.Kind.EXECUTE));
     }
 
     /** 分页查询执行记录，可按计划和执行状态筛选。 */
@@ -291,6 +316,19 @@ public class OpsRepairPlanController {
 
     private UserDto currentUser() {
         return umsAdminService.getCurrentUserDto();
+    }
+
+    /** 只读口的登录人：未登录/会话不完整一律按匿名处理，不把读接口变成必须登录。 */
+    private UserDto readViewer() {
+        try {
+            return umsAdminService.getCurrentUserDto();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String viewerName(UserDto viewer) {
+        return viewer == null ? null : viewer.getUsername();
     }
 
     private Map<String, Object> opsDenied(int code, String message) {

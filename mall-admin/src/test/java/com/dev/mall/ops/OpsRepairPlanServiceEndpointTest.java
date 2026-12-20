@@ -60,8 +60,8 @@ class OpsRepairPlanServiceEndpointTest {
     @Test
     @DisplayName("计划列表：分页字段与筛选参数原样回传")
     void listRepairPlansReturnsPage() throws Exception {
-        when(repository.countRepairPlans(connection, 2, "INC-1", null, null, null)).thenReturn(3L);
-        when(repository.listRepairPlans(connection, 2, "INC-1", null, null, null, 20, 0))
+        when(repository.countRepairPlans(connection, 2, "INC-1", null, null, null, null, null, false, false)).thenReturn(3L);
+        when(repository.listRepairPlans(connection, 2, "INC-1", null, null, null, null, null, false, false, 20, 0))
                 .thenReturn(List.of(Map.of("id", 1L, "created_by", "agent")));
 
         CommonResult<CommonPage<Map<String, Object>>> r =
@@ -235,8 +235,8 @@ class OpsRepairPlanServiceEndpointTest {
         }
         verifyNoInteractions(repository);
 
-        when(repository.countRepairPlans(connection, null, null, "A", "pay", 2)).thenReturn(1L);
-        when(repository.listRepairPlans(connection, null, null, "A", "pay", 2, 20, 0))
+        when(repository.countRepairPlans(connection, null, null, "A", "pay", 2, null, null, false, false)).thenReturn(1L);
+        when(repository.listRepairPlans(connection, null, null, "A", "pay", 2, null, null, false, false, 20, 0))
                 .thenReturn(List.of(Map.of("id", 1L, "domain", "A", "latest_execution_id", 5L)));
         CommonResult<CommonPage<Map<String, Object>>> ok =
                 service.listRepairPlans(null, null, " A ", "  pay  ", " 2 ", 1, 20);
@@ -306,5 +306,96 @@ class OpsRepairPlanServiceEndpointTest {
                 .containsEntry("amount", "10.00")
                 .containsEntry("currency", "CNY");
         assertThat((List<?>) summary.get("preconditions")).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("Y-P2 队列计数：summary 全状态计数、pending_my_action 按权限与职责分离计算")
+    void repairPlanSummaryCountsPendingMineByPermissionAndDuties() throws Exception {
+        List<Map<String, Object>> rows = List.of(
+                Map.of("status", 3, "cnt", 2, "approved_by_viewer", 0),
+                Map.of("status", 4, "cnt", 3, "approved_by_viewer", 1),
+                Map.of("status", 7, "cnt", 1, "approved_by_viewer", 0));
+        when(repository.repairPlanStatusCounts(connection, null, "A", "pay", 2, "alice")).thenReturn(rows);
+
+        CommonResult<Map<String, Object>> both = service.repairPlanSummary(null, " A ", "  pay  ", " 2 ", "alice", true, true);
+        assertThat(both.getCode()).isEqualTo(200);
+        Map<String, Object> data = both.getData();
+        assertThat(data).containsEntry("total", 6)
+                .containsEntry("pending_human", 5)
+                .containsEntry("pending_my_action", 4)
+                .containsEntry("in_progress", 0)
+                .containsEntry("finished", 1);
+        @SuppressWarnings("unchecked")
+        Map<String, Integer> counts = (Map<String, Integer>) data.get("status_counts");
+        assertThat(counts).containsEntry("1", 0).containsEntry("3", 2)
+                .containsEntry("4", 3).containsEntry("7", 1).containsEntry("11", 0);
+        assertThat(counts).hasSize(11);
+
+        CommonResult<Map<String, Object>> noApprove = service.repairPlanSummary(null, " A ", "  pay  ", " 2 ", "alice", false, true);
+        assertThat(noApprove.getData()).containsEntry("pending_my_action", 2);
+        CommonResult<Map<String, Object>> none = service.repairPlanSummary(null, " A ", "  pay  ", " 2 ", "alice", false, false);
+        assertThat(none.getData()).containsEntry("pending_my_action", 0);
+
+        CommonResult<CommonPage<Map<String, Object>>> badStage =
+                service.listRepairPlans(null, null, null, null, null, "bogus", null, false, false, 1, 20);
+        assertThat(badStage.getCode()).isEqualTo(400);
+        assertThat(String.valueOf(badStage.getMessage())).startsWith("REPAIR_PLAN_STAGE_INVALID");
+    }
+
+    @Test
+    @DisplayName("Y-P2 详情动作：next_step/actions/prerequisite/职责分离（同一审批人不能执行）与 created")
+    void repairPlanDetailShipsActionsAndDutySeparation() throws Exception {
+        Map<String, Object> plan = new LinkedHashMap<>();
+        plan.put("id", 12L);
+        plan.put("incident_id", 0L);
+        plan.put("action", "reconcile_order_payment");
+        plan.put("risk_level", 2);
+        plan.put("version", 1);
+        plan.put("status", 4);
+        plan.put("approval_eligible", 0);
+        plan.put("approved_by", "alice");
+        plan.put("created_by", "agent");
+        plan.put("create_time", "2026-12-17 10:00:00");
+        plan.put("preconditions", "[]");
+        plan.put("params", "{}");
+        when(repository.readPlanRow(connection, 12L)).thenReturn(plan);
+        when(repository.planStatusHistory(connection, 12L)).thenReturn(List.of());
+        when(actionRegistry.approvalRequired("reconcile_order_payment")).thenReturn(true);
+
+        // 同一人（审批人）看详情：执行动作不可点，原因是职责分离
+        CommonResult<Map<String, Object>> self = service.repairPlanDetail(12L, "alice", true, true);
+        assertThat(self.getCode()).isEqualTo(200);
+        assertThat(self.getData().get("next_step")).isInstanceOf(Map.class);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> step = (Map<String, Object>) self.getData().get("next_step");
+        assertThat(step).containsEntry("code", "EXECUTE").containsEntry("label", "已批准，待执行");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> selfActions = (List<Map<String, Object>>) self.getData().get("actions");
+        Map<String, Object> selfExecute = selfActions.stream()
+                .filter(a -> "execute".equals(a.get("code"))).findFirst().orElseThrow();
+        assertThat(selfExecute).containsEntry("enabled", false).containsEntry("prerequisite", "precheck");
+        assertThat(String.valueOf(selfExecute.get("reason"))).contains("执行人不能与审批人相同");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> created = (Map<String, Object>) self.getData().get("created");
+        assertThat(created).containsEntry("initial_status", 1)
+                .containsEntry("initial_status_label", "计划已就绪");
+        assertThat(self.getData().get("diagnosis_run")).isNull();
+
+        // 另一名具备执行权限的人看详情：执行动作可发起（仍需本页预检令牌）
+        CommonResult<Map<String, Object>> other = service.repairPlanDetail(12L, "bob", true, true);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> otherActions = (List<Map<String, Object>>) other.getData().get("actions");
+        Map<String, Object> otherExecute = otherActions.stream()
+                .filter(a -> "execute".equals(a.get("code"))).findFirst().orElseThrow();
+        assertThat(otherExecute).containsEntry("enabled", true).containsEntry("reason", null);
+
+        // 旧签名（未登录身份）：动作全部不可点，原因指明未登录
+        CommonResult<Map<String, Object>> anonymous = service.repairPlanDetail(12L);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> anonActions = (List<Map<String, Object>>) anonymous.getData().get("actions");
+        for (Map<String, Object> a : anonActions) {
+            assertThat(a).containsEntry("enabled", false);
+            assertThat(a.get("reason")).isEqualTo("未登录后台账号");
+        }
     }
 }

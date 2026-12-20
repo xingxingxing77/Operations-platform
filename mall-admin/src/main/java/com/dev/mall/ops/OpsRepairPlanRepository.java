@@ -32,12 +32,28 @@ public class OpsRepairPlanRepository {
     private static final String LATEST_EXECUTION_JOIN = " LEFT JOIN ops_repair_execution le"
             + " ON le.id = (SELECT MAX(e2.id) FROM ops_repair_execution e2 WHERE e2.plan_id = p.id)";
 
-    /** 修复计划列表：总数。筛选条件由 {@link #repairPlanFilter} 统一构造。 */
+    /** 修复计划列表：总数（旧签名，等价于不带 stage / 登录人身份）。 */
     Long countRepairPlans(Connection c, Integer status, String incidentNo, String domain,
                           String keyword, Integer riskLevel) throws SQLException {
-        Filter f = repairPlanFilter(status, incidentNo, domain, keyword, riskLevel);
+        return countRepairPlans(c, status, incidentNo, domain, keyword, riskLevel, null, null, false, false);
+    }
+
+    /** 修复计划列表：总数。筛选条件由 {@link #repairPlanFilter} 统一构造。 */
+    Long countRepairPlans(Connection c, Integer status, String incidentNo, String domain,
+                          String keyword, Integer riskLevel, String stage, String viewer,
+                          boolean canApprove, boolean canExecute) throws SQLException {
+        Filter f = repairPlanFilter(status, incidentNo, domain, keyword, riskLevel,
+                stage, viewer, canApprove, canExecute);
         return jdbcScalar(c, "SELECT COUNT(*) FROM ops_repair_plan p"
                 + " JOIN ops_incident i ON i.id = p.incident_id" + f.where(), f.args());
+    }
+
+    /** 修复计划列表：取一页（旧签名，等价于不带 stage / 登录人身份）。 */
+    List<Map<String, Object>> listRepairPlans(Connection c, Integer status, String incidentNo,
+                                              String domain, String keyword, Integer riskLevel,
+                                              int pageSize, int offset) throws SQLException {
+        return listRepairPlans(c, status, incidentNo, domain, keyword, riskLevel,
+                null, null, false, false, pageSize, offset);
     }
 
     /**
@@ -48,8 +64,11 @@ public class OpsRepairPlanRepository {
      */
     List<Map<String, Object>> listRepairPlans(Connection c, Integer status, String incidentNo,
                                               String domain, String keyword, Integer riskLevel,
+                                              String stage, String viewer,
+                                              boolean canApprove, boolean canExecute,
                                               int pageSize, int offset) throws SQLException {
-        Filter f = repairPlanFilter(status, incidentNo, domain, keyword, riskLevel);
+        Filter f = repairPlanFilter(status, incidentNo, domain, keyword, riskLevel,
+                stage, viewer, canApprove, canExecute);
         List<Object> pageArgs = new ArrayList<>(f.args());
         pageArgs.add(pageSize);
         pageArgs.add(offset);
@@ -63,6 +82,33 @@ public class OpsRepairPlanRepository {
                 + " FROM ops_repair_plan p JOIN ops_incident i ON i.id = p.incident_id"
                 + LATEST_EXECUTION_JOIN + f.where()
                 + " ORDER BY p.id DESC LIMIT ? OFFSET ?", pageArgs);
+    }
+
+    /** 队列状态页签的全局计数（Y-P2）：按状态分组，同时回状态 4 中当前登录人自己批准的数量（职责分离用）。 */
+    List<Map<String, Object>> repairPlanStatusCounts(Connection c, String incidentNo, String domain,
+                                                     String keyword, Integer riskLevel, String viewer)
+            throws SQLException {
+        Filter f = repairPlanFilter(null, incidentNo, domain, keyword, riskLevel,
+                null, null, false, false);
+        List<Object> args = new ArrayList<>();
+        args.add(viewer == null ? "" : viewer);
+        args.addAll(f.args());
+        return jdbcQuery(c, "SELECT p.status, COUNT(*) AS cnt,"
+                + " SUM(CASE WHEN p.status = 4 AND p.approved_by = ? THEN 1 ELSE 0 END) AS approved_by_viewer"
+                + " FROM ops_repair_plan p JOIN ops_incident i ON i.id = p.incident_id" + f.where()
+                + " GROUP BY p.status ORDER BY p.status", args);
+    }
+
+    /**
+     * 计划关联的诊断运行（Y-P2）：先按事件索引（idx_ops_diag_incident）定位该事件的运行，
+     * 再在该事件运行的 repair_plan_created 事件里按事件 id 倒序找最近一条；工作流步骤不混入本字段。
+     */
+    Map<String, Object> latestLinkedDiagnosisRun(Connection c, long incidentId, long planId) throws SQLException {
+        return jdbcOne(c, "SELECT r.id AS run_id, r.status, r.create_time"
+                + " FROM ops_diagnosis_run r JOIN ops_diagnosis_event e ON e.run_id = r.id"
+                + " WHERE r.incident_id = ? AND e.event_type = 'repair_plan_created'"
+                + " AND JSON_UNQUOTE(JSON_EXTRACT(e.payload, '$.planId')) = ?"
+                + " ORDER BY e.id DESC LIMIT 1", incidentId, String.valueOf(planId));
     }
 
     /** 计划详情上下文：事件摘要、有效业务域、审批时间与最近执行（与 readPlanRow 同一连接内读取）。 */
@@ -79,7 +125,7 @@ public class OpsRepairPlanRepository {
     /** 计划及关联事件的当前状态，供详情、预检和审批判断使用。 */
     Map<String, Object> readPlanRow(Connection c, long planId) throws SQLException {
         return jdbcOne(c, "SELECT p.id, p.incident_id, p.version, p.action, p.risk_level, p.status, p.approval_eligible,"
-                + " p.approved_by, p.approved_command_digest, p.reason, p.preconditions, p.params,"
+                + " p.approved_by, p.approved_command_digest, p.reason, p.preconditions, p.params, p.created_by,"
                 + " p.create_time, p.update_time, i.incident_no, i.status AS incident_status,"
                 + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.order_id')) AS order_id_raw,"
                 + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.order_sn')) AS order_sn_raw,"
@@ -181,7 +227,8 @@ public class OpsRepairPlanRepository {
     }
 
     private static Filter repairPlanFilter(Integer status, String incidentNo, String domain,
-                                           String keyword, Integer riskLevel) {
+                                           String keyword, Integer riskLevel, String stage, String viewer,
+                                           boolean canApprove, boolean canExecute) {
         StringBuilder where = new StringBuilder(" WHERE 1 = 1");
         List<Object> args = new ArrayList<>();
         if (status != null) {
@@ -200,6 +247,9 @@ public class OpsRepairPlanRepository {
             where.append(" AND p.risk_level = ?");
             args.add(riskLevel);
         }
+        if (stage != null && !stage.isEmpty()) {
+            appendStageFilter(where, args, stage, viewer, canApprove, canExecute);
+        }
         if (keyword != null && !keyword.isEmpty()) {
             String pattern = "%" + escapeLike(keyword) + "%";
             where.append(" AND (CAST(p.id AS CHAR) LIKE ? OR p.action LIKE ? OR i.incident_no LIKE ?"
@@ -209,6 +259,37 @@ public class OpsRepairPlanRepository {
             }
         }
         return new Filter(where.toString(), args);
+    }
+
+    /** 服务端状态页签筛选；pending_my_action 按当前登录人的审批/执行权限与职责分离计算。 */
+    private static void appendStageFilter(StringBuilder where, List<Object> args, String stage,
+                                          String viewer, boolean canApprove, boolean canExecute) {
+        switch (stage) {
+            case "waiting_precheck" -> where.append(" AND p.status IN (1, 2)");
+            case "waiting_approval" -> where.append(" AND p.status = 3");
+            case "waiting_execute" -> where.append(" AND p.status = 4");
+            case "pending_human" -> where.append(" AND p.status IN (3, 4)");
+            case "in_progress" -> where.append(" AND p.status IN (5, 6)");
+            case "finished" -> where.append(" AND p.status IN (7, 8, 9, 10, 11)");
+            case "pending_my_action" -> {
+                List<String> parts = new ArrayList<>();
+                if (canApprove) parts.add("p.status = 3");
+                if (canExecute) {
+                    if (viewer != null && !viewer.isEmpty()) {
+                        parts.add("(p.status = 4 AND (p.approved_by IS NULL OR p.approved_by <> ?))");
+                        args.add(viewer);
+                    } else {
+                        parts.add("p.status = 4");
+                    }
+                }
+                if (parts.isEmpty()) {
+                    where.append(" AND 1 = 0");
+                } else {
+                    where.append(" AND (").append(String.join(" OR ", parts)).append(")");
+                }
+            }
+            default -> where.append(" AND 1 = 0");
+        }
     }
 
     /** LIKE 字面匹配：转义通配符反斜杠、%、_，防止用户关键词被当模式。 */

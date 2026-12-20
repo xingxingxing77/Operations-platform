@@ -65,6 +65,8 @@ class OpsRepairCenterReadIT {
     private static final long PLAN_A = 994_301L;
     private static final long PLAN_B = 994_302L;
     private static final long PLAN_C = 994_303L;
+    private static final long RUN_A = 994_601L;
+    private static final long EVENT_A = 994_701L;
     private static final long EXEC_A = 994_401L;
     private static final long EXEC_B = 994_402L;
     private static final long ORDER_A = 994_501L;
@@ -110,6 +112,11 @@ class OpsRepairCenterReadIT {
                     + " VALUES (" + EXEC_B + ", " + PLAN_B + ", 1, " + ORDER_B + ", 'close_paid_order', '"
                     + "b".repeat(64) + "', JSON_OBJECT('order_id', " + ORDER_B + "), 'it-x1-exec-b', 4,"
                     + " JSON_OBJECT('passed', true), 0, 'RECONCILED', '2026-12-17 11:20:00')");
+            s.execute("INSERT INTO ops_diagnosis_run (id, incident_id, status) VALUES ("
+                    + RUN_A + ", " + INCIDENT_A + ", 3)");
+            s.execute("INSERT INTO ops_diagnosis_event (id, run_id, seq, event_type, payload) VALUES ("
+                    + EVENT_A + ", " + RUN_A + ", 1, 'repair_plan_created', JSON_OBJECT('runId', " + RUN_A
+                    + ", 'planId', " + PLAN_A + ", 'action', 'reconcile_order_payment', 'riskLevel', 2))");
             s.execute("INSERT INTO ops_audit_event (incident_id, actor, action, detail, event_key, create_time)"
                     + " VALUES (" + INCIDENT_A + ", 'agent', 'CREATE', JSON_OBJECT('plan_id', " + PLAN_A
                     + "), 'plan:" + PLAN_A + ":X1_CREATE', '2026-12-17 10:00:00')");
@@ -135,16 +142,20 @@ class OpsRepairCenterReadIT {
         String params = "JSON_OBJECT('order_id', " + orderId + ", 'order_sn', 'ITX1-" + orderId
                 + "', 'amount', '199.00', 'currency', 'CNY')";
         try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
+            int eligible = status == 3 ? 1 : 0;
             s.execute("INSERT INTO ops_repair_plan (id, incident_id, version, action, preconditions, params,"
-                    + " risk_level, status, approved_by, approved_at, created_by) VALUES (" + id + ", " + incidentId
-                    + ", " + version + ", '" + action + "', " + pre + ", " + params + ", " + riskLevel + ", "
-                    + status + ", " + approvedBySql + ", " + approvedAtSql + ", '" + createdBy + "')");
+                    + " risk_level, status, approval_eligible, approved_by, approved_at, created_by) VALUES ("
+                    + id + ", " + incidentId + ", " + version + ", '" + action + "', " + pre + ", " + params + ", "
+                    + riskLevel + ", " + status + ", " + eligible + ", " + approvedBySql + ", " + approvedAtSql
+                    + ", '" + createdBy + "')");
         }
     }
 
     private void removeFixtures() throws Exception {
         try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
             s.execute("DELETE FROM ops_audit_event WHERE incident_id IN (" + INCIDENT_A + "," + INCIDENT_B + ")");
+            s.execute("DELETE FROM ops_diagnosis_event WHERE id = " + EVENT_A);
+            s.execute("DELETE FROM ops_diagnosis_run WHERE id = " + RUN_A);
             s.execute("DELETE FROM ops_repair_execution WHERE id IN (" + EXEC_A + "," + EXEC_B + ")");
             s.execute("DELETE FROM ops_repair_plan WHERE id IN (" + PLAN_A + "," + PLAN_B + "," + PLAN_C + ")");
             s.execute("DELETE FROM ops_incident WHERE id IN (" + INCIDENT_A + "," + INCIDENT_B + ")");
@@ -165,6 +176,25 @@ class OpsRepairCenterReadIT {
         MvcResult r = mockMvc.perform(get("/ops/repair-plans/" + planId)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200)).andReturn();
         return MAPPER.readTree(r.getResponse().getContentAsString(StandardCharsets.UTF_8)).get("data");
+    }
+
+    private JsonNode summaryData(String... kv) throws Exception {
+        var request = get("/ops/repair-plans/summary");
+        for (int i = 0; i < kv.length; i += 2) {
+            request = request.param(kv[i], kv[i + 1]);
+        }
+        MvcResult r = mockMvc.perform(request).andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200)).andReturn();
+        return MAPPER.readTree(r.getResponse().getContentAsString(StandardCharsets.UTF_8)).get("data");
+    }
+
+    private static JsonNode actionByCode(JsonNode actions, String code) {
+        for (JsonNode action : actions) {
+            if (code.equals(action.path("code").asText())) {
+                return action;
+            }
+        }
+        throw new AssertionError("actions 里找不到 code=" + code + "：" + actions);
     }
 
     @Test
@@ -304,5 +334,87 @@ class OpsRepairCenterReadIT {
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8))
                 .path("data").path("list");
         assertThat(eventList.get(0).path("domain").asText()).as("事件读口与计划读口同一有效域表达式").isEqualTo("A");
+    }
+
+
+    @Test
+    @DisplayName("Y-P2 队列计数：summary 全局计数（全 11 状态键）、不按当前页；stage 服务端筛选与非法值 400")
+    void summaryShipsGlobalCountsAndStageFilter() throws Exception {
+        JsonNode s = summaryData();
+        assertThat(s.path("total").asLong()).isEqualTo(3L);
+        assertThat(s.path("status_counts").path("1").isInt()).isTrue();
+        assertThat(s.path("status_counts").path("3").asInt()).isEqualTo(1);
+        assertThat(s.path("status_counts").path("7").asInt()).isEqualTo(1);
+        assertThat(s.path("status_counts").path("11").asInt()).isEqualTo(1);
+        assertThat(s.path("status_counts").size()).isEqualTo(11);
+        assertThat(s.path("pending_human").asInt()).isEqualTo(1);
+        assertThat(s.path("pending_my_action").asInt()).isEqualTo(1);
+        assertThat(s.path("in_progress").asInt()).isEqualTo(0);
+        assertThat(s.path("finished").asInt()).isEqualTo(2);
+
+        JsonNode a = summaryData("domain", "A");
+        assertThat(a.path("total").asLong()).isEqualTo(2L);
+        assertThat(a.path("pending_my_action").asInt()).isEqualTo(1);
+        assertThat(a.path("finished").asInt()).isEqualTo(1);
+
+        assertThat(listData("stage", "pending_my_action").path("total").asLong()).isEqualTo(1L);
+        assertThat(listData("stage", "pending_my_action").path("list").get(0).path("id").asLong()).isEqualTo(PLAN_A);
+        assertThat(listData("stage", "finished").path("total").asLong()).isEqualTo(2L);
+        assertThat(listData("stage", "waiting_approval").path("total").asLong()).isEqualTo(1L);
+        assertThat(listData("stage", "in_progress").path("total").asLong()).isEqualTo(0L);
+
+        MvcResult invalid = mockMvc.perform(get("/ops/repair-plans").param("stage", "bogus"))
+                .andExpect(status().isBadRequest()).andReturn();
+        JsonNode invalidBody = MAPPER.readTree(invalid.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(invalidBody.path("code").asLong()).isEqualTo(400L);
+        assertThat(invalidBody.path("message").asText()).startsWith("REPAIR_PLAN_STAGE_INVALID");
+    }
+
+    @Test
+    @DisplayName("Y-P2 详情：diagnosis_run 对象按事件运行取最近一条、无来源为 null；created 与 status_history 分开")
+    void detailShipsDiagnosisRunAndCreatedNode() throws Exception {
+        JsonNode a = detailData(PLAN_A);
+        JsonNode run = a.path("diagnosis_run");
+        assertThat(run.path("run_id").asLong()).isEqualTo(RUN_A);
+        assertThat(run.path("status").asInt()).isEqualTo(3);
+        assertThat(run.path("status_label").asText()).isEqualTo("诊断完成");
+        assertThat(run.path("create_time").isNull()).isFalse();
+
+        JsonNode created = a.path("created");
+        assertThat(created.path("created_by").asText()).isEqualTo("agent");
+        assertThat(created.path("create_time").isNull()).isFalse();
+        assertThat(created.path("initial_status").asInt()).isEqualTo(1);
+        assertThat(created.path("initial_status_label").asText()).isEqualTo("计划已就绪");
+
+        JsonNode b = detailData(PLAN_B);
+        assertThat(b.has("diagnosis_run") && b.path("diagnosis_run").isNull()).isTrue();
+        JsonNode c = detailData(PLAN_C);
+        assertThat(c.path("status_history").size()).isEqualTo(0);
+        assertThat(c.path("created").path("created_by").asText()).isEqualTo("agent");
+    }
+
+    @Test
+    @DisplayName("Y-P2 详情：next_step 与 actions（状态/资格/职责分离、中文原因、prerequisite）")
+    void detailShipsNextStepAndActions() throws Exception {
+        JsonNode a = detailData(PLAN_A);
+        assertThat(a.path("next_step").path("code").asText()).isEqualTo("APPROVE");
+        assertThat(a.path("next_step").path("label").asText()).isEqualTo("待你核对后批准");
+        JsonNode actions = a.path("actions");
+        assertThat(actions.size()).isEqualTo(5);
+        assertThat(actionByCode(actions, "precheck").path("enabled").asBoolean()).isTrue();
+        JsonNode approve = actionByCode(actions, "approve");
+        assertThat(approve.path("enabled").asBoolean()).isTrue();
+        assertThat(approve.path("prerequisite").asText()).isEqualTo("approval_challenge");
+        assertThat(actionByCode(actions, "reject").path("prerequisite").asText()).isEqualTo("approval_challenge");
+        JsonNode execute = actionByCode(actions, "execute");
+        assertThat(execute.path("enabled").asBoolean()).isFalse();
+        assertThat(execute.path("prerequisite").asText()).isEqualTo("precheck");
+        assertThat(execute.path("reason").asText()).contains("尚未批准");
+
+        JsonNode b = detailData(PLAN_B);
+        assertThat(b.path("next_step").path("code").asText()).isEqualTo("DONE");
+        assertThat(actionByCode(b.path("actions"), "execute").path("enabled").asBoolean()).isFalse();
+        assertThat(actionByCode(b.path("actions"), "approve").path("enabled").asBoolean()).isFalse();
+        assertThat(actionByCode(b.path("actions"), "approve").path("reason").asText()).isEqualTo("当前不在待审批状态");
     }
 }

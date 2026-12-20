@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -124,6 +125,31 @@ public class OpsRepairPlanService {
         }
     };
 
+    private static final IErrorCode STAGE_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "REPAIR_PLAN_STAGE_INVALID: stage 必须是 waiting_precheck/waiting_approval/waiting_execute/"
+                    + "pending_human/pending_my_action/in_progress/finished";
+        }
+    };
+
+    private static final Set<String> STAGES = Set.of("waiting_precheck", "waiting_approval", "waiting_execute",
+            "pending_human", "pending_my_action", "in_progress", "finished");
+
+    private static final Map<Integer, String> PLAN_STATUS_LABELS = Map.ofEntries(
+            Map.entry(1, "计划已就绪"), Map.entry(2, "预检通过"), Map.entry(3, "待你审批"),
+            Map.entry(4, "已批准"), Map.entry(5, "执行中"), Map.entry(6, "验证中"),
+            Map.entry(7, "已完成"), Map.entry(8, "执行失败"), Map.entry(9, "已升级"),
+            Map.entry(10, "已过期"), Map.entry(11, "已驳回"));
+
+    private static final Map<Integer, String> RUN_STATUS_LABELS = Map.of(
+            1, "排队中", 2, "诊断中", 3, "诊断完成", 4, "诊断失败", 5, "证据不足", 6, "取消中", 7, "已取消");
+
     /** 审批挑战令牌的 Redis 键前缀。令牌不写数据库：能读库的人就能读到并复用令牌。 */
     static final String CHALLENGE_KEY_PREFIX = "mall:ops:approval-challenge:";
 
@@ -173,50 +199,41 @@ public class OpsRepairPlanService {
     // 只读接口
     // ------------------------------------------------------------------
 
-    /** 分页查询修复计划，可按状态、事件编号、业务域、关键字和风险档位筛选。 */
+    /** 分页查询修复计划（旧签名，等价于不带 stage / 登录人身份）。 */
     public CommonResult<CommonPage<Map<String, Object>>> listRepairPlans(
             Integer status, String incidentNo, String domain, String keyword, String riskLevel,
             Integer pageNum, Integer pageSize) {
-        String normalizedDomain = domain;
-        if (normalizedDomain != null) {
-            normalizedDomain = normalizedDomain.trim();
-            if (normalizedDomain.isEmpty() || normalizedDomain.length() != 1
-                    || "ABCDE".indexOf(normalizedDomain.charAt(0)) < 0) {
-                return CommonResult.failed(DOMAIN_INVALID);
-            }
+        return listRepairPlans(status, incidentNo, domain, keyword, riskLevel,
+                null, null, false, false, pageNum, pageSize);
+    }
+
+    /** 分页查询修复计划，可按状态、事件编号、业务域、关键字、风险档位与状态页签 stage 筛选。 */
+    public CommonResult<CommonPage<Map<String, Object>>> listRepairPlans(
+            Integer status, String incidentNo, String domain, String keyword, String riskLevel,
+            String stage, String viewer, boolean canApprove, boolean canExecute,
+            Integer pageNum, Integer pageSize) {
+        PlanFilterValues fv = parseFilterValues(domain, keyword, riskLevel);
+        if (fv.error() != null) {
+            return CommonResult.failed(fv.error());
         }
-        String normalizedKeyword = keyword;
-        if (normalizedKeyword != null) {
-            normalizedKeyword = normalizedKeyword.trim();
-            if (normalizedKeyword.isEmpty()) {
-                normalizedKeyword = null;
-            } else if (normalizedKeyword.length() > 64) {
-                return CommonResult.failed(KEYWORD_INVALID);
-            }
-        }
-        Integer parsedRiskLevel = null;
-        if (riskLevel != null) {
-            String raw = riskLevel.trim();
-            if (raw.isEmpty()) {
-                return CommonResult.failed(RISK_LEVEL_INVALID);
-            }
-            try {
-                parsedRiskLevel = Integer.valueOf(raw);
-            } catch (NumberFormatException e) {
-                return CommonResult.failed(RISK_LEVEL_INVALID);
-            }
-            if (parsedRiskLevel < 0 || parsedRiskLevel > 3) {
-                return CommonResult.failed(RISK_LEVEL_INVALID);
+        String normalizedStage = stage;
+        if (normalizedStage != null) {
+            normalizedStage = normalizedStage.trim();
+            if (normalizedStage.isEmpty()) {
+                normalizedStage = null;
+            } else if (!STAGES.contains(normalizedStage)) {
+                return CommonResult.failed(STAGE_INVALID);
             }
         }
         try {
             Long total;
             List<Map<String, Object>> rows;
             try (Connection c = dataSource.getConnection()) {
-                total = repository.countRepairPlans(c, status, incidentNo, normalizedDomain,
-                        normalizedKeyword, parsedRiskLevel);
-                rows = repository.listRepairPlans(c, status, incidentNo, normalizedDomain,
-                        normalizedKeyword, parsedRiskLevel, pageSize, (pageNum - 1) * pageSize);
+                total = repository.countRepairPlans(c, status, incidentNo, fv.domain(), fv.keyword(),
+                        fv.riskLevel(), normalizedStage, viewer, canApprove, canExecute);
+                rows = repository.listRepairPlans(c, status, incidentNo, fv.domain(), fv.keyword(),
+                        fv.riskLevel(), normalizedStage, viewer, canApprove, canExecute,
+                        pageSize, (pageNum - 1) * pageSize);
             }
             return CommonResult.success(page(pageNum, pageSize, total, rows));
         } catch (SQLException e) {
@@ -225,8 +242,69 @@ public class OpsRepairPlanService {
         }
     }
 
-    /** 计划详情：计划本体、前置条件、参数、是否需要人工审批、中心上下文以及状态变更轨迹。 */
+    /** 队列状态页签的全局计数：status_counts 全 11 状态补齐 + pending_human + pending_my_action + in_progress + finished。 */
+    public CommonResult<Map<String, Object>> repairPlanSummary(
+            String incidentNo, String domain, String keyword, String riskLevel,
+            String viewer, boolean canApprove, boolean canExecute) {
+        PlanFilterValues fv = parseFilterValues(domain, keyword, riskLevel);
+        if (fv.error() != null) {
+            return CommonResult.failed(fv.error());
+        }
+        try {
+            List<Map<String, Object>> rows;
+            try (Connection c = dataSource.getConnection()) {
+                rows = repository.repairPlanStatusCounts(c, incidentNo, fv.domain(), fv.keyword(),
+                        fv.riskLevel(), viewer);
+            }
+            Map<String, Integer> counts = new LinkedHashMap<>();
+            for (int i = 1; i <= 11; i++) {
+                counts.put(String.valueOf(i), 0);
+            }
+            int total = 0;
+            int pendingHuman = 0;
+            int inProgress = 0;
+            int finished = 0;
+            int selfApprovedExecute = 0;
+            int pendingExecute = 0;
+            for (Map<String, Object> row : rows) {
+                int st = number(row.get("status"));
+                int cnt = number(row.get("cnt"));
+                total += cnt;
+                if (st >= 1 && st <= 11) {
+                    counts.put(String.valueOf(st), cnt);
+                }
+                if (st == 3 || st == 4) pendingHuman += cnt;
+                if (st == 5 || st == 6) inProgress += cnt;
+                if (st >= 7 && st <= 11) finished += cnt;
+                if (st == 4) {
+                    pendingExecute += cnt;
+                    selfApprovedExecute += number(row.get("approved_by_viewer"));
+                }
+            }
+            int pendingMine = (canApprove ? counts.get("3") : 0)
+                    + (canExecute ? Math.max(0, pendingExecute - selfApprovedExecute) : 0);
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("total", total);
+            data.put("status_counts", counts);
+            data.put("pending_human", pendingHuman);
+            data.put("pending_my_action", pendingMine);
+            data.put("in_progress", inProgress);
+            data.put("finished", finished);
+            return CommonResult.success(data);
+        } catch (SQLException e) {
+            LOGGER.error("READ_FAILED（ops 修复计划面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
+        }
+    }
+
+    /** 计划详情（旧签名，等价于未登录身份）。 */
     public CommonResult<Map<String, Object>> repairPlanDetail(long planId) {
+        return repairPlanDetail(planId, null, false, false);
+    }
+
+    /** 计划详情：计划本体、前置条件、参数、中心上下文、诊断运行、下一步动作、创建节点与状态变更轨迹。 */
+    public CommonResult<Map<String, Object>> repairPlanDetail(
+            long planId, String viewer, boolean canApprove, boolean canExecute) {
         try {
             Map<String, Object> plan;
             Map<String, Object> center;
@@ -245,7 +323,9 @@ public class OpsRepairPlanService {
             data.put("version", plan.get("version"));
             // 把“该动作是否需要人工审批”一并返回：免审批的低风险动作会停在 PRECHECKED(2) 等执行，
             // 页面若只认 APPROVED(4) 就永远点不到这类计划。动作未注册时按需要审批处理，不猜成免审批。
-            data.put("approval_required", actionRegistry.approvalRequired(str(plan.get("action"))));
+            String actionName = str(plan.get("action"));
+            boolean approvalRequired = actionRegistry.approvalRequired(actionName);
+            data.put("approval_required", approvalRequired);
             data.put("domain", center == null ? null : center.get("domain"));
             data.put("incident_title", center == null ? null : center.get("incident_title"));
             data.put("incident_severity", center == null ? null : center.get("incident_severity"));
@@ -264,9 +344,22 @@ public class OpsRepairPlanService {
                     ? null : digest.substring(0, Math.min(8, digest.length())));
             data.put("command_summary", commandSummary(plan));
             data.put("dry_run_supported", OpsRepairDryRunService.SUPPORTED.contains(str(plan.get("action"))));
+            int planStatus = number(plan.get("status"));
+            int planRisk = number(plan.get("risk_level"));
+            Integer approvalEligible = plan.get("approval_eligible") == null
+                    ? null : number(plan.get("approval_eligible"));
+            String approvedBy = str(plan.get("approved_by"));
             try (Connection c = dataSource.getConnection()) {
                 data.put("status_history", repository.planStatusHistory(c, planId));
+                long incidentId = number(plan.get("incident_id"));
+                Map<String, Object> run = incidentId > 0
+                        ? repository.latestLinkedDiagnosisRun(c, incidentId, planId) : null;
+                data.put("diagnosis_run", diagnosisRunView(run));
             }
+            data.put("created", createdView(plan));
+            data.put("next_step", nextStepView(planStatus, approvalRequired));
+            data.put("actions", actionsView(planStatus, planRisk, approvalRequired, approvalEligible,
+                    approvedBy, viewer, canApprove, canExecute));
             return CommonResult.success(data);
         } catch (SQLException e) {
             LOGGER.error("READ_FAILED（ops 修复计划面，详见服务端日志）", e);
@@ -817,6 +910,208 @@ public class OpsRepairPlanService {
                 out.add(item);
             }
         }
+        return out;
+    }
+
+    private record PlanFilterValues(String domain, String keyword, Integer riskLevel, IErrorCode error) {
+    }
+
+    /** 列表与 summary 共用同一套 domain/keyword/riskLevel 校验与归一（非法值在开库前返回固定 400）。 */
+    private static PlanFilterValues parseFilterValues(String domain, String keyword, String riskLevel) {
+        String normalizedDomain = domain;
+        if (normalizedDomain != null) {
+            normalizedDomain = normalizedDomain.trim();
+            if (normalizedDomain.isEmpty() || normalizedDomain.length() != 1
+                    || "ABCDE".indexOf(normalizedDomain.charAt(0)) < 0) {
+                return new PlanFilterValues(null, null, null, DOMAIN_INVALID);
+            }
+        }
+        String normalizedKeyword = keyword;
+        if (normalizedKeyword != null) {
+            normalizedKeyword = normalizedKeyword.trim();
+            if (normalizedKeyword.isEmpty()) {
+                normalizedKeyword = null;
+            } else if (normalizedKeyword.length() > 64) {
+                return new PlanFilterValues(null, null, null, KEYWORD_INVALID);
+            }
+        }
+        Integer parsedRiskLevel = null;
+        if (riskLevel != null) {
+            String raw = riskLevel.trim();
+            if (raw.isEmpty()) {
+                return new PlanFilterValues(null, null, null, RISK_LEVEL_INVALID);
+            }
+            try {
+                parsedRiskLevel = Integer.valueOf(raw);
+            } catch (NumberFormatException e) {
+                return new PlanFilterValues(null, null, null, RISK_LEVEL_INVALID);
+            }
+            if (parsedRiskLevel < 0 || parsedRiskLevel > 3) {
+                return new PlanFilterValues(null, null, null, RISK_LEVEL_INVALID);
+            }
+        }
+        return new PlanFilterValues(normalizedDomain, normalizedKeyword, parsedRiskLevel, null);
+    }
+
+    private static String planStatusLabel(Integer status) {
+        if (status == null) return "状态未回传";
+        return PLAN_STATUS_LABELS.getOrDefault(status, "状态未回传");
+    }
+
+    private static String runStatusLabel(Integer status) {
+        if (status == null) return null;
+        return RUN_STATUS_LABELS.getOrDefault(status, "状态未知");
+    }
+
+    /** 详情关联诊断运行：无来源（工作流计划或无 repair_plan_created 事件）返回 null，不编造。 */
+    private static Map<String, Object> diagnosisRunView(Map<String, Object> row) {
+        if (row == null) return null;
+        Integer status = row.get("status") == null ? null : number(row.get("status"));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("run_id", row.get("run_id"));
+        out.put("status", status);
+        out.put("status_label", runStatusLabel(status));
+        out.put("create_time", row.get("create_time"));
+        return out;
+    }
+
+    /** 创建节点：来自计划行本身（不补假审计行；status_history 形状保持不变）。 */
+    private static Map<String, Object> createdView(Map<String, Object> plan) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("created_by", plan.get("created_by"));
+        out.put("create_time", plan.get("create_time"));
+        out.put("initial_status", 1);
+        out.put("initial_status_label", planStatusLabel(1));
+        return out;
+    }
+
+    private static Map<String, Object> nextStepView(int status, boolean approvalRequired) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        switch (status) {
+            case 1 -> putStep(out, "PRECHECK", "待前置核验", "通过前置核验后才会进入审批或执行。");
+            case 2 -> {
+                if (approvalRequired) {
+                    putStep(out, "SUBMIT_APPROVAL", "已预检，待进入审批", "需审批动作请完成前置核验并提交审批。");
+                } else {
+                    putStep(out, "EXECUTE", "已预检，待执行", "执行前请重新完成前置核验，取得预检令牌后再提交执行。");
+                }
+            }
+            case 3 -> putStep(out, "APPROVE", "待你核对后批准", "核对命令摘要后批准，或填写理由驳回。");
+            case 4 -> putStep(out, "EXECUTE", "已批准，待执行", "执行前请重新完成前置核验，取得预检令牌后再提交执行。");
+            case 5, 6 -> putStep(out, "WAIT_EXECUTION", "执行中，等待结果", "已受理不代表成功，终态以执行记录与验证结论为准。");
+            case 7 -> putStep(out, "DONE", "已完成", "查看操作记录与执行结果。");
+            case 8 -> putStep(out, "FAILED", "执行失败", "请查看执行记录与验证结论后人工处理。");
+            case 9 -> putStep(out, "ESCALATED", "已升级，待人工处理", "计划已升级，需人工介入处理。");
+            case 10 -> putStep(out, "STALE", "计划已失效", "命令内容已变化，需重新起草并重走审批。");
+            case 11 -> putStep(out, "REJECTED", "已驳回", "计划已驳回，未执行。");
+            default -> putStep(out, "UNKNOWN", "状态未回传", "请重新读取计划状态。");
+        }
+        return out;
+    }
+
+    private static void putStep(Map<String, Object> out, String code, String label, String hint) {
+        out.put("code", code);
+        out.put("label", label);
+        out.put("hint", hint);
+    }
+
+    /**
+     * 下一步可发起动作：enabled 只表状态层与身份层是否允许发起；审批回执与预检令牌属于本页会话内前置，
+     * 由前端本地门控（prerequisite 指明依赖）。全部不可点原因都是中文。
+     */
+    private static List<Map<String, Object>> actionsView(int status, int riskLevel, boolean approvalRequired,
+                                                         Integer approvalEligible, String approvedBy,
+                                                         String viewer, boolean canApprove, boolean canExecute) {
+        boolean loggedIn = viewer != null && !viewer.trim().isEmpty();
+        String viewerName = loggedIn ? viewer.trim() : null;
+        List<Map<String, Object>> actions = new ArrayList<>();
+
+        boolean precheckOk = false;
+        String precheckReason = null;
+        if (!loggedIn) {
+            precheckReason = "未登录后台账号";
+        } else if (!canApprove) {
+            precheckReason = "当前账号无审批权限";
+        } else if (riskLevel >= 3) {
+            precheckReason = "L3 风险动作不经网关执行";
+        } else if (status < 1 || status > 4) {
+            precheckReason = "当前状态不接受前置核验";
+        } else {
+            precheckOk = true;
+        }
+        actions.add(action("precheck", "前置核验", precheckOk, precheckReason, null));
+
+        boolean challengeOk = false;
+        String challengeReason = null;
+        if (!loggedIn) {
+            challengeReason = "未登录后台账号";
+        } else if (!canApprove) {
+            challengeReason = "当前账号无审批权限";
+        } else if (status != 3) {
+            challengeReason = "当前不在待审批状态";
+        } else {
+            challengeOk = true;
+        }
+        actions.add(action("approval_challenge", "领取审批回执", challengeOk, challengeReason, null));
+
+        boolean approveOk = false;
+        String approveReason = null;
+        if (!loggedIn) {
+            approveReason = "未登录后台账号";
+        } else if (!canApprove) {
+            approveReason = "当前账号无审批权限";
+        } else if (status != 3) {
+            approveReason = "当前不在待审批状态";
+        } else if (approvalEligible == null || approvalEligible != 1) {
+            approveReason = "审批资格未生效（approval_eligible=0）";
+        } else {
+            approveOk = true;
+        }
+        actions.add(action("approve", "批准", approveOk, approveReason, "approval_challenge"));
+
+        boolean rejectOk = false;
+        String rejectReason = null;
+        if (!loggedIn) {
+            rejectReason = "未登录后台账号";
+        } else if (!canApprove) {
+            rejectReason = "当前账号无审批权限";
+        } else if (status != 3) {
+            rejectReason = "当前不在待审批状态";
+        } else {
+            rejectOk = true;
+        }
+        actions.add(action("reject", "驳回", rejectOk, rejectReason, "approval_challenge"));
+
+        boolean executeOk = false;
+        String executeReason = null;
+        if (!loggedIn) {
+            executeReason = "未登录后台账号";
+        } else if (!canExecute) {
+            executeReason = "当前账号无执行权限";
+        } else if (riskLevel >= 3) {
+            executeReason = "L3 风险动作不经网关执行";
+        } else {
+            boolean stateOk = status == 4 || (status == 2 && riskLevel == 1 && !approvalRequired);
+            if (!stateOk) {
+                executeReason = status == 3 || status == 2 ? "尚未批准，不能执行" : "当前状态不接受执行";
+            } else if (status == 4 && viewerName != null && viewerName.equals(approvedBy)) {
+                executeReason = "执行人不能与审批人相同（需另一名具备执行权限的人执行）";
+            } else {
+                executeOk = true;
+            }
+        }
+        actions.add(action("execute", "执行", executeOk, executeReason, "precheck"));
+        return actions;
+    }
+
+    private static Map<String, Object> action(String code, String label, boolean enabled,
+                                              String reason, String prerequisite) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("code", code);
+        out.put("label", label);
+        out.put("enabled", enabled);
+        out.put("reason", enabled ? null : reason);
+        out.put("prerequisite", prerequisite);
         return out;
     }
 

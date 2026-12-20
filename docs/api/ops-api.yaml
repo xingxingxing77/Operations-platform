@@ -444,7 +444,7 @@ paths:
       x-mallops-status: implemented
       parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
       responses:
-        '200': { description: "data = {plan: 原详情对象(键与值不变) + preconditions/params/risk_level/version/approval_required/status_history + 顶层 domain/incident_title/incident_severity/incident_status/order_id/order_sn/approved_at/latest_execution_*/command_digest/command_summary/dry_run_supported}；查无 ⇒ 404 OPS_PLAN_NOT_FOUND" }
+        '200': { description: "data = {plan: 原详情对象(键与值不变) + preconditions/params/risk_level/version/approval_required/status_history + 顶层 domain/incident_title/incident_severity/incident_status/order_id/order_sn/approved_at/latest_execution_*/command_digest/command_summary/dry_run_supported + Y-P2：diagnosis_run({run_id,status,status_label,create_time}|null)/next_step({code,label,hint})/actions([{code,label,enabled,reason,prerequisite}])/created({created_by,create_time,initial_status,initial_status_label})}；查无 ⇒ 404 OPS_PLAN_NOT_FOUND" }
 
   /ops/repair-plans/{planId}/dry-run:
     x-mallops-service: mall-admin
@@ -1080,6 +1080,7 @@ paths:
         - { name: domain, in: query, schema: { type: string, enum: [A, B, C, D, E] }, description: "按有效业务域筛选；非法值 400 REPAIR_PLAN_DOMAIN_INVALID" }
         - { name: keyword, in: query, schema: { type: string, maxLength: 64 }, description: "匹配计划号/动作/事件号/事件标题/订单号/订单主键；去空白后最长 64 字符，超长 400 REPAIR_PLAN_KEYWORD_INVALID" }
         - { name: riskLevel, in: query, schema: { type: integer, minimum: 0, maximum: 3 }, description: "风险档位 0~3；非法值 400 REPAIR_PLAN_RISK_LEVEL_INVALID" }
+        - { name: stage, in: query, schema: { type: string, enum: [waiting_precheck, waiting_approval, waiting_execute, pending_human, pending_my_action, in_progress, finished] }, description: "状态页签服务端筛选（Y-P2）；pending_my_action 按当前登录人审批/执行权限与职责分离计算；非法值 400 REPAIR_PLAN_STAGE_INVALID" }
         - { name: pageNum, in: query, schema: { type: integer, minimum: 1, default: 1 } }
         - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
       responses:
@@ -1093,6 +1094,22 @@ paths:
                   - type: object
                     properties:
                       data: { allOf: [ { $ref: '#/components/schemas/CommonPage' }, { type: object, properties: { list: { type: array, items: { $ref: '#/components/schemas/PlanSummary' } } } } ] }
+        '400': { description: "REPAIR_PLAN_DOMAIN_INVALID / REPAIR_PLAN_KEYWORD_INVALID / REPAIR_PLAN_RISK_LEVEL_INVALID / REPAIR_PLAN_STAGE_INVALID" }
+
+  /ops/repair-plans/summary:
+    x-mallops-service: mall-admin
+    get:
+      tags: [repair-plans]
+      summary: 修复计划队列状态计数（全局，不按当前页）
+      x-mallops-batch: Y-P2
+      x-mallops-status: implemented
+      parameters:
+        - { name: incidentNo, in: query, schema: { type: string } }
+        - { name: domain, in: query, schema: { type: string, enum: [A, B, C, D, E] }, description: "按有效业务域筛选；非法值 400 REPAIR_PLAN_DOMAIN_INVALID" }
+        - { name: keyword, in: query, schema: { type: string, maxLength: 64 }, description: "匹配计划号/动作/事件号/事件标题/订单号/订单主键；去空白后最长 64 字符，超长 400 REPAIR_PLAN_KEYWORD_INVALID" }
+        - { name: riskLevel, in: query, schema: { type: integer, minimum: 0, maximum: 3 }, description: "风险档位 0~3；非法值 400 REPAIR_PLAN_RISK_LEVEL_INVALID" }
+      responses:
+        '200': { description: "OK（data: {total, status_counts(全 11 状态键), pending_human, pending_my_action, in_progress, finished}；pending_my_action 按当前登录人职责分离计算，不按当前页）" }
         '400': { description: "REPAIR_PLAN_DOMAIN_INVALID / REPAIR_PLAN_KEYWORD_INVALID / REPAIR_PLAN_RISK_LEVEL_INVALID" }
 
   /ops/repair-plans/{planId}/approval-challenge:
