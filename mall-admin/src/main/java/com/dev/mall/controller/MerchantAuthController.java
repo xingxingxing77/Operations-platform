@@ -6,6 +6,7 @@ import com.dev.mall.common.context.MerchantContext;
 import com.dev.mall.dto.MerchantLoginParam;
 import com.dev.mall.dto.MerchantLoginResult;
 import com.dev.mall.dto.MerchantProfile;
+import com.dev.mall.dto.MerchantRegisterParam;
 import com.dev.mall.model.UmsMenu;
 import com.dev.mall.service.MerchantService;
 import com.dev.mall.util.StpMerchantUtil;
@@ -25,8 +26,9 @@ import java.util.Map;
  * 商家面账号接口：登录、登出、当前商家资料与商家菜单（B-MT1）。
  *
  * <p>路径落在服务内 {@code /merchant/**}（经网关 {@code /mall-merchant/merchant/**} 转发）；
- * 除 {@code POST /merchant/login} 外都由 {@code MerchantAuthInterceptor} 校验商家令牌并写入
- * {@code MerchantContext}，控制器与下游服务只从上下文取 merchantId，忽略请求里自报的值。
+ * 除公开的 {@code POST /merchant/login} 与 {@code POST /merchant/register} 外，都由
+ * {@code MerchantAuthInterceptor} 校验商家令牌并写入 {@code MerchantContext}，
+ * 控制器与下游服务只从上下文取 merchantId，忽略请求里自报的值。
  */
 @Controller
 @Tag(name = "MerchantAuthController", description = "商家账号与菜单")
@@ -48,13 +50,28 @@ public class MerchantAuthController {
             return ResponseEntity.status(401).body(
                     CommonResult.failed(401L, result.getFailureCode() + ": " + result.getFailureMessage(), null));
         }
+        return ResponseEntity.ok(CommonResult.success(authPayload(result)));
+    }
+
+    /**
+     * 商家注册（注册即登录）：成功直接返回与登录同形的 token/tokenHead 与商家身份。
+     * 用户名重复由服务层抛 409（{@code MERCHANT_USERNAME_TAKEN}），参数不合法走既有参数校验响应。
+     */
+    @Operation(summary = "商家注册（注册即登录）")
+    @RequestMapping(value = "/register", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> register(@Validated @RequestBody MerchantRegisterParam param) {
+        return CommonResult.success(authPayload(merchantService.register(param)));
+    }
+
+    private static Map<String, Object> authPayload(MerchantLoginResult result) {
         Map<String, Object> data = new HashMap<>();
         data.put("token", result.getToken());
         data.put("tokenHead", result.getTokenHead());
         data.put("merchantId", result.getMerchantId());
         data.put("username", result.getUsername());
         data.put("role", result.getRole());
-        return ResponseEntity.ok(CommonResult.success(data));
+        return data;
     }
 
     @Operation(summary = "商家登出（只注销当前商家令牌，不触碰平台会话）")

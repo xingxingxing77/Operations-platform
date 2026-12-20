@@ -21,8 +21,9 @@ import java.util.Map;
  *
  * <p>两条规则：
  * <ul>
- *   <li>路径匹配 {@code /merchant/**} 的 handler（公开登录口 {@code /merchant/login} 除外）必须带
- *       {@code @MerchantScoped}（类或方法），且不得带 {@code @PlatformOnly}；</li>
+ *   <li>路径匹配 {@code /merchant/**} 的 handler（公开登录口 {@code /merchant/login} 与公开注册口
+ *       {@code /merchant/register} 除外）必须带 {@code @MerchantScoped}（类或方法），且不得带
+ *       {@code @PlatformOnly}；</li>
  *   <li>路径匹配 {@code /admin/merchant/**} 的 handler 必须带 {@code @PlatformOnly}（平台显式声明）。</li>
  * </ul>
  *
@@ -59,7 +60,7 @@ public class MerchantScopeContract implements SmartInitializingSingleton {
             boolean platformOnly = has(hm, PlatformOnly.class);
             String who = hm.getBeanType().getSimpleName() + "#" + hm.getMethod().getName();
             for (String pattern : info.getPatternValues()) {
-                if ("/merchant/login".equals(pattern)) {
+                if ("/merchant/login".equals(pattern) || "/merchant/register".equals(pattern)) {
                     continue;
                 }
                 if (pattern.equals("/merchant") || pattern.startsWith("/merchant/")) {

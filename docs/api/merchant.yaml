@@ -36,6 +36,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CommonResult'
+  /mall-merchant/merchant/register:
+    post:
+      summary: 商家注册（注册即登录）
+      description: >-
+        公开注册口；创建 status=1 的商家与 role=OWNER 的商家账号并直接签发商家令牌（响应与登录同形）。
+        用户名全局唯一，重复返回 HTTP 409（MERCHANT_USERNAME_TAKEN）；参数不合法返回 HTTP 400。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MerchantRegisterParam'
+      responses:
+        '200':
+          description: 注册并登录成功，返回 token、tokenHead、merchantId 等
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchantLoginResponse'
+        '400':
+          description: 参数校验失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
+        '409':
+          description: 用户名已被注册（MERCHANT_USERNAME_TAKEN）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommonResult'
   /mall-merchant/merchant/logout:
     post:
       summary: 商家登出（只注销当前商家令牌）
@@ -928,6 +960,32 @@ components:
         merchantId:
           type: integer
           description: 服务端忽略的自报字段（防伪造探针）
+    MerchantRegisterParam:
+      type: object
+      required: [name, contactName, contactPhone, username, password]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          description: 店铺名称
+        contactName:
+          type: string
+          maxLength: 50
+          description: 联系人
+        contactPhone:
+          type: string
+          maxLength: 32
+          description: 联系电话（数字、+、-、空格，6-32 位）
+        username:
+          type: string
+          pattern: '^[A-Za-z0-9_.-]{3,64}$'
+          description: 登录用户名（全局唯一）
+        password:
+          type: string
+          format: password
+          minLength: 6
+          maxLength: 64
+          description: 登录密码
     MerchantLoginResponse:
       type: object
       properties:

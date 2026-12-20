@@ -56,7 +56,7 @@ public class MerchantAuthInterceptor implements HandlerInterceptor {
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws IOException {
         // B-MT6：@MerchantScoped 从“标记”变成真闸门——进控制器前先核对声明；缺声明兜底 500，误标 @PlatformOnly 按跨面 403。
-        if (handler instanceof HandlerMethod hm && !isPublicLogin(request)) {
+        if (handler instanceof HandlerMethod hm && !isPublicAuth(request)) {
             if (MerchantScopeContract.has(hm, PlatformOnly.class)) {
                 LOGGER.warn("平台接口误入商家面被拒 uri={}", request.getRequestURI());
                 return reject(response, HttpServletResponse.SC_FORBIDDEN,
@@ -113,10 +113,12 @@ public class MerchantAuthInterceptor implements HandlerInterceptor {
         MerchantContext.clear();
     }
 
-    private static boolean isPublicLogin(HttpServletRequest request) {
-        return "POST".equalsIgnoreCase(request.getMethod())
-                && request.getRequestURI() != null
-                && request.getRequestURI().endsWith("/merchant/login");
+    private static boolean isPublicAuth(HttpServletRequest request) {
+        if (!"POST".equalsIgnoreCase(request.getMethod()) || request.getRequestURI() == null) {
+            return false;
+        }
+        String uri = request.getRequestURI();
+        return uri.endsWith("/merchant/login") || uri.endsWith("/merchant/register");
     }
 
     private boolean isPlatformLoggedIn() {

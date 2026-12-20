@@ -4,6 +4,7 @@ import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.context.MerchantContext;
 import com.dev.mall.dto.MerchantLoginResult;
 import com.dev.mall.dto.MerchantProfile;
+import com.dev.mall.dto.MerchantRegisterParam;
 import com.dev.mall.model.UmsMenu;
 import com.dev.mall.model.UmsMerchant;
 
@@ -12,8 +13,11 @@ import java.util.List;
 /** 商家主数据、商家登录态与平台侧商家审核/禁用服务（B-MT1）。 */
 public interface MerchantService {
 
-    /** 商家账号登录：口令 BCrypt 校验 + 商家/账号启停状态校验，成功后签发商家独立令牌。 */
+    /** 商家账号登录：口令校验 + 商家/账号启停状态校验，成功后签发商家独立令牌。 */
     MerchantLoginResult login(String username, String password);
+
+    /** 商家注册（注册即登录）：创建正常状态商家与 OWNER 账号并签发商家令牌；用户名重复抛 409。 */
+    MerchantLoginResult register(MerchantRegisterParam param);
 
     /** 当前令牌对应商家的资料；merchantId 只取 MerchantContext。 */
     MerchantProfile profile(MerchantContext.Identity identity);

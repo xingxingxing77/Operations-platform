@@ -3,12 +3,15 @@ package com.dev.mall.service.impl;
 import cn.dev33.satoken.stp.SaTokenInfo;
 import cn.hutool.crypto.digest.BCrypt;
 import com.dev.mall.common.api.CommonPage;
+import com.dev.mall.common.api.MerchantErrorCode;
 import com.dev.mall.common.constant.MerchantConstant;
 import com.dev.mall.common.context.MerchantContext;
+import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.dao.MerchantMenuDao;
 import com.dev.mall.dto.MerchantLoginResult;
 import com.dev.mall.dto.MerchantProfile;
+import com.dev.mall.dto.MerchantRegisterParam;
 import com.dev.mall.mapper.UmsMerchantMapper;
 import com.dev.mall.mapper.UmsMerchantUserMapper;
 import com.dev.mall.model.UmsMenu;
@@ -18,9 +21,13 @@ import com.dev.mall.service.MerchantService;
 import com.dev.mall.util.StpMerchantUtil;
 import com.github.pagehelper.PageHelper;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Date;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * 商家登录与主数据服务实现。
@@ -76,6 +83,44 @@ public class MerchantServiceImpl implements MerchantService {
         result.setMerchantId(merchant.getId());
         result.setUsername(user.getUsername());
         result.setRole(user.getRole());
+        return result;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public MerchantLoginResult register(MerchantRegisterParam param) {
+        String username = param.getUsername().trim();
+        if (merchantUserMapper.selectByUsername(username) != null) {
+            throw new ApiException(MerchantErrorCode.MERCHANT_USERNAME_TAKEN);
+        }
+        Date now = new Date();
+        UmsMerchant merchant = new UmsMerchant();
+        merchant.setMerchantNo("M" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase());
+        merchant.setName(param.getName().trim());
+        merchant.setContactName(param.getContactName().trim());
+        merchant.setContactPhone(param.getContactPhone().trim());
+        // 注册即登录：注册后商家直接为正常状态，账号直接启用，平台仍可随后在商家管理里禁用。
+        merchant.setStatus(MerchantConstant.MERCHANT_STATUS_APPROVED);
+        merchant.setCreateTime(now);
+        merchant.setUpdateTime(now);
+        try {
+            merchantMapper.insert(merchant);
+            UmsMerchantUser user = new UmsMerchantUser();
+            user.setMerchantId(merchant.getId());
+            user.setUsername(username);
+            user.setPassword(BCrypt.hashpw(param.getPassword()));
+            user.setNickName(param.getContactName().trim());
+            user.setRole("OWNER");
+            user.setStatus(MerchantConstant.USER_STATUS_ENABLED);
+            user.setCreateTime(now);
+            merchantUserMapper.insert(user);
+        } catch (DuplicateKeyException e) {
+            throw new ApiException(MerchantErrorCode.MERCHANT_USERNAME_TAKEN);
+        }
+        MerchantLoginResult result = login(username, param.getPassword());
+        if (!result.isSuccess()) {
+            throw new ApiException("商家注册后自动登录失败：" + result.getFailureMessage());
+        }
         return result;
     }
 

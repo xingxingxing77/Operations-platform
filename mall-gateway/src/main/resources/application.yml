@@ -168,6 +168,7 @@ secure:
       - "/mall-admin/admin/login"
       - "/mall-admin/admin/register"
       - "/mall-merchant/merchant/login" # 商家面登录口；其余 /mall-merchant/** 走 StpMerchantUtil 登录校验
+      - "/mall-merchant/merchant/register" # 商家面注册口（注册即登录）；其余 /mall-merchant/** 走 StpMerchantUtil 登录校验
       # /mall-admin/minio/upload 原先在白名单里 = 任意匿名者可往公开只读桶里写对象（T-36）。
       # 后台上传本来就在登录态下使用，去掉白名单不影响正常功能。
       # ✅ 2026-09-21 统一步验实测：这条删除**不需要**同步 Nacos —— Nacos 的 mall-gateway-dev.yaml 里从来没有

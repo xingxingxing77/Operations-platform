@@ -72,6 +72,7 @@ class MerchantAuthIT {
 
     private static final String USERNAME_A = "it_mt1_a";
     private static final String USERNAME_B = "it_mt1_b";
+    private static final String REGISTER_USERNAME = "it_mt1_reg";
     private static final String PASSWORD_A = "it-mt1-pass-a";
     private static final String PASSWORD_B = "it-mt1-pass-b";
 
@@ -115,6 +116,8 @@ class MerchantAuthIT {
         try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
             s.execute("DELETE FROM ums_menu WHERE id IN (" + MENU_MERCHANT + "," + MENU_PLATFORM + ")");
             s.execute("DELETE FROM ums_merchant_user WHERE id IN (" + USER_A + "," + USER_B + ")");
+            s.execute("DELETE FROM ums_merchant_user WHERE username = '" + REGISTER_USERNAME + "'");
+            s.execute("DELETE FROM ums_merchant WHERE name = 'IT-MT1 注册商家'");
             s.execute("DELETE FROM ums_merchant WHERE id IN (" + MERCHANT_A + "," + MERCHANT_B + "," + MERCHANT_PENDING + ")");
         }
     }
@@ -310,6 +313,72 @@ class MerchantAuthIT {
                         .header("Authorization", "Bearer " + merchantToken))
                 .andReturn();
         assertThat(profile.getResponse().getStatus()).isIn(401, 403);
+    }
+
+    @Test
+    @DisplayName("M1-05/N05：商家注册即登录，创建正常状态商家与 OWNER 账号并返回可用令牌")
+    void registerCreatesApprovedMerchantOwnerAndReturnsUsableToken() throws Exception {
+        MvcResult reg = mockMvc.perform(post("/merchant/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"IT-MT1 注册商家\",\"contactName\":\"注册联系人\","
+                                + "\"contactPhone\":\"13800000009\",\"username\":\"" + REGISTER_USERNAME + "\","
+                                + "\"password\":\"" + PASSWORD_A + "\"}"))
+                .andReturn();
+        assertThat(reg.getResponse().getStatus()).isEqualTo(200);
+        JsonNode body = JSON.readTree(reg.getResponse().getContentAsString());
+        assertThat(body.get("code").asInt()).isEqualTo(200);
+        JsonNode data = body.get("data");
+        assertThat(data.get("token").asText()).isNotBlank();
+        assertThat(data.get("tokenHead").asText()).isNotBlank();
+        assertThat(data.get("username").asText()).isEqualTo(REGISTER_USERNAME);
+        assertThat(data.get("role").asText()).isEqualTo("OWNER");
+        long merchantId = data.get("merchantId").asLong();
+
+        assertThat(scalar("SELECT status FROM ums_merchant WHERE id = " + merchantId)).isEqualTo(1L);
+        assertThat(scalar("SELECT COUNT(*) FROM ums_merchant_user WHERE merchant_id = " + merchantId
+                + " AND username = '" + REGISTER_USERNAME + "' AND role = 'OWNER' AND status = 1")).isEqualTo(1L);
+
+        MvcResult profile = mockMvc.perform(get("/merchant/profile")
+                        .header("Authorization", "Bearer " + data.get("token").asText()))
+                .andReturn();
+        assertThat(profile.getResponse().getStatus()).isEqualTo(200);
+        JsonNode profileData = JSON.readTree(profile.getResponse().getContentAsString()).get("data");
+        assertThat(profileData.get("merchantId").asLong()).isEqualTo(merchantId);
+        assertThat(profileData.get("username").asText()).isEqualTo(REGISTER_USERNAME);
+        assertThat(profile.getResponse().getContentAsString()).doesNotContain("password");
+
+        MvcResult logout = mockMvc.perform(post("/merchant/logout")
+                        .header("Authorization", "Bearer " + data.get("token").asText()))
+                .andReturn();
+        assertThat(logout.getResponse().getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    @DisplayName("M1-05/N05：重复用户名 409；非法参数 400 且不落库")
+    void registerRejectsDuplicateUsernameAndInvalidPayload() throws Exception {
+        String payload = "{\"name\":\"IT-MT1 注册商家\",\"contactName\":\"注册联系人\","
+                + "\"contactPhone\":\"13800000009\",\"username\":\"" + REGISTER_USERNAME + "\","
+                + "\"password\":\"" + PASSWORD_A + "\"}";
+        MvcResult first = mockMvc.perform(post("/merchant/register")
+                        .contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andReturn();
+        assertThat(first.getResponse().getStatus()).isEqualTo(200);
+        String token = JSON.readTree(first.getResponse().getContentAsString()).get("data").get("token").asText();
+        mockMvc.perform(post("/merchant/logout").header("Authorization", "Bearer " + token));
+
+        MvcResult duplicate = mockMvc.perform(post("/merchant/register")
+                        .contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andReturn();
+        assertThat(duplicate.getResponse().getStatus()).isEqualTo(409);
+        assertThat(duplicate.getResponse().getContentAsString()).contains("MERCHANT_USERNAME_TAKEN");
+
+        MvcResult invalid = mockMvc.perform(post("/merchant/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"x\",\"contactName\":\"y\",\"contactPhone\":\"13800000009\","
+                                + "\"username\":\"ab\",\"password\":\"123\"}"))
+                .andReturn();
+        assertThat(invalid.getResponse().getStatus()).isEqualTo(400);
+        assertThat(scalar("SELECT COUNT(*) FROM ums_merchant WHERE name = 'IT-MT1 注册商家'")).isEqualTo(1L);
     }
 
     // ---------------- helpers ----------------

@@ -98,6 +98,7 @@
 |---|---|---|
 | `MERCHANT_UNAUTHENTICATED` | 商家未登录、商家令牌缺失/失效或账号口令不对 | 401（`MerchantAuthInterceptor` / 登录接口） |
 | `MERCHANT_DISABLED` | 商家未启用/被禁用，或商家账号被禁用 | 401（`MerchantAuthInterceptor` / 登录接口） |
+| `MERCHANT_USERNAME_TAKEN` | 商家注册用户名已被占用（`ums_merchant_user.username` 全局唯一） | 409（`MerchantServiceImpl.register` / `MerchantHttpStatusAdvice`） |
 | `MERCHANT_REALM_FORBIDDEN` | 跨面令牌：商家令牌访问平台接口，或平台令牌访问商家接口 | 403（`AdminAuthWebConfig` / `MerchantAuthInterceptor` / 网关 `SaTokenConfig`） |
 | `MERCHANT_RESOURCE_NOT_FOUND` | 资源不存在或不属于当前商家（B-MT2 商品/SKU 等） | 404（`MerchantHttpStatusAdvice` 落 HTTP 404；商家面单条/批量统一） |
 | `MERCHANT_FORBIDDEN` | 商家面越权操作（如试图修改商品归属商家） | 403（`MerchantProductServiceImpl` / `MerchantHttpStatusAdvice`） |

@@ -54,6 +54,7 @@ class MerchantRouteConfigTest {
         Map<String, Object> ignore = (Map<String, Object>) secure.get("ignore");
         List<String> urls = (List<String>) ignore.get("urls");
         assertThat(urls).contains("/mall-merchant/merchant/login");
+        assertThat(urls).contains("/mall-merchant/merchant/register");
     }
 
     private static Map<String, Object> route(List<Map<String, Object>> routes, String id) {

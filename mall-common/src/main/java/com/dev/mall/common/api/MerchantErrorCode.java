@@ -47,7 +47,11 @@ public enum MerchantErrorCode implements IErrorCode {
 
     /** 平台面结算记录不存在（商家/提现/月结单/发票等）。 */
     SETTLEMENT_NOT_FOUND(404,
-            "SETTLEMENT_NOT_FOUND: 结算记录或商家不存在");
+            "SETTLEMENT_NOT_FOUND: 结算记录或商家不存在"),
+
+    /** 商家注册用户名已被占用（ums_merchant_user.username 全局唯一）。 */
+    MERCHANT_USERNAME_TAKEN(409,
+            "MERCHANT_USERNAME_TAKEN: 用户名已被注册");
 
     private final long code;
     private final String message;

@@ -111,6 +111,7 @@ class MerchantIsolationIT {
     private static final String PASSWORD_A = "it-mt6-pass-a";
     private static final String PASSWORD_B = "it-mt6-pass-b";
     private static final String CREATE_A_SN = "IT-MT6-CREATE-A";
+    private static final String REGISTER_USERNAME = "it_mt6_reg";
 
     private static final String INVENTORY_FILE =
             "方案/商家维度与多租户/specs/接口清单与测试矩阵.md";
@@ -244,7 +245,9 @@ class MerchantIsolationIT {
             s.execute("DELETE FROM pms_product WHERE id IN (" + PRODUCT_A + "," + PRODUCT_B + ")");
             s.execute("DELETE FROM pms_product WHERE product_sn = '" + CREATE_A_SN + "'");
             s.execute("DELETE FROM ums_merchant_user WHERE id IN (" + USER_A + "," + USER_B + ")");
+            s.execute("DELETE FROM ums_merchant_user WHERE username = '" + REGISTER_USERNAME + "'");
             s.execute("DELETE FROM ums_menu WHERE id IN (" + MENU_MERCHANT + "," + MENU_PLATFORM + ")");
+            s.execute("DELETE FROM ums_merchant WHERE name = 'IT-MT6 注册商家'");
             s.execute("DELETE FROM ums_merchant WHERE id IN (" + MERCHANT_A + "," + MERCHANT_B + ")");
         }
     }
@@ -252,7 +255,7 @@ class MerchantIsolationIT {
     // ---------------- 清单全部商家接口逐个跨商家负向 ----------------
 
     @Test
-    @DisplayName("清单 §2 商家面 34 条全量逐条负向：A 令牌访问 B 的商品/子单/售后/结算/月结单/发票一律 404/403 且 B 数据不变")
+    @DisplayName("清单 §2 商家面 35 条全量逐条负向：A 令牌访问 B 的商品/子单/售后/结算/月结单/发票一律 404/403 且 B 数据不变")
     void everyInventoryMerchantEndpointIsCrossMerchantScoped() throws Exception {
         Set<String> covered = new LinkedHashSet<>();
         String tokenA = login(USERNAME_A, PASSWORD_A);
@@ -268,6 +271,24 @@ class MerchantIsolationIT {
         assertThat(JSON.readTree(login.getResponse().getContentAsString()).get("data").get("merchantId").asLong())
                 .isEqualTo(MERCHANT_A);
         covered.add("POST /merchant/login");
+
+        // M1-05 注册（注册即登录）：公开口直接签发商家令牌；用后立即登出并清理
+        MvcResult register = mockMvc.perform(post("/merchant/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"IT-MT6 注册商家\",\"contactName\":\"注册联系人\","
+                                + "\"contactPhone\":\"13800000009\",\"username\":\"" + REGISTER_USERNAME + "\","
+                                + "\"password\":\"" + PASSWORD_A + "\"}"))
+                .andReturn();
+        assertThat(register.getResponse().getStatus()).isEqualTo(200);
+        JsonNode registerData = JSON.readTree(register.getResponse().getContentAsString()).get("data");
+        String registerToken = registerData.get("token").asText();
+        assertThat(registerToken).isNotBlank();
+        assertThat(registerData.get("role").asText()).isEqualTo("OWNER");
+        covered.add("POST /merchant/register");
+        MvcResult registerLogout = mockMvc.perform(post("/merchant/logout")
+                        .header("Authorization", "Bearer " + registerToken))
+                .andReturn();
+        assertThat(registerLogout.getResponse().getStatus()).isEqualTo(200);
 
         // M1-02 登出：无令牌 401
         MvcResult logoutAnonymous = mockMvc.perform(post("/merchant/logout")).andReturn();
@@ -652,9 +673,9 @@ class MerchantIsolationIT {
         assertThat(JSON.readTree(profileB.getResponse().getContentAsString()).get("data").get("merchantId").asLong())
                 .isEqualTo(MERCHANT_B);
 
-        // 清单覆盖：34 条由本测试现场解析的清单逐条核对，少一条都失败
+        // 清单覆盖：35 条由本测试现场解析的清单逐条核对，少一条都失败
         Set<String> inventory = parseInventoryKeys();
-        assertThat(inventory).as("清单 §2 商家面接口解析没吃进 34 条").hasSize(34);
+        assertThat(inventory).as("清单 §2 商家面接口解析没吃进 35 条").hasSize(35);
         assertThat(covered).as("清单 §2 商家面接口必须逐条有跨商家/负向断言").containsExactlyInAnyOrderElementsOf(inventory);
     }
 

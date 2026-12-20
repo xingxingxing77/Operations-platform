@@ -35,12 +35,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * <p>口径：
  * <ol>
- *   <li>清单 §2 的商家面接口（M1/M2/M4/M5/M9 共 34 行）与源码 {@code /merchant/**} 映射双向一致——
+ *   <li>清单 §2 的商家面接口（M1/M2/M4/M5/M9 共 35 行）与源码 {@code /merchant/**} 映射双向一致——
  *       清单有代码无 ⇒ 违规；代码有清单无（含“偷偷新增导出/批量接口”）⇒ 违规；</li>
- *   <li>除公开登录口 {@code POST /merchant/login} 外，每个商家面 handler 必须带 {@code @MerchantScoped}
+ *   <li>除公开登录口 {@code POST /merchant/login} 与公开注册口 {@code POST /merchant/register} 外，
+ *       每个商家面 handler 必须带 {@code @MerchantScoped}
  *       （类或方法）且方法体内显式取 {@code MerchantContext.require()}（两个委托白名单见下）；</li>
  *   <li>平台 {@code /admin/merchant/**} 的 handler 必须带 {@code @PlatformOnly}；</li>
- *   <li>选择器自证：现场至少扫到 34 个商家面 handler；</li>
+ *   <li>选择器自证：现场至少扫到 35 个商家面 handler；</li>
  *   <li>阳性对照走内存/临时夹具：同一把刀喂「缺注解」「带注解但不取上下文」「清单外新增接口」必须逐条报出；
  *       另验证 {@link MerchantScopeContract} 对缺注解控制器抛错、对已标注控制器放行。</li>
  * </ol>
@@ -112,10 +113,10 @@ class MerchantScopeScanTest {
             }
         }
 
-        // 选择器自证：现数 34 个商家面 handler（M1 4 + M2 11 + M4 3 + M5 4 + M9 12）。少了说明解析器瞎了。
-        assertThat(inventory).as("清单 §2 商家面表格解析没吃进足够的行").hasSize(34);
-        assertThat(handlers).as("源码里扫到的 /merchant/** handler 少于 34 个，别信零违规")
-                .hasSizeGreaterThanOrEqualTo(34);
+        // 选择器自证：现数 35 个商家面 handler（M1 5 + M2 11 + M4 3 + M5 4 + M9 12）。少了说明解析器瞎了。
+        assertThat(inventory).as("清单 §2 商家面表格解析没吃进足够的行").hasSize(35);
+        assertThat(handlers).as("源码里扫到的 /merchant/** handler 少于 35 个，别信零违规")
+                .hasSizeGreaterThanOrEqualTo(35);
         assertThat(platformHandlers).as("源码里至少要有 /admin/merchant/** 的平台管理 handler").isNotEmpty();
 
         List<String> violations = checkMerchantHandlers(handlers, inventory);
@@ -189,10 +190,12 @@ class MerchantScopeScanTest {
         HandlerMethod login = new HandlerMethod(new FakeLoginController(), FakeLoginController.class.getMethod("login"));
         RequestMappingInfo loginInfo = RequestMappingInfo.paths("/merchant/login")
                 .methods(RequestMethod.POST).build();
+        RequestMappingInfo registerInfo = RequestMappingInfo.paths("/merchant/register")
+                .methods(RequestMethod.POST).build();
         HandlerMethod platform = new HandlerMethod(new FakePlatformController(), FakePlatformController.class.getMethod("audit"));
         RequestMappingInfo platformInfo = RequestMappingInfo.paths("/admin/merchant/audit")
                 .methods(RequestMethod.GET).build();
-        MerchantScopeContract.validate(Map.of(scopedInfo, scoped, loginInfo, login, platformInfo, platform));
+        MerchantScopeContract.validate(Map.of(scopedInfo, scoped, loginInfo, login, registerInfo, login, platformInfo, platform));
 
         HandlerMethod barePlatform = new HandlerMethod(new FakeLeakController(), FakeLeakController.class.getMethod("leak"));
         RequestMappingInfo barePlatformInfo = RequestMappingInfo.paths("/admin/merchant/leak")
@@ -240,7 +243,8 @@ class MerchantScopeScanTest {
             }
         }
         for (Handler h : handlers) {
-            boolean publicLogin = "POST".equals(h.httpMethod()) && "/merchant/login".equals(h.path());
+            boolean publicLogin = "POST".equals(h.httpMethod())
+                    && ("/merchant/login".equals(h.path()) || "/merchant/register".equals(h.path()));
             if (h.httpMethod() == null || h.httpMethod().isEmpty()) {
                 violations.add("缺少 method 声明：" + h.who() + " (" + h.path() + ")");
             }
