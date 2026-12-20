@@ -36,9 +36,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DisplayName("未迁移形态负向夹具：缺 upgrade-return-tracking.sql 时产品 SQL 会打成什么样")
 class UnmigratedSchemaGuardIT {
 
-    /** 除 upgrade-return-tracking.sql 之外的全部脚本 = 生产尚未执行这条迁移时的库形态。 */
+    /**
+     * 生产尚未执行 upgrade-return-tracking.sql 时的库形态：包含 B-MT9-2a 的运费列迁移（否则列清单先撞
+     * freight_refund_amount，测不到本类要证明的 company/company_no 缺列）。
+     */
     private static final java.util.List<String> UNMIGRATED_SCRIPTS = java.util.List.of(
-            "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql");
+            "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
+            "upgrade-merchant-mt9-return-freight.sql");
 
     private static final MySQLContainer<?> UNMIGRATED = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall_unmigrated")
@@ -130,6 +134,9 @@ class UnmigratedSchemaGuardIT {
                     .as("共享夹具（含 upgrade-return-tracking.sql）应有两列").isEqualTo(2);
             assertThat(columnCount(unmigrated, "oms_order_return_apply", "company", "company_no"))
                     .as("未迁移夹具应零列").isZero();
+            // B-MT9-2a 的运费列两边都在（它不在本类要测的那份迁移里）
+            assertThat(columnCount(migrated, "oms_order_return_apply", "freight_refund_amount")).isEqualTo(1);
+            assertThat(columnCount(unmigrated, "oms_order_return_apply", "freight_refund_amount")).isEqualTo(1);
             // 两边都该有的列（upgrade-payment.sql 加的），说明差别只落在被点名的那一份脚本上
             assertThat(columnCount(unmigrated, "oms_order_return_apply", "refund_status")).isEqualTo(1);
             assertThat(columnCount(migrated, "oms_order_return_apply", "refund_status")).isEqualTo(1);

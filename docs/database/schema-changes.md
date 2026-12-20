@@ -1370,3 +1370,8 @@ SELECT realm, COUNT(*) FROM ums_menu GROUP BY realm; -- 执行后应看到平台
 |---|---|---|---|---|
 | `document/sql/seed-merchant-settlement-menus.sql` | DML 种子 | `ums_menu` 追加 6 条 `realm='merchant'` 结算菜单（merchantSettlement 结算总览 / merchantSettlementLedger 余额流水 / merchantSettlementDetail 子单结算明细 / merchantWithdrawal 提现管理 / merchantStatement 月结单 / merchantInvoice 发票管理，sort 7~12） | ✅ 已执行（rc=0；新增 id 35~40，商家菜单共 12 条；按 `(realm='merchant', name)` 判重，重复执行不新增） | `DELETE FROM ums_menu WHERE realm='merchant' AND name IN ('merchantSettlement','merchantSettlementLedger','merchantSettlementDetail','merchantWithdrawal','merchantStatement','merchantInvoice');` |
 | 契约联调夹具（脚本内联，未落文件） | DML 夹具 | `oms_settlement_config` 行 id=1（5%/2%/最低 1 元/configured=1）；9101 余额 100 与种子流水；9101/9102 月结单 2026-10（净服务费 10） | ✅ 已执行（rc=0；契约测试通过后库内留存 2 笔 9101 提现、1 张 9101 发票、3 份月结单、9101/9102/9103 余额与 SETTLE 流水，属测试数据，不参与结算扫描之外的业务判据） | 按 `merchant_id IN (9101,9102,9103)` 或 `biz_no LIKE 'CONTRACT-MT95%'` 清理对应行；D92 四步回滚时以本节备份恢复 |
+
+## 2026-12-20 · B-MT9-6 全量回归夹具补件（仅测试夹具，零真实库 DDL）
+
+- **新增脚本** `document/sql/upgrade-merchant-mt9-merchant-rate.sql`：仅含 `ums_merchant` 的 `commission_rate` / `service_fee_rate` 两列（#51 的子集）。用途 = 门户 IT 夹具（`mall-portal` 的 `MallMysqlContainer.SCHEMA_SCRIPTS`）补齐列；`UmsMerchantMapper` 的列清单已含这两列，门户夹具缺列会在登录/商品查询报 `Unknown column 'commission_rate'`（B-MT9-6 全量回归首跑现证）。管理后台夹具仍由 `upgrade-merchant-mt9-settlement.sql` 一次带全，不重复挂本子集。
+- **未在真实库执行**：真实本机库已由 #51 一次带上两列，无需再次执行；门户夹具只改列不加表，`EXPECTED_TABLES=107` 不变。回滚同 #51 的 `ALTER TABLE ums_merchant DROP COLUMN service_fee_rate, DROP COLUMN commission_rate;`。

@@ -76,7 +76,10 @@ final class MallMysqlContainer {
             // B-MT6：商家操作审计日志 ums_merchant_audit_log（+1 表；共享 mall.sql 夹具同步表数）
             "upgrade-merchant-mt6.sql",
             // B-MT9-1：oms_order_return_apply.freight_refund_amount（只改列，不加表数；退款执行与读上下文会用它）
-            "upgrade-merchant-mt9-return-freight.sql");
+            "upgrade-merchant-mt9-return-freight.sql",
+            // B-MT9-1 子集：ums_merchant 费率覆盖两列（只改列，不加表数；UmsMerchantMapper 的列清单已含这两列，
+            // 门户 IT 缺列会在登录/商品查询报 Unknown column —— B-MT9-6 全量回归现证）
+            "upgrade-merchant-mt9-merchant-rate.sql");
 
     /** 灌完脚本后的预期表数，随加入的脚本逐次累加：基线 dump = 78；
      *  加 ums_risk_event = 79；加 ums_member_ai_preference = 80；加 pms_comment_ai_fail_log = 81；
