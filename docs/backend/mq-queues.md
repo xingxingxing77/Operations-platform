@@ -72,7 +72,7 @@ spring.rabbitmq.listener.simple:
    事件写的是**同库同事务的一张表** `ops_trade_event`（决策 D2「第一跳不投 RabbitMQ」、库即真源）。
    ⇒ 别在本文件里找「支付成功队列」——没有，也不该现在建（队列参数建后不可改 = 上面第 1 条，
    在没有消费者的时候建拓扑 = 把 `T-18` 那类迁移债提前埋进交易链）。
-   台账面、开关与判据见 `docs/database/schema-changes.md` 的 MO-D104-7b 一节 + `plan/2026-10-17-M9-支付域事件化-施工细化稿.md`。
+   台账面、开关与判据见 `docs/database/schema-changes.md` 的 MO-D104-7b 一节 + `原计划件 2026-10-17-M9-支付域事件化-施工细化稿.md`。
    🔴 **2026-10-17 更正（本行原文是过期口径）**：两条主队列**都已配 DLX** —— `orderQueue` 带
    `x-dead-letter-exchange` + `x-dead-letter-routing-key`（`mall-portal/src/main/java/com/dev/mall/portal/config/RabbitMqConfig.java:45-51`），
    `seckillCancelQueue` 同形（`:178-185`，`T-18`）。本行留作沿革：那句话是批64 之前的形状。
@@ -104,7 +104,7 @@ spring.rabbitmq.listener.simple:
 | 投递 | `published_at` **恒 NULL** = 没投 MQ 的物理证据。翻案条件（细化稿 §6-D2）= 出现第二个真实消费者 ⇒ 那才补 relay，`published_at` 那一刻才有语义 | `document/sql/upgrade-trade-event-ledger.sql` 头注 ①；实测读数 `TradeEventReadApiIT` R1（NON_NULL 序列化下这个键整条不出现） |
 | 读 | `GET /internal/ops/trade-events?orderId=&limit=1~200`，双门 = `X-Mall-Internal-Token`（`/internal/**` 前缀）+ `mall.ops.enabled`（关档路由不注册 = 404）。🔴 `ops_reader`/`ops_writer` 对本表**零授权** ⇒ 台账的读法只有这一条口，⛔ 别为了省一枚端点去放权 | `InternalOpsTradeEventController.java`；实测 `TradeEventReadApiIT`（5 格：R1 H2 转实 / R2 入账可读 / R3 双门之一 / R4 双门之二声明在位 / R5 参数边界）；授权面 0 行见 7b 的 T6 |
 
-**它补掉的诊断缺口**（`Plan1/05` §4 的 H1 vs H2）：改前只有「通道说已付 / 本地说没付」两个并列读数，
+**它补掉的诊断缺口**（`原诊断工作流 05` §4 的 H1 vs H2）：改前只有「通道说已付 / 本地说没付」两个并列读数，
 分不清回调**压根没来**（H1）还是**来了被拒**（H2）—— H2 只能标 `unknown`。现在 `pay.callback.rejected`
 那行连同拒因（`payload.stage` = `sign` 验签没过 / `verdict` 逐字段核对没过）一次 HTTP 就读得到。
 mall-ai 侧的取数工具 = `trade_events(order_id)`（只挂 E 消息与链路域）。

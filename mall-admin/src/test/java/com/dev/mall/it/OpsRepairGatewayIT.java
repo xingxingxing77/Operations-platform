@@ -396,7 +396,7 @@ class OpsRepairGatewayIT {
         // 前置校验：十个存储过程 + 一个函数必须真在容器里建起来（脚本前置段创建的临时对象此时应已 DROP）
         // 计数沿革：6+1 → 7+1（MO-D104-5 ops_request_cancel）→ 10+1（2026-10-26 补登记
         // ops_run_append_evidence / ops_run_draft_plan / ops_detect_upsert_incident 三枚，
-        // 见 Plan1/03 §5.1 对象清单；此前断言没跟，provision 必红）
+        // 见 原数据库设计 03 §5.1 对象清单；此前断言没跟，provision 必红）
         assertThat(scalarLong("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
                 .as("容器内例程总数（10 过程 + 1 函数；MO-D104-5 起 7+1，2026-10-26 补登记 3 枚）").isEqualTo(11);
     }

@@ -206,7 +206,7 @@ class Settings:
     ops_diag_max_output_tokens: int = 4000
     # R4c：finish_reason=length 时用该上限重试一次。⚠️ 4000 是**常规单发**硬闸，
     # 重试是例外路径（对齐 16-P2-3 人工补跑的 8000）；预算预留仍按常规上限计算，
-    # 费用低估风险登记在 Plan1/21 §13，后续接 per-call cap 再收口。
+    # 费用低估风险登记在 原终审整改 21 §13，后续接 per-call cap 再收口。
     ops_diag_length_retry_max_output: int = 8000
     ops_diag_price_per_1k_cny: str = "0.0012"
     ops_diag_price_table_version: str = "v1"

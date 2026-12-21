@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS `pms_comment_ai_fail_log` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='评价 AI 分析失败账（与 pms_es_sync_fail_log 同形制）';
 ```
 
-🔴 **一处刻意留给用户拍的加强项**（⛔ 本单不擅自加）：`bumpPending` 靠 `WHERE comment_id=? AND status='PENDING'` 找"那一条在飞的账"，**并发对同一评价两次失败时可能各留一行 PENDING**。要堵死需要唯一约束，而 MySQL 不能对"仅 PENDING 行"建部分索引 ⇒ 得走**虚拟列 + 唯一索引**（与 `plan/05` 档 A 里 `T-19` 那条同一个手法、同一类执行权）。⇒ 建议：**先按 ES 那张的原分寸建（不加强）**，实践中 PENDING 多行只影响"重放多做一次"，不影响正确性；真要加再单开一单。
+🔴 **一处刻意留给用户拍的加强项**（⛔ 本单不擅自加）：`bumpPending` 靠 `WHERE comment_id=? AND status='PENDING'` 找"那一条在飞的账"，**并发对同一评价两次失败时可能各留一行 PENDING**。要堵死需要唯一约束，而 MySQL 不能对"仅 PENDING 行"建部分索引 ⇒ 得走**虚拟列 + 唯一索引**（与 `原待拍板与移交件 05` 档 A 里 `T-19` 那条同一个手法、同一类执行权）。⇒ 建议：**先按 ES 那张的原分寸建（不加强）**，实践中 PENDING 多行只影响"重放多做一次"，不影响正确性；真要加再单开一单。
 
 ## 3. 回滚
 
@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS `pms_comment_ai_fail_log` (
 ## 6. 不做什么（以及为什么）
 
 - ⛔ **不在请求线程里重试**：分析是异步旁路，重试要放在 `CommentAiService` 已有的有界池里（`core=1/max=2`），把它改成同步 = 拿会员提交评价的响应时间去赌一个外部服务。
-- ⛔ **不建"失败即告警"**：本仓对告警的口径是「重试 + 告警 + 降级」三件一起（见 `user-security-baseline-stance`），单加一张没人看的表不算告警；告警接线属运维面（`plan/05` 档 B）。
+- ⛔ **不建"失败即告警"**：本仓对告警的口径是「重试 + 告警 + 降级」三件一起（见 `user-security-baseline-stance`），单加一张没人看的表不算告警；告警接线属运维面（`原待拍板与移交件 05` 档 B）。
 - ⛔ **不动 `pms_es_sync_fail_log`**：那张表是 ES 链的，混用会让两条链的对账互相污染。
 - ⚠️ **表会不会变垃圾堆**：`RESOLVED` 保留 + `PENDING` 有重放口 ⇒ 上限是"评价量 × 失败率"。真要回收，走 §3.2 的排期，⛔ 不设 TTL 自动删（删了就等于没账）。
 
@@ -87,4 +87,4 @@ CREATE TABLE IF NOT EXISTS `pms_comment_ai_fail_log` (
 2. 建的话，**第 2 节那条加强项（虚拟列唯一索引）要不要一并做**（本单默认不做）。
 3. 谁执行、在哪一轮（本期只加不删，回滚 = revert 代码 ⇒ 风险面低；但 `T-19` 那笔账说明"纸面与执行分离"要一直守着）。
 
-🔴 登记位置：`plan/09` §2.1/§2.2、队列 `next_run_hint` ①、`docs/database/schema-changes.md` 一行「纸面待执行」。
+🔴 登记位置：`原收尾清单 09` §2.1/§2.2、队列 `next_run_hint` ①、`docs/database/schema-changes.md` 一行「纸面待执行」。

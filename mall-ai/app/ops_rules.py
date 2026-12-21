@@ -80,7 +80,7 @@ RULES: tuple[Rule, ...] = (
         params=("grace", "batch"),
         title_tpl="支付迟到：订单 {order_sn} 通道已成功但本地仍待支付",
         tier="REUSABLE", risk_level=2, repairable=True,
-        impl_ref="Plan1/02 §1.2-A1 + Plan1/08 A-1（PortalPaymentDao.xml:14-22 入账闸门）",
+        impl_ref="原后端开发文档 02 §1.2-A1 + 原动作矩阵 08 A-1（PortalPaymentDao.xml:14-22 入账闸门）",
         rescan=True,
         data_path_reason=(
             "本地支付批次扫描要按时间窗找已付却未入账的候选集，Java 查单口只按订单号查单点，没有批量窗口扫描能力"
@@ -97,7 +97,7 @@ RULES: tuple[Rule, ...] = (
         params=("batch",),
         title_tpl="已付款却被关：订单 {order_sn}（status={status}）存在支付事实",
         tier="NEEDS-API", risk_level=2, repairable=False,
-        impl_ref="Plan1/08 A-2（后台关单只许 status=0：OmsOrderServiceImpl.java:114,126；现仓无撤销关闭+退款写口）",
+        impl_ref="原动作矩阵 08 A-2（后台关单只许 status=0：OmsOrderServiceImpl.java:114,126；现仓无撤销关闭+退款写口）",
         rescan=True,
         data_path_reason=(
             "已付款却被关单要按状态组合全表找矛盾行，Java 侧只有单订单时间线且需 admin 登录态"
@@ -115,7 +115,7 @@ RULES: tuple[Rule, ...] = (
         params=("batch",),
         title_tpl="收货状态矛盾：订单 {order_sn} 已完成但收货确认缺失",
         tier="REUSABLE", risk_level=2, repairable=True,
-        impl_ref="Plan1/08 A-4 + MO-A4（2026-10-19）：reconcile_receive_status 已 enabled，"
+        impl_ref="原动作矩阵 08 A-4 + MO-A4（2026-10-19）：reconcile_receive_status 已 enabled，"
                  "portal CAS 写口在位；P1-3 起进场景正白名单（执行仍须审批/独立复核）",
         data_path_reason=(
             "收货状态冲突要按时间窗扫全部订单比对状态列，Java 没有内部批量扫描接口"
@@ -132,7 +132,7 @@ RULES: tuple[Rule, ...] = (
         params=("batch",),
         title_tpl="进行中单被软删：订单 {order_sn}（status={status}）",
         tier="REUSABLE", risk_level=2, repairable=True,
-        impl_ref="Plan1/08 A-5 + MO-WRAP-W2（2026-10-20）：restore_order_visibility 已 enabled"
+        impl_ref="原动作矩阵 08 A-5 + MO-WRAP-W2（2026-10-20）：restore_order_visibility 已 enabled"
                  "（反向门 + CAS）；P1-3 起进场景正白名单",
         data_path_reason=(
             "软删除但仍活跃的订单要全表排查 delete_status 与 status 组合，Java 无对应内部扫描接口"
@@ -150,7 +150,7 @@ RULES: tuple[Rule, ...] = (
         params=("timeout", "batch"),
         title_tpl="超时未付单未被关：订单 {order_sn}（超时任务应已收尾）",
         tier="REUSABLE", risk_level=1, repairable=True,
-        impl_ref="Plan1/08 A-3（cancelTimeOutOrder OmsPortalOrderServiceImpl.java:415-442；触发口 dev-only 待 M11 转正）",
+        impl_ref="原动作矩阵 08 A-3（cancelTimeOutOrder OmsPortalOrderServiceImpl.java:415-442；触发口 dev-only 待 M11 转正）",
         data_path_reason=(
             "超时未支付未关单要按创建时间窗批扫，Java 只有单订单查询，不提供时间窗扫描"
         ),
@@ -166,7 +166,7 @@ RULES: tuple[Rule, ...] = (
         params=("batch",),
         title_tpl="退货已受理但退款未发起：售后单 {id}（order_sn={order_sn}）",
         tier="REUSABLE", risk_level=2, repairable=True,
-        impl_ref="Plan1/08 B-3（AlipayRefundServiceImpl.java:64-124 编排齐；🔴 通道未验 alipay.refund.enabled=false）",
+        impl_ref="原动作矩阵 08 B-3（AlipayRefundServiceImpl.java:64-124 编排齐；🔴 通道未验 alipay.refund.enabled=false）",
         data_path_reason=(
             "退款未发起要按时间窗扫全部售后申请，Java 没有内部批量售后扫描接口"
         ),
@@ -183,7 +183,7 @@ RULES: tuple[Rule, ...] = (
         params=("unknown_hours", "batch"),
         title_tpl="退款结果未知挂账：售后单 {id}（refund_status=0 超窗）",
         tier="REUSABLE", risk_level=2, repairable=True, verdict="unknown_only",
-        impl_ref="Plan1/08 B-4 + MO-R9（2026-10-28）：reconcile_refund_status 已 enabled"
+        impl_ref="原动作矩阵 08 B-4 + MO-R9（2026-10-28）：reconcile_refund_status 已 enabled"
                  "（通道查询 TRUE→1/FALSE→2，查不到保持 unknown）；P1-3 起进场景正白名单，"
                  "但 unknown 仍是合法终态，⛔ 不猜成功",
         data_path_reason=(
@@ -216,7 +216,7 @@ RULES: tuple[Rule, ...] = (
         title_tpl="账面已坏：SKU {skuCode}（stock={stock} lock_stock={lockStock}）",
         tier="REUSABLE", risk_level=2, repairable=True,
         impl_ref=(
-            "Plan1/08 C-1（只读复用 /internal/stock/anomalies，StockReconcileController.java:43；"
+            "原动作矩阵 08 C-1（只读复用 /internal/stock/anomalies，StockReconcileController.java:43；"
             "D104-1 写半 /internal/ops/reconcile/stock-lock-ledger 已启用；sku 98/102 硬跳过）"
         ),
     ),
@@ -226,7 +226,7 @@ RULES: tuple[Rule, ...] = (
         sql=None, params=(),
         title_tpl="秒杀库存不一致：关联 {seckillGoodsId}（{reason}）",
         tier="REUSABLE", risk_level=1, repairable=True,
-        impl_ref="Plan1/08 C-2 + MO-M2d：检测面 = admin 只读对账口 GET /internal/seckill/stock/mismatches"
+        impl_ref="原动作矩阵 08 C-2 + MO-M2d：检测面 = admin 只读对账口 GET /internal/seckill/stock/mismatches"
                  "（InternalSeckillStockController；Redis↔DB 两侧比对无法用 SQL 表达，照 C-1 的 http 形制）",
     ),
     Rule(
@@ -240,7 +240,7 @@ RULES: tuple[Rule, ...] = (
         params=("threshold", "batch"),
         title_tpl="可售库存过低：SKU {sku_code}（stock={stock}）",
         tier="READ-ONLY", risk_level=0, repairable=False,
-        impl_ref="Plan1/08 C-4（low_stock 列无告警逻辑 ⇒ 阈值走 mall.ops.detect.low-stock-threshold）",
+        impl_ref="原动作矩阵 08 C-4（low_stock 列无告警逻辑 ⇒ 阈值走 mall.ops.detect.low-stock-threshold）",
         data_path_reason=(
             "低库存要按配置阈值扫全部 SKU，Java 库存异常口只返回负库存，不返回阈值以下全集"
         ),
@@ -257,7 +257,7 @@ RULES: tuple[Rule, ...] = (
         title_tpl="退货待处理超期：售后单 {id}（挂起超 {overdue_days} 天）",
         rescan=True,
         tier="REUSABLE", risk_level=2, repairable=True,
-        impl_ref="Plan1/08 D-1 + MO-WRAP-W3（2026-10-20）：handle_return_apply 已 enabled"
+        impl_ref="原动作矩阵 08 D-1 + MO-WRAP-W3（2026-10-20）：handle_return_apply 已 enabled"
                  "（事务 + status=0/金额门 + handle_man=ops:<execId>）；P1-3 起进场景正白名单",
         data_path_reason=(
             "售后退款超期要按申请时间窗批扫，Java 只有单订单时间线且需 admin 登录态"
@@ -276,7 +276,7 @@ RULES: tuple[Rule, ...] = (
         title_tpl="券未回退：核销记录 {id}（order_sn={order_sn}）",
         cursor_field="h.id",
         tier="REUSABLE", risk_level=1, repairable=True,
-        impl_ref="Plan1/08 D-3 + MO-M2d 扩授权 G-98：取消链（会员/超时）都应回退券 ⇒"
+        impl_ref="原动作矩阵 08 D-3 + MO-M2d 扩授权 G-98：取消链（会员/超时）都应回退券 ⇒"
                  " 已核销（use_status=1）而订单已关闭（status=4）= 回退被漏；归还口 return_coupon_by_order 已启用",
         data_path_reason=(
             "券未回退要券历史与订单状态跨表对账，Java 没有内部等价联表判定接口"
@@ -295,7 +295,7 @@ RULES: tuple[Rule, ...] = (
         title_tpl="积分有值无明细：会员 {id}（integration={integration}）",
         cursor_field="m.id",
         tier="READ-ONLY", risk_level=3, repairable=False,
-        impl_ref="Plan1/08 D-5 + 决策 8.51 + MO-M2d 扩授权 G-99/G-100：明细账零写入者 ⇒"
+        impl_ref="原动作矩阵 08 D-5 + 决策 8.51 + MO-M2d 扩授权 G-99/G-100：明细账零写入者 ⇒"
                  " 有积分值而无任何明细行 = 账不可追溯（每会员一枚指纹归并；READ-ONLY，⛔ 不自动改分）",
         data_path_reason=(
             "积分流水缺失要会员余额与积分明细跨表 NOT EXISTS 对账，Java 没有等价跨表接口"
@@ -313,7 +313,7 @@ RULES: tuple[Rule, ...] = (
         params=("batch",),
         title_tpl="售后已完成但退款事实缺失：售后单 {id}（order_sn={order_sn}）",
         tier="READ-ONLY", risk_level=0, repairable=False,
-        impl_ref="Plan1/08 D-6（只读并列展示，unknown 不美化）",
+        impl_ref="原动作矩阵 08 D-6（只读并列展示，unknown 不美化）",
         data_path_reason=(
             "售后退款金额不一致要批量扫售后单状态，Java 只有单订单时间线，不能承担批量判定"
         ),
@@ -329,7 +329,7 @@ RULES: tuple[Rule, ...] = (
         params=("batch",),
         title_tpl="ES 同步失败账未收：商品 {product_id}（attempts={attempts}）",
         tier="REUSABLE", risk_level=1, repairable=True,
-        impl_ref="Plan1/08 E-1（InternalProductIndexSyncController.java:52 → replayPending）",
+        impl_ref="原动作矩阵 08 E-1（InternalProductIndexSyncController.java:52 → replayPending）",
         data_path_reason=(
             "ES 同步失败账要按 PENDING 批量扫描；Java 列表口已存在，本轮按 A-P4 裁决只登记不改执行路径"
         ),
@@ -340,7 +340,7 @@ RULES: tuple[Rule, ...] = (
         sql=None, params=(),
         title_tpl="取消消息未消费：订单 {order_sn}（A-3 扫描兜底）",
         tier="REUSABLE", risk_level=1, repairable=True, alias_of="A6",
-        impl_ref="Plan1/08 E-2（DLQ 无消费者，RabbitMqConfig.java:70,152 ⇒ 检测面 = A-3 扫描兜底）",
+        impl_ref="原动作矩阵 08 E-2（DLQ 无消费者，RabbitMqConfig.java:70,152 ⇒ 检测面 = A-3 扫描兜底）",
     ),
     Rule(
         rule_id="A7", domain="A", incident_type="ORDER_IDEMPOTENCY_SUSPECT", severity=3,
@@ -362,7 +362,7 @@ RULES: tuple[Rule, ...] = (
         title_tpl="下单幂等疑点：订单 {order_sn} 与 {dup_of_sn} 在 {gap_seconds}s 内同会员同商品重复下单",
         tier="NEEDS-GUARD", risk_level=1, repairable=False,
         impl_ref="P4-1 + docs/api/member-order.md §8.2（OrderSubmitIdempotentGuard SETNX TTL 120s："
-                 "守卫有效期内同会员同商品再出新一单 = 守卫失效面）+ Plan1/08 A-6",
+                 "守卫有效期内同会员同商品再出新一单 = 守卫失效面）+ 原动作矩阵 08 A-6",
         cursor_field="o2.id", rescan=True,
         data_path_reason=(
             "下单幂等疑似重复要订单表自连接并关联商品明细跨表对账，Java 没有等价聚合接口"
@@ -381,7 +381,7 @@ RULES: tuple[Rule, ...] = (
         params=("sla_days", "batch"),
         title_tpl="发货超期：订单 {order_sn} 已付款停在第 1 状态（待发货）超过发货 SLA（{create_time} 下单）",
         tier="NEEDS-API", risk_level=1, repairable=False,
-        impl_ref="Plan1/08 A-6（flag_stale_unshipped 只读 → urge_merchant_delivery 的通知面无订单通知实现，缺通道）",
+        impl_ref="原动作矩阵 08 A-6（flag_stale_unshipped 只读 → urge_merchant_delivery 的通知面无订单通知实现，缺通道）",
         rescan=True,
         data_path_reason=(
             "发货超期要按付款时间窗扫全部待发货订单，Java 只有单订单时间线且需 admin 登录态"
@@ -394,7 +394,7 @@ RULES: tuple[Rule, ...] = (
         title_tpl="死信积压：队列 {queue} 积压 {messages} 条（刻意无消费者，A-3 兜底之外的第二只眼）",
         tier="READ-ONLY", risk_level=1, repairable=False,
         impl_ref="P4-1 + mall-portal RabbitMqConfig（mall.order.cancel.failed / mall.seckill.cancel.failed"
-                 " 刻意无消费者，Plan1/08 C-3/E-2）⇒ 经 RabbitMQ 管理口只读探积压，修复面 = 人工消费",
+                 " 刻意无消费者，原动作矩阵 08 C-3/E-2）⇒ 经 RabbitMQ 管理口只读探积压，修复面 = 人工消费",
     ),
     Rule(
         rule_id="M1", domain="E", incident_type="HTTP_5XX_RATE_HIGH", severity=2,

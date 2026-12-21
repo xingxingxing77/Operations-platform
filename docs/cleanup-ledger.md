@@ -25,7 +25,7 @@
 | 351 | 2026-10-29 | `AuthConstant` 6 个死常量（`AUTHORITY_PREFIX`/`AUTHORITY_CLAIM_NAME`/`ADMIN_URL_PATTERN`/`JWT_TOKEN_HEADER`/`JWT_TOKEN_PREFIX`/`USER_TOKEN_HEADER`） | 66 → 33 行 | 全仓 java/xml/yml/md 0 命中（排除定义处） | 810 |
 | 351 | 2026-10-29 | `@CacheException` 注解 + 9 处标注 + 1 行错误注释 | −12 行 / −11 行 | 全仓唯一 `@Aspect` 是 `WebLogAspect`（切 controller）；`CacheException.class` 0 命中 ⇒ 纯 no-op | 810 |
 | 351 | 2026-10-29 | 根 `src/main/resources/application.yaml` | −3 行 | 根 pom `packaging=pom` ⇒ resources 阶段不执行 | 810 |
-| 351 | 2026-10-29 | `document/sh/mall-{admin,auth,gateway,monitor,portal,search}.sh` 六份 | −98 行 | docs/plan/yml/json/sh 全仓 0 引用 | 810 |
+| 351 | 2026-10-29 | `document/sh/mall-{admin,auth,gateway,monitor,portal,search}.sh` 六份 | −98 行 | docs/ 与 yml/json/sh 全仓 0 引用 | 810 |
 | 351 | 2026-10-29 | portal `spring-cloud-starter-openfeign` + `@EnableFeignClients` | −6 行 | portal 0 个 `@FeignClient`（全仓客户端都在 mall-admin）；无 `RestTemplate`/`WebClient`/`@LoadBalanced` | 810 |
 | 351（前端仓 `b20fa35`） | 2026-10-29 | `singleUpload`/`multiUpload` 的 OSS 直传分支（`useOss`/`ossUploadUrl`/`dataObj`/`policyByUid`/`ossHttpRequest`） | −188 行 | `VITE_USE_OSS` 三档全 `false`，桶地址仍是 `your-oss-bucket` 占位 ⇒ 不可达；`upload-guard.spec.ts` 未走 OSS 分支 | build + vitest |
 | 351（前端仓 `b20fa35`） | 2026-10-29 | 30 个 sprite（`src/icons/svg/` 只留 `login-mall.svg`） | −30 文件 | 库 `ums_menu` 22 个图标 + 路由 24 个图标全部命中 `EP_ICON_MAP`；唯一未命中是 `login-mall` | build |

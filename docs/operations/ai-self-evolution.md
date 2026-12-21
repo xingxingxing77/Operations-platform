@@ -79,7 +79,7 @@ cd mall-ai && .venv/Scripts/python.exe -m pytest -q           # 离线门（基�
 - **harvest 不自动改 golden_set.json**：只有人审能把草案变成判据。
 - **`llm-empty-reply` 只记账不改对外形状**：空内容轮改说降级话术是产品行为变更，另立批带判据。
 - **trace 级 `session_id` 归组未接**：v4 要走 `propagate_attributes()`（contextvar 形状），
-  与手动 `TraceContext` 接法不同路，须真 Langfuse 起来后实测（甲批，`plan/09` §2.1 第 7 行那两条
+  与手动 `TraceContext` 接法不同路，须真 Langfuse 起来后实测（甲批，`原收尾清单 09` §2.1 第 7 行那两条
   用户待拍板项不变：宿主 9000 双订 + 内存）。
 - **回复全文不上 trace**：仓里没有累计全文变量，且 PII 口径未定（root input 的用户原文是批132 既有口径）。
 

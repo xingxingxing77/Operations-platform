@@ -70,4 +70,4 @@
 | **批242**（文档线-乙） | 缺口 3：prod 关文档 / 文档口令 / `Internal*` 加 `@Hidden` | ✅ **已交（2026-10-08，乙档）**：14 枚 `@Hidden` + 五份 prod yml 双关；K1 匿名=401、K2 登录 183 字符同形、K3 三档 delta −9/−7/−4 == 被藏数、K4 两枚 IT 2/2；取证 `logs/2026-10-08-批242-*.md` |
 | **批243**（文档线-丙） | mall-ai 的 OpenAPI 进聚合，或明文裁定"AI 面不进 knife4j" | ✅ **已交（2026-10-08，推荐乙）**：不并聚合（`docs/api/ai.md` §16）；FastAPI 三只文档口关闭（404×3 读数）；聚合 urls 非空对照 + 不含 mall-ai；pytest 491 不回退 |
 
-卡正文在 `plan/08-任务卡.md`；立线记 `docs/decisions.md` **D84**。
+卡正文在 `原任务卡 08`；立线记 `docs/decisions.md` **D84**。

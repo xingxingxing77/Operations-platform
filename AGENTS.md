@@ -1,7 +1,7 @@
 # AGENTS.md — 给 AI 开发代理的开工须知（mall-dev）
 
 **适用对象**：在 `E:\java-agent\mall-dev`（分支 `dev`）上干活的任何 coding agent（Trae / Qoder / Codex / Claude Code…）与人。
-**一句话规矩**：**先读本文件 → 再读 `方案/README.md` → 再读 `方案/01-统一任务栏.md`（当前指针与判据）→ 再读 `plan/automation-queue.md` 的状态头（五把键与三条基线现值，共十行）→ 只做当前指针那一项**。不许凭记忆、上下文残片或 `docs/` 猜进度。
+**一句话规矩**：**先读本文件 → 再读 `方案/README.md` → 再读 `方案/01-统一任务栏.md`（当前指针与判据）→ 只做当前指针那一项**。不许凭记忆、上下文残片或 `docs/` 猜进度。
 🔴 **提交一律只做本地 `git commit`，不许 `git push`**（推送由用户执行；本仓推 `master` 与 `dev` 两条分支，需成对）。
 
 ---
@@ -12,7 +12,7 @@
 - 🟠 **沿革**：2026-12-11 曾定「方案设计、技术实现、步骤、决策交 Trae 的 minimax-m4，ZCode 只列问题」；2026-12-12 用户当面作废（原话「更改掉需要 minimax 做决定的规则，现在你就可以进行裁定」）。文档里残留的「交 minimax-m4」一律按本条读成「由 ZCode 裁定」。
 - **单一开发方模式（执行侧）：接手那棒会话自己开发 + 自己验证**，不再有「开发方 / 验证方」两方。用户令「现在由你接手本项目的计划开发，不需要使用 trae 开发，qoder 验证的模式了」⇒ **Qoder 会话领批写码、自跑门禁/IT/探针/端到端、并自己回写基线**，⛔ **不再产出「验证单」交给另一方执行**。
 - ⛔ **但「执行者自己标绿」的口径不放松**：验证与审查按 §6 由 superpowers 的 `verification-before-completion` / `requesting-code-review` 等技能监管，⛔ 不许把未验证的事写成已验证。
-- 🟠 **沿革（当时都是真实规则，别当成笔误）**：09-25「开发权只归 TraeWork、Qoder 只验」+ 同日追加「凡消耗 token 的执行动作全交验证方」→ 09-26「你可以修改后端」（当次）→ 09-27「后端代开发常态化」→ 09-28 23:2x「代开发常态授权作废，回到只验不写」→ **09-29 17:0x 全面接手（现行）**。取证：`logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`、提交 `03809124` 里的 `plan/2026-09-29-会话交接-批70剩余半边与批71起点.md` §题注（2026-12-12 已删）、本文件的历史版本。
+- 🟠 **沿革（当时都是真实规则，别当成笔误）**：09-25「开发权只归 TraeWork、Qoder 只验」+ 同日追加「凡消耗 token 的执行动作全交验证方」→ 09-26「你可以修改后端」（当次）→ 09-27「后端代开发常态化」→ 09-28 23:2x「代开发常态授权作废，回到只验不写」→ **09-29 17:0x 全面接手（现行）**。取证：`logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`、提交 `03809124` 里的旧会话交接件 §题注（已删）、本文件的历史版本。
 - ⚠️ **不随分工翻面而放宽的东西**：§2 的门与禁令（`git push`、停/重启 Docker 引擎、动别人容器与进程、碰 `pms_sku_stock` 98/102、改共享种子数据换判据绿、凭据入库/进对话）**一条不动**。🔴 唯一被用户当面改过口径的是「任何 DDL」那半句 —— 10-11 起改为「**备份先行、四步硬序**」（决策 **D92**，见 §2 第一条），⛔ 别拿它推广成「数据库随便动」。
 - **开发时按需起中间件**：中间件在**本机 `CommerceMind`**（`docker compose -f document/docker/docker-compose-commerce-mind.yml up -d [服务名…]`，见 §3.9）⇒ 内存紧就只起干活要用的那几件；用完把自己起的 JVM 停净（容器是否停看下一棒是否还要用，收口写清留了什么）。🔴 **10-10 23:23 + 10-11 00:0x 两道用户令合成一条规矩**：compose 里七件全 `restart: "no"`（不随引擎自起，⛔ 别改回去），要用的时候 **agent 自己起、只起点名需要的那几件、用完把自己起的停净**；用户自己在面板起的容器不代停（要停先问）。细则与任务对照见 §3.9。
 
@@ -24,13 +24,12 @@
 |---|---|---|
 | 代码 + 实测读数 | 一手事实 | 任何结论要能落到 `文件:行号` 或一条命令的输出 |
 | 🔴 `方案/01-统一任务栏.md`（**唯一执行入口**） | 当前执行项、指针、判据与打勾状态 | **先做哪一项只认这里**；子方案只作详细设计，不在子方案维护状态 |
-| `plan/automation-queue.md` | 基线现值 + 指针 | 五把键 + 三条 `baseline_*`，每键一行（取法见 §4）；**历史不在这里积累**，查沿革用 `git log -p -- plan/automation-queue.md`（🔴 2026-12-12 精简：归档链 `plan/queue-archive-状态头.md` 与旧计划文件已删，清单见 `plan/README.md`，取回用 `git show 03809124:<路径>`） |
-| `plan/` 其余 + `Plan1/` | 参考资料，**不在必读链上** | `plan/` 只剩被代码或没结事项引用的 12 个文件；`Plan1/` 是 MallOps 的规格依据（有三个测试类靠 `Plan1/00`、`Plan1/03` 找仓根或读设计文档，⛔ 不能删）。都只按需查，⛔ 不整目录通读。旧文档里没结的事项索引在 `方案/03-旧文档未结事项.md` |
+| `方案/03-旧文档未结事项.md` | 旧文档未结事项索引 | 原计划目录与原规格目录已于 2026-12-21 删除；未结事项的索引保留在此，需要查旧文可看 git 历史 |
 | `方案/` 其余（README / 路线图 / 子方案） | 新方案的详细设计 | 开发前先读 `方案/README.md`；状态只在 `方案/01` 维护 |
 | `docs/`（进 git，可审） | 做完之后的**真实行为**、契约、决策、运维手册 | 改完要同步它，每条带证据 |
-| `logs/`（进 git） | 🔴 **2026-10-16 起停写停读（用户令）**：⛔ 不再新建五段日志；各读链（本表 / §4 / §5、`Plan1/` 规则件、`plan/README.md`）已摘除它；历史文件原样不动（67+ 处引它当证据，未授权删除） | 过程证据改挂三处：`方案/02-已完成项证据归档.md` + `docs/` + commit message（🔴 2026-12-12 起 `Plan1/AUTOPILOT_STATE.md` 只读、不再写入；原「五件套收口」已随 §6 于 2026-12-16 废止） |
+| `logs/`（进 git） | 🔴 **2026-10-16 起停写停读（用户令）**：⛔ 不再新建五段日志；各读链（本表 / §4 / §5）已摘除它；历史文件原样不动（67+ 处引它当证据，未授权删除） | 过程证据改挂三处：`方案/02-已完成项证据归档.md` + `docs/` + commit message（原任务状态台账只读、不再写入；原「五件套收口」已随 §6 于 2026-12-16 废止） |
 | `../Plan-humun.md` | 人读投影 | 不承载判据，与上面冲突以上面为准 |
-| `error/`（进 git） | 🔴 **2026-09-22 起不再新建或追加**（用户指令）。已有 26 份只读 | 欠账改记 `方案/01-统一任务栏.md`（对应项或"待讨论"）（🔴 2026-10-16 起 `logs/` 停用、2026-12-12 起 `Plan1/AUTOPILOT_STATE.md` 只读，都不再作落点） |
+| `error/`（进 git） | 🔴 **2026-09-22 起不再新建或追加**（用户指令）。已有 26 份只读 | 欠账改记 `方案/01-统一任务栏.md`（对应项或"待讨论"）（`logs/` 已停用，原任务状态台账已删，都不再作落点） |
 
 ## 2. 禁令（越界一次就是事故，不是风格问题）
 
@@ -38,9 +37,9 @@
 - ⛔ `git push`、`git reset --hard`、`clean -fd`、`checkout -- `别人的改动、`--no-verify` 跳钩子。
 - ⛔ 清洗 `pms_sku_stock` 的脏值 `lock_stock=-24`（sku 98）/ `-8`（sku 102）——它们是改前无守卫 SQL 的**一手证据**，靠只读对账接口暴露。
 - ⛔ 借机执行已移交运维的 ~~`T-13`~~ / `T-15`（密钥轮换）/ `T-18`（队列 DLX，队列参数建后不可改）。🔴 **`T-13` 已由用户 2026-09-25 00:4x 撤销移交**：代码面（admin 登录守卫）批28 已实施（`mall-admin` 的 `AdminAuthWebConfig`，判据读数待验证方）；**端口绑定/防火墙那半仍在部署面**，不借机做。
-- ⛔ 动别人的东西：`git add -A`/`.`（必须**逐文件**点名，工作区常年挂着别的会话的未提交行）、`plan/`、`logs/`、`error/` 里**历史行的旧路径与旧数字不改**（那是当时的事实）、`docs/decisions.md` 等共享台账**只做带唯一锚点的定点替换**、写新决策前 `grep -n "^## D"` 重新数号（撞过一次 `D48`）。
+- ⛔ 动别人的东西：`git add -A`/`.`（必须**逐文件**点名，工作区常年挂着别的会话的未提交行）、`logs/`、`error/` 里**历史行的旧路径与旧数字不改**（那是当时的事实）、`docs/decisions.md` 等共享台账**只做带唯一锚点的定点替换**、写新决策前 `grep -n "^## D"` 重新数号（撞过一次 `D48`）。
 - ⛔ 停/重启 Docker 引擎、`docker system prune`、动非本项目的容器（`milk-tea-*`/`langfuse-*`/`codeharness-*`/原生 `erl`）。只停自己起的。
-- ⛔ ~~ES↔DB 同步（排到批21 之前不许做）~~ ⇒ 🔴 **批58 更正：这条已随批21/批24 结掉，不再是 live 禁令**（乙案异步刷单文档 = D53/D54；失败账新表 `pms_es_sync_fail_log` 见 `docs/database/schema-changes.md` 第 8 行；成对写实测 110 含 nested/20 根，记在 `plan/07` 与 `docs/operations/cloud-middleware.md`）。**仍然禁的是"借机执行"**：任何同步类改动要单独成批、带判据，不许塞进别的事里顺手做。同一行其余两条照旧生效：`plan3_entry: false` ⇒ M4 AI 那条线不开工、**小程序（mp-weixin）已裁出范围**（不是暂缓：不排判据、不起微信 IDE、不补不删 `enableChunked` 分支）。
+- ⛔ ~~ES↔DB 同步（排到批21 之前不许做）~~ ⇒ 🔴 **批58 更正：这条已随批21/批24 结掉，不再是 live 禁令**（乙案异步刷单文档 = D53/D54；失败账新表 `pms_es_sync_fail_log` 见 `docs/database/schema-changes.md` 第 8 行；成对写实测 110 含 nested/20 根，记在 `docs/operations/cloud-middleware.md`）。**仍然禁的是"借机执行"**：任何同步类改动要单独成批、带判据，不许塞进别的事里顺手做。同一行其余两条照旧生效：`plan3_entry: false` ⇒ M4 AI 那条线不开工、**小程序（mp-weixin）已裁出范围**（不是暂缓：不排判据、不起微信 IDE、不补不删 `enableChunked` 分支）。
 - ⛔ 支付宝三样凭据先不配、`alipay.refund.enabled` 保持 `false`（退款链路用 `local` 桩跑形状，读数一律标「通道未验」）。
 
 ## 3. 机器内存预算（16GB 是硬天花板，实测过炸点）
@@ -49,7 +48,7 @@
 |---|---|---|---|
 | **A 零服务** | 不起 Docker / JVM / node | 门禁 `mvn -o test` 14.7~22.7 s | 无需停 |
 | **B 前端工装** | 只起 node（dev:h5 :5174 / admin :5173，两仓都**无 proxy**） | 构建 30~60 s | 停自己起的 node |
-| **C IT 档（主力）** | **只起 Docker 引擎**，中间件由 Testcontainers 自起自收（ryuk） | 单 IT 类 33~46 s；🔴 **三模块合跑按 ~45 分钟记**（现值与逐枪读数只认队列 `baseline_it_combined` 与 `docs/testing.md` §1；本行旧数「3:18~9:21 min」是 09-24 12:11 那一刻类数还少时的读数 ⇒ 已过期，10-04 批138 复核时更正；🔴 **10-08 批236 再更正**：那一档写的「~30 分钟」也过期了 —— 53 枚类/269 条那一枪实测墙钟 **47:15**，见 `docs/testing.md` §70）；瓶颈仍是 admin 那几枚类各等 ≈183 s 的 fork JVM 收尾（见 §5） | 合跑必带限内存 argLine（§5），不带会在容器起来前就 OOM；🔴 **IT 依赖本机 `mall-minio` 在位**（09-28 批60 现证：把它"归位"到 Exited 后 `MemberFileUploadIT` 以 `code:500 图片上传失败，请稍后重试` **伪装成测试失败** —— 服务端拒绝是对的、错在环境）⇒ 收口只停**自己起的** JVM/node，必需容器不停 |
+| **C IT 档（主力）** | **只起 Docker 引擎**，中间件由 Testcontainers 自起自收（ryuk） | 单 IT 类 33~46 s；🔴 **三模块合跑按 ~45 分钟记**（现值与逐枪读数只认 `docs/testing.md` §1；本行旧数「3:18~9:21 min」是 09-24 12:11 那一刻类数还少时的读数 ⇒ 已过期，10-04 批138 复核时更正；🔴 **10-08 批236 再更正**：那一档写的「~30 分钟」也过期了 —— 53 枚类/269 条那一枪实测墙钟 **47:15**，见 `docs/testing.md` §70）；瓶颈仍是 admin 那几枚类各等 ≈183 s 的 fork JVM 收尾（见 §5） | 合跑必带限内存 argLine（§5），不带会在容器起来前就 OOM；🔴 **IT 依赖本机 `mall-minio` 在位**（09-28 批60 现证：把它"归位"到 Exited 后 `MemberFileUploadIT` 以 `code:500 图片上传失败，请稍后重试` **伪装成测试失败** —— 服务端拒绝是对的、错在环境）⇒ 收口只停**自己起的** JVM/node，必需容器不停 |
 | **D 服务档** | 4 容器（nacos/mysql/redis/rabbitmq）+ **≤2 枚 JVM** | 每枚 JVM 启动 30~45 s；🔴 3 枚 JVM 同时起就没法再打包（`mvn install` 会失败） | 按 `docs/operations/runbook.md` §3.1 停净（端口反查 PID → 确认 `StartTime` 在本轮内 → 才 `Stop-Process`），**并在日志写"留了什么在跑、PID、怎么重启"** |
 | **E 全家档** | D + ES / MinIO / mall-search | **独占一批，不许挂第二件**（search 启动期强依赖 ES，还得 env 注入 `MALL_INTERNAL_TOKEN`） | 同 D |
 
@@ -95,19 +94,16 @@ python -c "import socket;print({p:('通' if socket.socket().connect_ex(('127.0.0
 | `archive/INDEX.md` | 「旧路径 → 现在位置」对照表 | 每挪一条追加一行；老文档里的 `.qoder-tmp/xxx` 路径查这张表就能找到 |
 
 - 🔴 **按路径被代码引用、⛔ 不许改名或挪动**：`b235/master.key`（JVM 启动密钥）、`b236/ai-env.sh`（`mall-ai` 四把钥匙）、`m1d/ops-passwords.txt`、`mall-ai.key`、`openrouter.key`、`ark-cloud-env.sh`、`m3/`、`m5d2/`（起测试库的脚本）、`m8d4/`、`mall-ai/`（uvicorn 日志）、`ops-supervisor/`（运行状态）、`faq-rows.json`、`p11-faq-face.json`、`p64/`、`p72/`。
-- **怎么判「有没有被引用」**（整理前必做，不能凭名字猜）：`git grep -Il -e '.qoder-tmp/<名字>' -- docs 方案 plan Plan1 document AGENTS.md mall-ai mall-admin mall-portal mall-search mall-common mall-gateway`；命中任一行就保留在原位。正斜杠和反斜杠两种写法都要搜。没入库的脚本和仓外笔记也要扫一遍（当天用的脚本在 `.qoder-tmp/refactor-audit/`）。
+- **怎么判「有没有被引用」**（整理前必做，不能凭名字猜）：`git grep -Il -e '.qoder-tmp/<名字>' -- docs 方案 document AGENTS.md mall-ai mall-admin mall-portal mall-search mall-common mall-gateway`；命中任一行就保留在原位。正斜杠和反斜杠两种写法都要搜。没入库的脚本和仓外笔记也要扫一遍（当天用的脚本在 `.qoder-tmp/refactor-audit/`）。
 - **收口时多做一件**：当批产生的大文件（单个超过 20 MB 的日志、测试报告副本）读完读数就删，读数已写进证据归档的只留读数；⛔ 不留三套一样的报告副本（2026-12-12 现证：10-28 一次收口留了三套报告加两份合并日志，合计约 2 GB）。
 - 密钥类文件（名字带 `key`/`secret`/`cred`/`password`）⛔ 不许进归档、不许删，只许原位保留。
 - 同日的笔误目录 `.qoder-ttmp/` 已挪进 `archive/undated/`；`.gitignore` 里那一行可以留着。
 
 ## 4. Agent 上下文预算（这条最容易栽）
 
-- 🔴 **驱动器形态（2026-10-11 用户令，决策 **D93**）**：**一批收口即开下一批，⛔ 不再按小时空转**。能连跑的驱动器只有**有排程能力的那个会话本身**（手工会话）；cron 拉起的执行会话**没有排程工具**（本仓现证累计 7 次），且它开出的第二棒再建会话会被策略拒（「不能继续创建嵌套会话」）⇒ 接力链**只能自续一棒**，不存在无头自循环。作业 `0c184a29` 因此改为**手动把手**（`enabled=false`、无时间槽，一次 `action=run` = 一批），⛔ 不许再 enable 成 `0 * * * *`，也不许把「作业没被 enable」报成「自动化坏了」。做什么只认 `方案/01`（旧的十二批链 2026-12-12 起不再从 `plan/09` §5 领）。
-- **一次只做一项（`方案/01-统一任务栏.md` 当前指针那一条）**。队列只读十行、按锚点读（🔴 2026-12-12 精简：原 1000+ 行 / 625 KB，三条基线行各 9 千~1.2 万字，按锚点读也会吞掉约 3 万字）——
-  `grep -n "^mode:\|^cursor:\|^last_run:\|^last_result:\|^next_run_hint:\|^baseline[a-z_]*:" plan/automation-queue.md`
-  这五把键 + 三条 `baseline_*` 现值是**基线**的真值；**当前做什么只认 `方案/01` 的指针**。
-  🔴 原「收口时把这五把键改成当批短句」的要求随 §6 于 2026-12-16 废止；⛔ 不在队列里写沿革、不新建 `*_archived_*` 键、不再往归档文件追加（归档文件 2026-12-12 已删）——历史靠 `git log -p -- plan/automation-queue.md`。
-  其余照旧：+ `方案/01` 当前项对应的子方案。`plan/` 其余文件与 `Plan1/` 都不在必读链上。**不要 `cat` 全文。**
+- 🔴 **驱动器形态（2026-10-11 用户令，决策 **D93**）**：**一批收口即开下一批，⛔ 不再按小时空转**。能连跑的驱动器只有**有排程能力的那个会话本身**（手工会话）；cron 拉起的执行会话**没有排程工具**（本仓现证累计 7 次），且它开出的第二棒再建会话会被策略拒（「不能继续创建嵌套会话」）⇒ 接力链**只能自续一棒**，不存在无头自循环。作业 `0c184a29` 因此改为**手动把手**（`enabled=false`、无时间槽，一次 `action=run` = 一批），⛔ 不许再 enable 成 `0 * * * *`，也不许把「作业没被 enable」报成「自动化坏了」。做什么只认 `方案/01`（旧的十二批链已废）。
+- **一次只做一项（`方案/01-统一任务栏.md` 当前指针那一条）**。基线数字不抄旧台账：需要对照时现场跑，或查 `docs/testing.md` 与提交记录（原基线队列台账已于 2026-12-21 删除）。
+  其余照旧：+ `方案/01` 当前项对应的子方案。**不要 `cat` 全文。**
 - 台账/日志按行号片段读；探针脚本一律写到 `.qoder-tmp/*.py` 再跑（`python -c` 会把反引号和正则转义吃掉，本仓已踩 ≥4 次）。
 - 大输出别吞进上下文：`mvn ... > .qoder-tmp/xxx.log 2>&1` 之后 `grep -E "Tests run:|BUILD|Total time" | tail`；Windows 控制台是 GBK，读日志用 `errors='replace'` 或设 `PYTHONIOENCODING=utf-8`。
 - 汇报里的每个数字都要当场实测得到并带口径；来不及实测就写"估的"。
@@ -115,7 +111,7 @@ python -c "import socket;print({p:('通' if socket.socket().connect_ex(('127.0.0
 ## 5. 命令模板（照抄，别自己发明）
 
 ```bash
-# 默认门禁（不含 @Tag("integration") 的 IT）。🔴 三条基线只认队列现值：baseline_gate / baseline_it_combined / baseline_mallai_pytest（取法见 §4）；本文件不写数字，避免过期。
+# 默认门禁（不含 @Tag("integration") 的 IT）。基线数字现场跑，不抄旧值；本文件不写数字，避免过期。
 mvn -o test
 
 # IT：单类（把 -Dtest= 换成类名）
@@ -123,7 +119,7 @@ mvn -o -pl mall-portal test "-Dtest=PaymentCallbackIT" "-Dtest.excludedGroups=" 
   "-Dsurefire.failIfNoSpecifiedTests=false" \
   "-DargLine=-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1 -Djdk.attach.allowAttachSelf=true -Dfile.encoding=UTF-8"
 
-# IT 合跑（三模块）。🔴 基线只认队列 baseline_it_combined；成本按 ~45~60 分钟记 —— 上面的 argLine 必须带
+# IT 合跑（三模块）。成本按 ~45~60 分钟记 —— 上面的 argLine 必须带
 #   🔴 **合跑成本不是 60~90 分钟**（那句推算已被本轮现证推翻）：185~189 s 只有 admin 那 4 枚类（`EsSyncFailLogIT`/`MinioUploadEchoIT`/`ProductUpdateGuardIT`/`SkuDeleteGuardIT`，各自新建 Spring context），portal 的 17 个类多在 1.5~43 s ⇒ 拿最慢那几枚乘类数会把成本夸大三倍
 #   🔴 **批53-1 已修 T-50，那条「23:50~23:59 不许跑合跑」的窗口限制撤销**：`SeckillConcurrencyIT.windowGate` 不再拿固定钟点当「未来场次」，
 #      改成相对当前时刻取窗（未来窗 `[now+60s, 23:59:59]`、已收窗 `[00:00:00, now-15s]`）并**先证前置**。残余的表达能力边界只剩两段、且**报的是夹具原因不是产品**：`23:59:00~23:59:59`（`now+60s` 绕回零点）与 `00:00:00~00:00:15`（`now-15s` 绕回前一天）——撞上了前置断言当场红并写明「换个时刻重跑」；场次表那两列是 TIME 无日期（`document/sql/mall.sql:2002-2003`），这是表达能力边界不是缺陷。
@@ -146,7 +142,7 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 
 ## 7. 开工第一条指令（粘给新会话的模板）
 
-> 工作目录 `E:\java-agent\mall-dev`，分支 `dev`。**中间件在本机 `CommerceMind`**（按需 `docker compose -f document/docker/docker-compose-commerce-mind.yml up -d <服务>`，见 §3.9；云机与隧道已于 2026-10-10 退役）。🔴 **手动档 + 最小必要起停**：那七件 `restart: "no"`、不随引擎自起 ⇒ 要用时**你自己起，但只起点名需要的那几件**，用完把**自己起的**停净（⛔ 默认别全起、⛔ 别改 `restart`、用户自己在面板起的先问再停）。先读 `AGENTS.md`，再读 `方案/README.md`、`方案/01-统一任务栏.md`（当前指针与判据）、`plan/automation-queue.md` 的**状态头**（只取五把键与三条基线现值，共十行）。**只做当前指针那一项**：遵守 §2 禁令、§3 内存档、§5 命令模板、§6 验证与审查口径；**只本地提交，不 push**。`plan/` 其余文件与 `Plan1/` 都不在必读链上，按需再查。做完按 §6 更新 `方案/01-统一任务栏.md` 并把读数报我。
+> 工作目录 `E:\java-agent\mall-dev`，分支 `dev`。**中间件在本机 `CommerceMind`**（按需 `docker compose -f document/docker/docker-compose-commerce-mind.yml up -d <服务>`，见 §3.9；云机与隧道已于 2026-10-10 退役）。🔴 **手动档 + 最小必要起停**：那七件 `restart: "no"`、不随引擎自起 ⇒ 要用时**你自己起，但只起点名需要的那几件**，用完把**自己起的**停净（⛔ 默认别全起、⛔ 别改 `restart`、用户自己在面板起的先问再停）。先读 `AGENTS.md`，再读 `方案/README.md`、`方案/01-统一任务栏.md`（当前指针与判据）。**只做当前指针那一项**：遵守 §2 禁令、§3 内存档、§5 命令模板、§6 验证与审查口径；**只本地提交，不 push**。做完按 §6 更新 `方案/01-统一任务栏.md` 并把读数报我。
 
 🔴 **分工照 §0（2026-12-12 更新）**：方案/技术实现/步骤/决策都由 ZCode 自己定，不转给别的模型；也不再分「写码的」和「验码的」。粘模板那句「做完按 §6 更新任务栏并把读数报我」照旧。
 

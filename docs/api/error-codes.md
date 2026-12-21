@@ -13,7 +13,7 @@
 > 4. **`status`** = 动作档位（`candidate/demo/needs_guard/needs_api/readonly/awaiting_user/l3_forbidden`）——
 >    没有专属禁用码的动作，**`status` 就是机器码**（前端⛔ 去匹配 `status_reason` 的中文）。
 >
-> **落点**：本文件（清单真源）＋ `Plan1/04`（接口语义）＋ `docs/api/ops-api.yaml`（机器投影）。三者冲突时以本文件与代码现证为准并回改另两件。
+> **落点**：本文件（清单真源）＋ `原接口契约 04`（接口语义）＋ `docs/api/ops-api.yaml`（机器投影）。三者冲突时以本文件与代码现证为准并回改另两件。
 
 ## A. ops 面（mall-admin `/ops/**`）
 
@@ -75,7 +75,7 @@
 
 1. **码一旦下发不改字**（新增可以，改名等于破坏前端分类）；人读中文可随时改。
 2. **⛔ 一码两义**：例如 `OPS_RUN_NOT_CANCELLABLE`（已终态）不能拿来表示「并发冲突」（后者 = `OPS_RUN_CANCEL_CONFLICT`）。
-3. 新增码要同时改：本文件 + `Plan1/04` 相应小节 + `docs/api/ops-api.yaml`（`x-mallops` 注记）+ 发出它的那条判据。
+3. 新增码要同时改：本文件 + `原接口契约 04` 相应小节 + `docs/api/ops-api.yaml`（`x-mallops` 注记）+ 发出它的那条判据。
 4. **本清单只管 `/ops/**`（§A/§B）+ §C 那四枚守卫码**（2026-10-19 补）。`/comment/**`、`/menu/**` 等**旧链写口**现读是裸 `CommonResult.failed()`（`UmsMenuController:36/49/69/99`）⇒ **无码可归**，⛔ 把 `CODE: ` 前缀推广到旧链（那是另一件事，要按 §D-3 三处同步）；前端按码归类只覆盖 ops 面即可结案、⛔ 再猜。
 5. 现库/现网「通道未验」的读数纪律（D104-3a）：读数一律标「通道未验」，⛔ 写成「退款成功已实测」。
 

@@ -320,7 +320,7 @@ class OpsRoutineBehaviorIT {
         assertThat(out).contains("PASS 对照表全过");
         // 前置校验：十枚对象必须真在容器里建起来（缺任一枚，后面每条断言都会红在别处，读不出过程行为）
         // 计数沿革：6+1 → 7+1（MO-D104-5 ops_request_cancel）→ 10+1（2026-10-26 补登记
-        // ops_run_append_evidence / ops_run_draft_plan / ops_detect_upsert_incident，见 Plan1/03 §5.1）
+        // ops_run_append_evidence / ops_run_draft_plan / ops_detect_upsert_incident，见 原数据库设计 03 §5.1）
         assertThat(scalarLong("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
                 .as("容器内例程总数（10 过程 + 1 函数；§0/§4 的临时对象此时应已 DROP）").isEqualTo(11);
     }
@@ -1959,7 +1959,7 @@ class OpsRoutineBehaviorIT {
                 c -> callOn(c, "ops_budget_apply", ba(runC, 1, 1, q("R-" + runC + "-g"), "0.1000", "pt-v1", "fx-v1")),
                 "result_code", "RESERVED");
         // 🔴 2026-10-26 补测：三枚受控入口（证据 / 草稿 / 检测）此前只登记进 SQL 与调用方、没进本表 ⇒ 逐枚补上，
-        // 对象清单随之 7 过程 + 1 函数 → 10 过程 + 1 函数（Plan1/03 §5.1）。⛔ 不拿前七行"同形制"推定。
+        // 对象清单随之 7 过程 + 1 函数 → 10 过程 + 1 函数（原数据库设计 03 §5.1）。⛔ 不拿前七行"同形制"推定。
         long runD = newRun();
         assertThat(lifecycle(runD, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
         long runE = newRun();

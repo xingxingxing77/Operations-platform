@@ -40,7 +40,7 @@ logstash:
 #    三键任一为空 ⇒ ReadOnlyQueryExecutor.configured() 为假 ⇒ /internal/ai/query 按闸门②拒并留痕
 #    （刻意 fail-loud，⛔ 不许回落主账号：那等于这道闸门不存在）。
 #    前置：先在云机 dev 库建只读用户 + 对 v_ai_product_overview / v_ai_comment_aspect 授 SELECT
-#    （属用户/DBA 的活，见 mall-dev `plan/04` 外部件第 7 件）。
+#    （属用户/DBA 的活，见 mall-dev `原 AI 能力设计 04` 外部件第 7 件）。
 mall:
   ai:
     query:

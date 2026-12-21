@@ -3,7 +3,7 @@ package com.dev.mall.portal.ai;
 import java.util.List;
 
 /**
- * 换票响应体（契约见 {@code plan/04} §6 冻结表第一行）。
+ * 换票响应体（契约见 {@code 原 AI 能力设计 04} §6 冻结表第一行）。
  *
  * @param ticket    短期票，前端只放内存，不落 localStorage
  * @param expiresIn 有效期秒数，前端据此在过期前重换票（B-F1）

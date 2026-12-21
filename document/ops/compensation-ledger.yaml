@@ -20,7 +20,7 @@
 
 version: 1
 updated_at: "2026-12-01"
-authority: "Plan1/08 T3（每步独立幂等 + 补偿或人工接管）；Plan1/12 P6-3；Plan1/21 R6a"
+authority: "原动作矩阵 08 T3（每步独立幂等 + 补偿或人工接管）；原第二阶段 TODO 12 P6-3；原终审整改 21 R6a"
 
 actions:
 

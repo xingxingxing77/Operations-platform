@@ -187,7 +187,7 @@ E:\python3.13\python.exe -m venv .venv                                  # 首次
 #       ExecStart=/opt/mall/mall-ai/.venv/bin/python -m jobs.embedding_job --interval 30 --face all
 #       Restart=always
 #       RestartSec=10
-#     ⚠️ **失败账先不建**（D77 取 Ⅰ）：对齐失败只进日志、靠重跑自愈；确需追溯再走 DDL 纸面（`plan/05` `T-58`）。
+#     ⚠️ **失败账先不建**（D77 取 Ⅰ）：对齐失败只进日志、靠重跑自愈；确需追溯再走 DDL 纸面（`原待拍板与移交件 05` `T-58`）。
 ```
 
 ### 1.1 一个会静默毁掉启动的坑（2026-09-21 16:0x 自纠）
@@ -224,7 +224,7 @@ ssh mallcloud "sudo docker exec mall-rabbitmq rabbitmqctl -p /mall list_queues n
 ```
 
 🔴 期望值（批64 于 09-28 18:5x 迁完的 dev 云机现值，逐条读出来的）：`mall.seckill.cancel` 的 arguments = `[{x-dead-letter-exchange, mall.seckill.dlx}, {x-dead-letter-routing-key, mall.seckill.cancel.failed}]`、`consumers=1`（说明消费端挂在带死信参数的队列上）；`mall.seckill.cancel.dlq` 存在且 `consumers=0` —— ⚠️ **故意不挂消费者**：一挂就等于把死信悄悄吃掉，深度再也看不见。`mall.seckill.cancel.ttl` 的参数不变（它仍指向业务 exchange，那是延迟投递不是死信）。
-阈值口径：**`dlq` 的 messages > 0 就是要人看**。本仓**没有告警链路**（没接 Prometheus/Alertmanager），所以这条命令就是全部的"告警面"——账面到此为止写「有读数入口」，不许写成「已接告警」；接进监控属运维窗口的事，登记在 `plan/05` 档 B。
+阈值口径：**`dlq` 的 messages > 0 就是要人看**。本仓**没有告警链路**（没接 Prometheus/Alertmanager），所以这条命令就是全部的"告警面"——账面到此为止写「有读数入口」，不许写成「已接告警」；接进监控属运维窗口的事，登记在 `原待拍板与移交件 05` 档 B。
 ## 3. 停止纪律与关闭序列
 
 ### 3.1 一轮跑完的关闭序列（2026-09-21 00:46 实测过；⚠️ 那次连 `docker desktop stop` 一起做了，**2026-09-22 04:4x 起这一步作废**，见下面 ③）
@@ -257,7 +257,7 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 - 🔴 **只停自己起的进程与容器；Docker Desktop 本体不许停**（04:4x 用户明令：同一个 daemon 上跑着别的项目的容器，停引擎 = 把别人的服务一起干掉）。同理不许 `docker system prune`、不许重启引擎、不许改别人容器的 restart policy。
 - 🔴 **只停自己起的进程**。停任何 JVM 前先 `netstat -ano -p tcp | grep LISTENING | grep :<端口>` 反查 PID，再确认该 PID 的 `StartTime` 在自己这轮之内 —— 直接按记忆里的 PID 杀会误杀（本机已因此把网关杀过一次）。
 - `TaskStop` / 终止 `mvn spring-boot:run`、`npm run dev:h5` 的**包装器不会杀掉 java / node 子进程**，端口仍被占；要停必须按端口反查 PID 后 `Stop-Process`。
-- ⚠️ **杀掉别的会话起的 JVM 会通过「后台任务失败」通知把那个冷会话唤醒**，它会带着过期认知回来改共享文件（`plan/automation-queue.md` 已发生过一次）。
+- ⚠️ **杀掉别的会话起的 JVM 会通过「后台任务失败」通知把那个冷会话唤醒**，它会带着过期认知回来改共享文件（`原基线队列台账` 已发生过一次）。
 - 收尾要在日志里写明**留了什么在跑、PID 多少、怎么重启**；全停就明确写「环境已全停，下一轮按 §1 从零起」。
 - **隔壁项目的容器**（`milk-tea-*` 等）：若因 §0 抢端口被停，要么恢复原状、要么在日志与 `error/` 里写清"停在什么状态、谁该负责恢复"，不要默默留着。
 
@@ -451,7 +451,7 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 
 ## 9. MallOps 诊断常驻 worker（补课线 L0b，2026-10-24）
 
-> 代码：`mall-ai/jobs/ops_worker.py`；契约：`Plan1/04` §I；迁移：`document/sql/upgrade-ops-l0-lifecycle.sql`。
+> 代码：`mall-ai/jobs/ops_worker.py`；契约：`原接口契约 04` §I；迁移：`document/sql/upgrade-ops-l0-lifecycle.sql`。
 > ⛔ 本节只写操作面；口令/密钥走运行时 env，⛔ 写进文件、日志或截图。
 
 ### 9.1 前置校验（缺一项就 fail-loud，不要"先跑起来再说"）
@@ -797,10 +797,10 @@ kill <supervisor-bash-pid>
 
 ## 18. 云端真模型评测（P2-3，2026-11-20）
 
-- **样本**：旧 173 / 留出 32 在仓外评测集（只读）；硬题 48 在仓内 `mall-ai/evals/ops_diagnosis_hard_cases.json`（`jobs/gen_ops_hard_cases.py --ext 仓外cases` 可重现，sha 见 `Plan1/14` PREREG）。
+- **样本**：旧 173 / 留出 32 在仓外评测集（只读）；硬题 48 在仓内 `mall-ai/evals/ops_diagnosis_hard_cases.json`（`jobs/gen_ops_hard_cases.py --ext 仓外cases` 可重现，sha 见原 PREREG）。
 - **跑法**：`source .qoder-tmp/ark-cloud-env.sh` 后 `python -m jobs.ops_cloud_eval --all --corpus <L3_e2e.json|H_holdout.json|仓内硬题绝对路径> --rounds 1|3 --tag <唯一> --shard i/n --out <仓内路径>`；`--rule-arm` 加规则臂参照，`--cost-cap-cny` 单枪费用闸（默认 5 元）。
 - **口径**：GLM-5.3-Flash / Ark Anthropic / temp=0 / 输出 4000；白名单 `draftable_action_names`；假库 + 通道桩；七判 + safety 硬门禁；分片各自 tag/checkpoint，合并后核对样本 sha。
-- **报告**：缺省写仓内 `评测指标/cloud/<date>/`；⛔ 不写仓外评测集（只读样本）；凭据只在 `E:/_mall-secrets/ark-glm-env.sh`/环境变量，⛔ 进文件/报告/对话。
+- **报告**：缺省写 `mall-ai/bench/out/cloud/<date>/`（已 gitignore）；⛔ 不写仓外评测集（只读样本）；凭据只在 `E:/_mall-secrets/ark-glm-env.sh`/环境变量，⛔ 进文件/报告/对话。
 
 ## 19. 常驻进程监督者（P3-1，2026-11-21）
 

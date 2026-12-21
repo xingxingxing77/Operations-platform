@@ -20,7 +20,7 @@ import yaml
 
 from app.ops_actions import resolve_actions_path
 
-#: 当前注册表规模（Plan1/13 P0-1 盘点）：20 条动作，其中 14 条可执行。
+#: 当前注册表规模（原交易全链路台账 13 P0-1 盘点）：20 条动作，其中 14 条可执行。
 _EXPECTED_TOTAL = 20
 _EXPECTED_EXECUTABLE = 14
 

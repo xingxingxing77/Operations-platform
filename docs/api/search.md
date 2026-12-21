@@ -66,7 +66,7 @@ GET /mall-search/esProduct/search?keyword=小米旗舰&pageSize=3
   - `dense_vector` 的 **`index_options.type=int8_hnsw` 可用**：`dims=1024` + `similarity=cosine` 建索引 `http=200`，`GET /<idx>/_mapping` 回读到的就是 `int8_hnsw`（服务端没静默降级成 `hnsw`），在该索引上跑 kNN `http=200` 正常出命中 ⇒ A2.1 的向量索引 mapping 照 `int8_hnsw` 写。
   - **`num_candidates=500` 接受**（`http=200`）。⚠️ 这条只证明参数上界，**不证明召回单调性** —— 探针语料只有 5 条，⑦-① 那条要在真商品索引上测。
   - **服务端没有 RRF retriever，而且缺的比 `rrf` 更大**：顶层 `retriever` 键本身不被解析（`parsing_exception: Unknown key for a START_OBJECT in [retriever]`），`retriever.rrf` 与只含 `standard` 的 `retriever` **同一条错、同一列**；同索引同字段的普通 `query` 请求 `http=200` 作阳性对照。⇒ 不是许可或特性开关挡路（`_license` = `basic`，而 `telemetry.feature.technical_preview.enabled` 这个设置在这枚 build 上 `not recognized`）。
-  - **设计后果**：A2.1 的 BM25 + kNN 融合**必须落在客户端**（两次独立请求 + 应用内 RRF）。`plan/04` §6.5 那张表原本写的也是「客户端 RRF」，但当时的理由是猜测，现在换成了实测的唯一路线。
+  - **设计后果**：A2.1 的 BM25 + kNN 融合**必须落在客户端**（两次独立请求 + 应用内 RRF）。`原 AI 能力设计 04` §6.5 那张表原本写的也是「客户端 RRF」，但当时的理由是猜测，现在换成了实测的唯一路线。
 
 ## 4. 高亮实现约束（非显而易见）
 
@@ -170,7 +170,7 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 
 ## 7. BUG-B5 带来的变更（2026-09-21 18:3x~18:5x 改码 → **23:30~23:46 统一步验已实测**）—— ✅ 行为判据已跑出真实读数（下表是代码事实，读数在 §7.3）
 
-本批**零 JVM、零容器**，所以本节只有代码事实；判据在 `plan/automation-queue.md` 的「统一步验清单 · B5」。取证全文见 `logs/2026-09-21-BUG-B5-搜索与热搜-静态修复.md`。
+本批**零 JVM、零容器**，所以本节只有代码事实；判据在 `原基线队列台账` 的「统一步验清单 · B5」。取证全文见 `logs/2026-09-21-BUG-B5-搜索与热搜-静态修复.md`。
 
 | 变更 | 改前 | 改后 | 新键 |
 |---|---|---|---|
@@ -345,7 +345,7 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
 - 🔴 **P3/P9 的前置**：ES 里必须有 `ai_product_vector`（由 `jobs/embedding_job.py --once` 建，20 条向量 / 8.71 s）。
   该索引在批71 第三段与 ⑤-4 轮的"清场"里被删过 ⇒ 删掉它 `/aiSearch` 的 AI 路径**恒回落**。
   本批**把它留在位**（它是 A2 的真实索引、不是探针残留；删了它 AI 路径就死）——
-  要清掉用 `DELETE http://127.0.0.1:9200/ai_product_vector`。⚠️ 谁负责常驻对齐（`--interval`）**仍未定**，见 `plan/08` 批71 状态块。
+  要清掉用 `DELETE http://127.0.0.1:9200/ai_product_vector`。⚠️ 谁负责常驻对齐（`--interval`）**仍未定**，见 `原任务卡 08` 批71 状态块。
 - ⛔ **未跑**：断本地 Ollama 那一格（Ollama 是别人的进程，AGENTS §2 不许停它；它与 P5 收敛到同一个
   `SearchUnavailable` ⇒ 同一形状已有读数）；**「断云端 + 真 429」这一格在现行架构里没有承载体** ——
   检索热路径零 generation（§6.5 ④ 的 LLM 改写已移出、rerank 的 L2 云端只服务 A4/A5），

@@ -7,7 +7,7 @@
 --   ops_message_attempt      MQ 生产/消费的**逐次尝试**证据（Java 生产/消费端写；L1d）
 --   ops_observation_snapshot 中间件只读观察快照（mall-ai 采集器写；L1f）
 --
--- 口径（与 Plan1/04 §I、Plan1/05 §11 同源）：
+-- 口径（与 原接口契约 04 §I、原诊断工作流 05 §11 同源）：
 --   ① 事实与业务写同事务：Java 侧写失败 ⇒ 业务回滚（⛔ 不学"旁账放行"那一族）。
 --   ② 消息尝试只证「本次尝试发生过什么」：publish_start ≠ 已投递，ack_sent ≠ broker 已持久确认；
 --      没有观测到的阶段一律 state=unknown，⛔ 由聚合计数推造成功。

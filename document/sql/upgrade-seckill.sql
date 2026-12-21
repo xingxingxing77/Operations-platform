@@ -1,5 +1,5 @@
 -- 阶段一：秒杀下单链路所需表（只新增表，不改老表；回滚 = DROP TABLE）
--- 语义约定见 plan/api-contract-seckill.md
+-- 语义约定见 原秒杀契约文档
 
 CREATE TABLE IF NOT EXISTS `oms_seckill_purchase` (
   `id` bigint NOT NULL AUTO_INCREMENT,

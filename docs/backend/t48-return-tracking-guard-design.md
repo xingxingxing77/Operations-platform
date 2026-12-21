@@ -10,7 +10,7 @@
 > 来源：用户 2026-09-22 14:1x 批复 `T-45` 修复时点名要求「退货物流单号校验 + 物流签收状态回调确认」双重保障；
 > 用户 2026-09-23 15:5x 拍板 ⑦：**只做①「退货物流单号非空」，②「签收确认」交运维流程、不进代码**。
 > 🔴 **批19 开工第一动作现证：① 的前提在本仓不成立** —— 退货申请表**没有**物流单号列（三处读数见 §2）。
-> ⚠️ 队列与 `plan/03-前端两仓-H5与后台.md:44` 里「本仓有 `company_no`」那句转述**来自上游 mall 项目、对本仓不成立**（§2）。
+> ⚠️ 队列与 `原前端两仓文档 03:44` 里「本仓有 `company_no`」那句转述**来自上游 mall 项目、对本仓不成立**（§2）。
 
 ## 1 现状（逐字现证）
 
@@ -33,13 +33,13 @@
 |---|---|---|
 | 仓库建表 | `document/sql/mall.sql:749-778` | `oms_order_return_apply` 建表 **30 列**，**无** `company` / `company_no` |
 | 本机 dev 库实查 | `docker exec mall-mysql mysql -uroot -p1234 -N -e "select column_name from information_schema.columns where table_schema='mall' and table_name='oms_order_return_apply' order by ordinal_position"` | **30 列**，与仓库建表逐列一致，**同样无** 这两列 |
-| 全仓代码 | `grep -r "company_no\|companyNo\|pass_time\|passTime" --include=*.java --include=*.xml --include=*.vue --include=*.ts --include=*.js --include=*.sql E:\java-agent` | **0 命中**（除 `plan/`、`logs/` 里那几句转述本身） |
+| 全仓代码 | `grep -r "company_no\|companyNo\|pass_time\|passTime" --include=*.java --include=*.xml --include=*.vue --include=*.ts --include=*.js --include=*.sql E:\java-agent` | **0 命中**（除旧计划文档、`logs/` 里那几句转述本身） |
 | 全库物流列 | `information_schema` 按 `column_name like '%company%' or '%delivery%'` | 只有 `oms_order` 的 `delivery_company`/`delivery_sn`/`delivery_time`（**发货腿**）与 `oms_order_return_apply.company_address_id`（收件地址，不是回程单号） |
 
 ⇒ 「退货物流单号非空」这个门**没有可读的字段**。要落它，必须先建列（DDL，§3）+ 建填写入口（§4.2）。
-🔴 队列 `plan/automation-queue.md` 的 `T-48` 条目与 `plan/03-前端两仓-H5与后台.md:44` 都写着「本仓有 `company_no`」——
+🔴 队列 `原基线队列台账` 的 `T-48` 条目与 `原前端两仓文档 03:44` 都写着「本仓有 `company_no`」——
 那是**上游 mall 项目较新表结构**的转述；本仓这张表用 `receive_man/receive_note/receive_time` 表达「收货」，
-没有回程单号这一维。**本轮按纪律不改 `plan/` 历史行**，更正只落本文件 §2 + 队列状态头 + 本批日志。
+没有回程单号这一维。**本轮按纪律不改旧文档历史行**，更正只落本文件 §2 + 队列状态头 + 本批日志。
 
 ## 3 甲档的 DDL（执行者必读；我方不代跑）
 
@@ -123,7 +123,7 @@ ALTER TABLE `oms_order_return_apply` DROP COLUMN `company`;
 - ⚪ **(a) 那个 C 端端点的具体形状未读全**：本批只读了 `create` 的三条约束作为照抄模板，端点路径/HTTP 方法/前端接线位置都要在落地批现读现定。
 - ⚪ **②「物流签收状态回调」不在本方案内**（拍板 ⑦：交运维流程）。本方案落地后，「货是否真收到」仍只有
   「后台点 `status=2`」+「一个手工录入的单号」两道**人工**证据，**不等于第三方签收事实**——不许拿本方案冒充「双重保障已完成」。
-- ⚪ `plan/03-前端两仓-H5与后台.md:44` 与本文件 §2 点名的队列条目那两句错误转述，**本批未改**（`plan/` 历史行按纪律不动），只在本批日志与队列状态头留更正。
+- ⚪ `原前端两仓文档 03:44` 与本文件 §2 点名的队列条目那两句错误转述，**本批未改**（原计划的历史行按纪律不动），只在本批日志与队列状态头留更正。
 
 ---
 
@@ -131,7 +131,7 @@ ALTER TABLE `oms_order_return_apply` DROP COLUMN `company`;
 
 本文件设计的是「物流签收证据」那条链；**另一处**与退货直接相关的写口在本批被补齐：
 
-- **缺陷**（卡 `Plan1/cards/M11` 工单 11-2 点名）：`OmsOrderReturnApplyServiceImpl#updateStatus` 走
+- **缺陷**（卡 `旧任务卡 M11` 工单 11-2 点名）：`OmsOrderReturnApplyServiceImpl#updateStatus` 走
   `returnApplyMapper.updateByPrimaryKeySelective(returnApply)` —— **只按 id 的无条件覆盖**：已处理的申请单
   （已确认/已完成/已拒绝）能被**再次改写**，重复调用还会把 `handle_time` / `receive_time` 刷成新时刻。
 - **改法**：加 `@Transactional`；末段改 `OmsOrderReturnApplyExample`（`id AND status = 0`）+

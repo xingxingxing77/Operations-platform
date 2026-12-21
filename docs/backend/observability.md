@@ -26,7 +26,7 @@ Java 侧的 tracing/sentinel 依赖与配置在模块本地 `application.yml`（
 
 ## 3. Sentinel（本轮接入，四条判据全过）
 
-**结论：纳入本期，未降级 Resilience4j。** 判据逐条证据见 `plan-archive/support/2026-09-20-可观测性Sentinel限流spike结论.md`（该文件在 `plan/`，不入 git；本节是它的入库摘要）。
+**结论：纳入本期，未降级 Resilience4j。** 判据逐条证据见 `plan-archive/support/2026-09-20-可观测性Sentinel限流spike结论.md`（该文件原在计划目录、不入 git；本节是它的入库摘要）。
 
 | 判据 | 结果 |
 |---|---|
@@ -47,7 +47,7 @@ spring.cloud.sentinel:
 ### 3.1 使用方必须知道的四条
 
 1. **拦截响应不是本仓的响应壳，而且**🔴 **连 `Content-Type` 都没有**。2026-09-23 03:1x 经网关抓到的完整响应头是逐字这几条：`transfer-encoding: chunked`、`Vary: Origin` / `Vary: Access-Control-Request-Method` / `Vary: Access-Control-Request-Headers`、`Date:`，**没有 `Content-Type`**（直连 `:8085` 同样没有）⇒ 本节旧稿写的「+ `text/plain`」**不成立**，那是照 Sentinel 源码里 `DefaultBlockExceptionHandler` 的默认实现推的，本机这套走的是 MVC 拦截器那条路。body 仍是纯文本 `Blocked by Sentinel (flow limiting)`（`http.client` 一手读数）。→ 客户端**只能按 HTTP status 判 429，绝不解析其 body、也不要按 `Content-Type` 判**。✅ **H5 侧提示分支已做并端到端实测**（`mall-app-web/src/utils/http.ts:117-124` 的 `res.statusCode === 429` 分支 ⇒ `uni.showToast('人太多了，稍后再试')`；页面级 DOM 读数见 `docs/security-review.md` §12）⇒ D18 代价里那条「尚未做」已兑现。
-2. **规则不持久，两侧都会丢。** 客户端重启后：从客户端读 `/v1/flow/rules` → `[]`，从 dashboard 内存仓库读 `/v2/flow/rules?app=mall-portal` → **也是 `[]`**。所以当前这套**只够开发和演示**，生产要接持久规则源（`spring.cloud.sentinel.datasource.flow.nacos.*` + 已缓存的 `sentinel-datasource-nacos:1.8.9`）。**授权已覆盖（2026-09-20 订正）**：用户授权的 Nacos 发布范围是 **7 组**新增键（`seckill.*` / `alipay.guard.*` / `alipay.refund.enabled` / `management.tracing.*`+`management.zipkin.tracing.endpoint` / `logging.pattern.level` / `spring.rabbitmq.listener.simple.*` / **`spring.cloud.sentinel.*`**，见 `plan/automation-queue.md` 铁律 5 与 D22）→ 规则持久化现在是**已授权、未排期**，不再是缺授权；本期仍未接，见 D17。
+2. **规则不持久，两侧都会丢。** 客户端重启后：从客户端读 `/v1/flow/rules` → `[]`，从 dashboard 内存仓库读 `/v2/flow/rules?app=mall-portal` → **也是 `[]`**。所以当前这套**只够开发和演示**，生产要接持久规则源（`spring.cloud.sentinel.datasource.flow.nacos.*` + 已缓存的 `sentinel-datasource-nacos:1.8.9`）。**授权已覆盖（2026-09-20 订正）**：用户授权的 Nacos 发布范围是 **7 组**新增键（`seckill.*` / `alipay.guard.*` / `alipay.refund.enabled` / `management.tracing.*`+`management.zipkin.tracing.endpoint` / `logging.pattern.level` / `spring.rabbitmq.listener.simple.*` / **`spring.cloud.sentinel.*`**，见 `原基线队列台账` 铁律 5 与 D22）→ 规则持久化现在是**已授权、未排期**，不再是缺授权；本期仍未接，见 D17。
 3. **资源名就是 MVC 原始路径**（`/seckill/grab`、`/seckill/sessions`），不带网关前缀。经网关访问 `:8201/mall-portal/seckill/sessions` 命中的是同一个资源，已实测。
 4. **8719 是无鉴权 HTTP 接口**，宿主上 `LISTENING`（`netstat` 实测）。规则下发、指标查询都能直接调。容器化/跨网段部署前必须限制该端口的可达范围，否则限流开关外泄。
 
@@ -81,7 +81,7 @@ curl -s "localhost:8719/getRules?type=flow"        # ← 唯一可信的判据�
 
 ## 3.4 网关层 Sentinel + Nacos 持久规则源（批305 · 2026-10-11 已实测）
 
-> ✅ **2026-10-12 批316 更新：网关侧路由级限流当前在生效**（三判据 + 轻流量读数全过，见 `plan/08` 卡·G1 结案块与 `docs/testing.md` §124）。**历史（批315 警示）**：路由级 Sentinel 条目在 10-11 20:51 起的一族进程里**静默**不再创建、规则不拦；该坏态在重建 + Nacos 重启后**不复现、根因未归因**。**防复发**：`mall-gateway` 的 `config/SentinelScgStartupCheck.java` 把「规则 N 条 / 0 条(WARN)」写进启动日志 —— 再出现时 grep `[sentinel-scg]`。
+> ✅ **2026-10-12 批316 更新：网关侧路由级限流当前在生效**（三判据 + 轻流量读数全过，见 `原任务卡 08` 卡·G1 结案块与 `docs/testing.md` §124）。**历史（批315 警示）**：路由级 Sentinel 条目在 10-11 20:51 起的一族进程里**静默**不再创建、规则不拦；该坏态在重建 + Nacos 重启后**不复现、根因未归因**。**防复发**：`mall-gateway` 的 `config/SentinelScgStartupCheck.java` 把「规则 N 条 / 0 条(WARN)」写进启动日志 —— 再出现时 grep `[sentinel-scg]`。
 
 **分层分工（写死，⛔ 不留「各拦一半、谁也说不清谁拦的」）**：
 
@@ -215,7 +215,7 @@ spring.cloud.sentinel:
 
 ## 3.7 `mall-admin` / `mall-search` 接入 Sentinel（批310 · 2026-10-11 已实测）
 
-> 🔴 **2026-10-12 批317 更新（RL3 第一层）**：`/admin/login` 的规则从「全局 20/s（`limitApp=default`）」改为「**每来源 20/s（`limitApp=other`）**」，并新增来源解析器 Bean（`AdminRequestOriginParser`，来源 = TCP 对端地址，🔴 刻意不读 XFF —— D27）。运行期回读 + 双源判据 + 两发变异见 `docs/testing.md` §125 与 `plan/08` 卡·RL3 注记。⚠️ 经网关转发时 origin = 网关地址（单桶）⇒ 按客户端分桶属第二层；多源攻击者按 IP 数线性放大配额上限。
+> 🔴 **2026-10-12 批317 更新（RL3 第一层）**：`/admin/login` 的规则从「全局 20/s（`limitApp=default`）」改为「**每来源 20/s（`limitApp=other`）**」，并新增来源解析器 Bean（`AdminRequestOriginParser`，来源 = TCP 对端地址，🔴 刻意不读 XFF —— D27）。运行期回读 + 双源判据 + 两发变异见 `docs/testing.md` §125 与 `原任务卡 08` 卡·RL3 注记。⚠️ 经网关转发时 origin = 网关地址（单桶）⇒ 按客户端分桶属第二层；多源攻击者按 IP 数线性放大配额上限。
 
 **改动**（形制照 `mall-portal`）：
 - `mall-admin/pom.xml`、`mall-search/pom.xml`：+`spring-cloud-starter-alibaba-sentinel` + `sentinel-datasource-nacos`
@@ -307,7 +307,7 @@ execution(public * com.dev.mall.controller.*.*(..))            // mall-admin
 ## 7. mall-ai 侧车的 trace 上报（Langfuse）—— 批132（乙）已落机制，观测面**默认关闭**
 
 Java 侧那套是 Micrometer→Zipkin（§1~§2）；Python 侧车这一侧走 **Langfuse**（D68 第 2 条把它排到最后）。
-批132 落的是**机制**（不依赖任何服务、离线可验），真起栈与 UI 读数属甲（见 `plan/09` §2.1 第 7 行）。
+批132 落的是**机制**（不依赖任何服务、离线可验），真起栈与 UI 读数属甲（见 `原收尾清单 09` §2.1 第 7 行）。
 
 | 面 | 现在接在哪 | 没配会怎样 |
 |---|---|---|

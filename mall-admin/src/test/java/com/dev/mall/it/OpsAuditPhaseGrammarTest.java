@@ -20,8 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 与一行启动日志），用容器跑一遍也读不出“字面在不在文法里”。这类检查只证“写法在”，不冒充运行时行为；
  * 每一条断言都配了正整数下限（先证扫到了东西），因为“空匹配也算全绿”是恒真断言的常见形状。
  *
- * <p>phase 文法的两处真源：数据库设计文档（即常量 {@code DESIGN_DOC} 指向的文件）与
- * {@code document/sql/upgrade-ops-tables.sql} 的 {@code event_key} 列注释，两处必须同值（第二个测试守这一条）。
+ * <p>phase 文法的真源是 {@code document/sql/upgrade-ops-tables.sql} 的 {@code event_key} 列注释
+ * （原数据库设计文档已删，不再作为第二处校验源）。
  */
 class OpsAuditPhaseGrammarTest {
 
@@ -32,7 +32,6 @@ class OpsAuditPhaseGrammarTest {
     private static final String GATEWAY =
             "mall-admin/src/main/java/com/dev/mall/component/OpsRepairGateway.java";
     private static final String SCHEMA_SCRIPT = "document/sql/upgrade-ops-tables.sql";
-    private static final String DESIGN_DOC = "Plan1/03-数据库设计文档.md";
 
     private static Path require(String relative) {
         for (Path candidate : List.of(Path.of(relative), Path.of("..").resolve(relative).normalize())) {
@@ -108,21 +107,11 @@ class OpsAuditPhaseGrammarTest {
     }
 
     @Test
-    void pendingPhaseIsDocumentedInBothSourcesOfTruth() throws Exception {
+    void pendingPhaseIsDocumentedInSchemaComment() throws Exception {
         String expected = "phase ∈ attempt | success | failure | recovery | pending";
         assertThat(raw(SCHEMA_SCRIPT))
                 .as("SQL 脚本的 event_key 注释必须登记 pending（否则新起 IT 容器的库注释就是旧的）")
                 .contains(expected);
-        // 设计文档未被 git 跟踪（`git status` 读作 `??`）⇒ 断言按“文件存在则必须同值”处理：
-        // 已跟踪的测试不能硬依赖一枚未跟踪文件（换一台机器 clone 会直接失败）。
-        for (Path candidate : List.of(Path.of(DESIGN_DOC), Path.of("..").resolve(DESIGN_DOC).normalize())) {
-            if (!Files.isRegularFile(candidate)) {
-                continue;
-            }
-            assertThat(Files.readString(candidate, StandardCharsets.UTF_8))
-                    .as("03 设计文档同一句必须同值 —— 两处不同值就等于又开了第二种写法")
-                    .contains(expected);
-        }
     }
 
     @Test

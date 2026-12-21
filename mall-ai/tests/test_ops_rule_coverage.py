@@ -8,7 +8,7 @@ impl_ref 非空 / 占位符与 params 对齐 / 别名指向）之后剩下的三
 - SQL 只读形状：source=sql 的取数必须以 SELECT 开头、不含任何写词——检测器连的是 ops_reader，
   这里再钉一层形状，防「借加字段顺手塞写语句」；
 - 缺口 4 登记事实：reconcile_order_stock_delta / reconcile_coupon_quota 有执行器/验证器但刻意无检测
-  规则/场景映射（Plan1/13 §3 第 4 条裁定为设计如此，人工经 repair-plans API 发起）。谁要是给它们
+  规则/场景映射（原交易全链路台账 13 §3 第 4 条裁定为设计如此，人工经 repair-plans API 发起）。谁要是给它们
   挂了场景，这条闸当场红——提示先把台账这格改成已关闭再动。
 """
 
@@ -21,7 +21,7 @@ from app import ops_actions, ops_rules, ops_scenarios
 #: 判定 SQL 只读形状用的写词黑名单（大写整词匹配）。
 _WRITE_WORDS = frozenset({"INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "TRUNCATE", "REPLACE", "MERGE"})
 
-#: 缺口 4（Plan1/13 §3 第 4 条）：有执行器/验证器但刻意无场景映射的两条对账动作。
+#: 缺口 4（原交易全链路台账 13 §3 第 4 条）：有执行器/验证器但刻意无场景映射的两条对账动作。
 _RECONCILE_ACTIONS_WITHOUT_SCENARIO = frozenset({"reconcile_order_stock_delta", "reconcile_coupon_quota"})
 
 
@@ -51,10 +51,10 @@ def test_sql_sources_are_readonly_shape():
 
 
 def test_reconcile_actions_stay_deliberately_scenarioless():
-    """缺口 4 钉闸：两条对账动作保持「无检测规则/场景映射」的登记事实（Plan1/13 §3 第 4 条）。
+    """缺口 4 钉闸：两条对账动作保持「无检测规则/场景映射」的登记事实（原交易全链路台账 13 §3 第 4 条）。
 
     它们是纯对账动作（reconcile），触发方是人工经 repair-plans API 发起；设计上没有自动检测场景。
-    若未来要给它们挂场景，先把 Plan1/13 这格从「设计如此」改成已关闭，再来改这条断言。
+    若未来要给它们挂场景，先把 原交易全链路台账 13 这格从「设计如此」改成已关闭，再来改这条断言。
     """
     draftable = ops_actions.draftable_action_names()
     assert _RECONCILE_ACTIONS_WITHOUT_SCENARIO <= set(draftable), \
@@ -63,5 +63,5 @@ def test_reconcile_actions_stay_deliberately_scenarioless():
     refs_in_scenarios = {ref for spec in ops_scenarios.SCENARIOS for ref in spec.planner_action_refs}
     leaked = _RECONCILE_ACTIONS_WITHOUT_SCENARIO & refs_in_scenarios
     assert not leaked, \
-        f"{sorted(leaked)} 出现在场景正白名单里——Plan1/13 §3 第 4 条登记的是「刻意无场景」，" \
+        f"{sorted(leaked)} 出现在场景正白名单里——原交易全链路台账 13 §3 第 4 条登记的是「刻意无场景」，" \
         "挂场景是行为变更：先回台账拍板再改本闸"

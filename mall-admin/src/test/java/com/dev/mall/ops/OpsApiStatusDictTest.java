@@ -78,7 +78,7 @@ class OpsApiStatusDictTest {
 
         Map<Integer, String> actual = dictOf(lineContaining("1 PLAN_READY"));
         assertThat(actual)
-                .as("PlanSummary.status 必须是 11 态且与 Plan1/03 §4.3 逐格同编号"
+                .as("PlanSummary.status 必须是 11 态且与 原数据库设计 03 §4.3 逐格同编号"
                         + "（⛔ 9 态那版把 FAILED/ESCALATED/STALE/REJECTED 全写歪了）")
                 .containsExactlyInAnyOrderEntriesOf(expected);
     }

@@ -243,7 +243,7 @@ PC `mall-agent-web/src/views/ProductView.vue:155` 直接丢弃返回值 ⇒ 两�
   - **为什么必须显式 scale**：不带 scale 的 `divide(divisor, RoundingMode)` 重载，商的 scale 取**被除数**的 scale（价格只有 2 位）→ 比例被截到 2 位。实测三件 649/699/649 满 1000 减 120：改前合计 **118.80**（少给 1.20 元），改后 **119.99988**。
   - 除零分支**当前种子数据不可达**（`select ... where price=0` 全仓 0 条 sku；`pms_product_full_reduction` 的 19 条 `full_price=0.00` 只让「选档」恒匹配，不影响除数）→ 这一条只有代码路径证据。
 - 优惠券分摊同族第二处：`OmsPortalOrderServiceImpl.java:696-703`（`calcPerCouponAmount`），总价为 0 时该行分摊取 0 而不是除零。
-- 积分分摊 `:159` **不是**缺陷点：`:154` 的 `integrationAmount==0 → Asserts.fail` 在除法之前，`totalAmount=0` 时根本进不到循环（交接蓝图把它列为第二处是错的，见 `plan/` 交接文件 §3-T-08 的更正）。
+- 积分分摊 `:159` **不是**缺陷点：`:154` 的 `integrationAmount==0 → Asserts.fail` 在除法之前，`totalAmount=0` 时根本进不到循环（交接蓝图把它列为第二处是错的，见原交接文件 §3-T-08 的更正）。
 
 ## 5. 会员验证码、领券与入参上下界（BUG-B4 带来的契约变化）
 
@@ -350,7 +350,7 @@ PC `mall-agent-web/src/views/ProductView.vue:155` 直接丢弃返回值 ⇒ 两�
 
 🔴 三枚实现由同一个属性互斥装配，**默认档是 `disabled`** ⇒ 生产不改配置就拿不到「把凭据打进日志」那枚（判据 `SmsChannelSelectionTest.defaultsToDisabled`，与退款侧 `RefundChannelSelectionTest` 同一条理由）。
 
-⚠️ **未做且不能现在做**：`plan/06` §9 的「IP 第二桶」（同来源对不同手机号轮着申请）—— 网关匿名流量共用一个源 IP 且 `trusted-proxies` 从未配置（`docs/api/search.md:94-102` 现证同一根因），按明文 IP 加桶会把 NAT 后的真实用户整批挡死 ⇒ 排在 `trusted-proxies` 之后，属移交件。
+⚠️ **未做且不能现在做**：`原计划件 06` §9 的「IP 第二桶」（同来源对不同手机号轮着申请）—— 网关匿名流量共用一个源 IP 且 `trusted-proxies` 从未配置（`docs/api/search.md:94-102` 现证同一根因），按明文 IP 加桶会把 NAT 后的真实用户整批挡死 ⇒ 排在 `trusted-proxies` 之后，属移交件。
 
 ### 5.12 券包读口对 `start_time IS NULL` 的判定（P-40，批220，零 DDL）
 
@@ -636,7 +636,7 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
 ④ ⚪ **新发现的一条口径问题，⛔ 本批不自拍**：`maskOrderReceiverInfo` 只改收件人三项，
    `oms_order.member_username` 里**仍是原登录名**（注销后会员行那侧已变 `deleted_<id>`，两行从此不一致）。
    要不要连它一起遮 = 产品/隐私口径（与批130 手机号同款），⚠️ 而且它与「订单必须可追溯」相互拉扯 ——
-   同一行里 `member_id` 是**刻意保留**的（判据就钉着「不许改写」），⛔ 遮 username 不遮 member_id 说不通 ⇒ 归你拍，登记在 `plan/09` §2.1。
+   同一行里 `member_id` 是**刻意保留**的（判据就钉着「不许改写」），⛔ 遮 username 不遮 member_id 说不通 ⇒ 归你拍，登记在 `原收尾清单 09` §2.1。
 
 
 ## 四条 NULL 下网与「商品不存在」的业务化报错（2026-10-13 批338）

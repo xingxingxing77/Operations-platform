@@ -68,4 +68,4 @@
 | `POST /order/update/close`（`mall-admin` `OmsOrderServiceImpl#close`） | 只按 `delete_status=0 AND id IN ids` 就置 4 ⇒ **已付款/已发货的单也能被静默关掉**，而这条路径不放库存、不退券、不退积分、不退款（钱已收） | ① 前置查询与 **UPDATE 的 WHERE 都带 `status=0`**（CAS 只写在读的一侧等于没写：两句之间支付回调把单改成 1，照样关得掉）；② CAS 少改到行 ⇒ 点名「哪些单在提交期间被支付」并**整笔作废**（新增 `@Transactional(rollbackFor=Exception.class)`，历史行一起回滚）；③ 空 `ids` 直接返回 0（MBG 的 `andIdIn(空列表)` 会抛成裸 HTTP 500） | `OrderCloseStatusCasTest` 5 条 + 既有 `OrderCloseSameSetIT`（真表钉「已删单不留幽灵历史」）；变异 M6（去掉 UPDATE 的 `status=0`）⇒ 红 1/5 |
 | `POST /order/update/delivery`（同文件 `#delivery`） | `AND status = 1` 只在 SQL 里，历史行却对**全部提交 ids** 照插 ⇒ 未付款/已关闭的单被记成「完成发货」（库里 0 行改动、操作日志里发货完成）。批181 给 `close()` 修过同一形状，这一支漏了 | 先按 `id IN ids AND status = 1` 圈出真会被改到的那批，UPDATE 与历史行**严格同集**；一条都不合法 ⇒ 业务失败（⛔ 不再回 `code:200`）；空提交 / 订单号全空 ⇒ 当场拒 | `OrderDeliverySameSetTest` 5 条（含"抓 `orderDao.delivery` 实参列表"那半，防"整个请求没执行"被判成过）；变异 M7（历史行退回全量）⇒ 红 1/5 |
 
-⚠️ **用户 2026-10-13 拍板**：关单这一批**只加守卫、不做释放** ⇒ 「后台关掉的未付款单要靠超时取消 / 会员取消那条路才放货」这条口径没变；要不要把两条取消路径统一（含释放与退款语义）是另一个决定，登记在 `plan/09` §6 A 段第 4 行。
+⚠️ **用户 2026-10-13 拍板**：关单这一批**只加守卫、不做释放** ⇒ 「后台关掉的未付款单要靠超时取消 / 会员取消那条路才放货」这条口径没变；要不要把两条取消路径统一（含释放与退款语义）是另一个决定，登记在 `原收尾清单 09` §6 A 段第 4 行。

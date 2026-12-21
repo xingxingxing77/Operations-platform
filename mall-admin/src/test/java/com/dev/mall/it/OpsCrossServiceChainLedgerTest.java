@@ -137,13 +137,13 @@ class OpsCrossServiceChainLedgerTest {
     private static Path findRoot() {
         Path cur = Paths.get("").toAbsolutePath();
         for (int i = 0; i < 6 && cur != null; i++) {
-            if (Files.exists(cur.resolve("Plan1/00-施工总纲.md"))
+            if (Files.exists(cur.resolve("pom.xml"))
                     && Files.exists(cur.resolve("mall-portal/src/main/java"))) {
                 return cur;
             }
             cur = cur.getParent();
         }
-        fail("找不到仓根（往上 6 层都没有 Plan1/00-施工总纲.md + mall-portal/src/main/java）");
+        fail("找不到仓根（往上 6 层都没有 pom.xml + mall-portal/src/main/java）");
         return null;
     }
 }

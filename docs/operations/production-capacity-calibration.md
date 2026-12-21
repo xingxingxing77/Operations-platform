@@ -1,6 +1,6 @@
 # 专用环境的生产容量校准 · 一键替换程序（一页）
 
-> 来源：卡·RL1（`plan/08`）+ `docs/backend/observability.md` §3.6 的实测法 + 批308/309 工装（`.qoder-tmp/b308/loadgen.py`）。
+> 来源：卡·RL1（`原任务卡 08`）+ `docs/backend/observability.md` §3.6 的实测法 + 批308/309 工装（`.qoder-tmp/b308/loadgen.py`）。
 > 用户令（批315）：「没有另一台机，只要能起作用就算完工」⇒ **本机完工判定已下**（portal 三条 1206 rps ⇒ 1466×429 现证咬合；网关那条由批316/G1 结案）——
 > 本页是**将来真有专用环境时**的一键替换程序，⛔ 不是"现在去动四个数"的开工令。
 > 🔴 四个 count 现值（本机 dev 下界读数，批327 Nacos 逐值回读现证）：网关 `mall-portal`=**600** / portal `/seckill/sessions`=**800**、`/seckill/pass`=**500**、`/seckill/grab`=**50**。**没有生产读数就一行都不许动**（批307 教训：网关原写 800=峰值 94%，被自己更正）。

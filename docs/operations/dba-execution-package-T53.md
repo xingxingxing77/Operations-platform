@@ -75,7 +75,7 @@
 | 本仓先例 | 🔴 **零**：全库 `data_type='json'` 扫描**空** | 有（`ums_admin.note` 等一堆 `varchar`） |
 | 代价 | Java 侧若走 MBG 实体，需要挂 **JSON type handler**（`preferences` 读写要显式声明） | 无额外代价 |
 
-判据来源：卡与 `plan/04` 写的都是「**偏好 JSON**」⇒ 按契约用 `json`。**代价说清楚**：这是本仓第一列 `json`，MBG 默认会把它映射成 `String`，取用时要么手工改 `generated` 配置、要么在实体上挂 handler —— 这是落码那一轮（A4 / 批74）的事，**本包只负责把选择与代价写明白，不替那一轮实现**。
+判据来源：卡与 `原 AI 能力设计 04` 写的都是「**偏好 JSON**」⇒ 按契约用 `json`。**代价说清楚**：这是本仓第一列 `json`，MBG 默认会把它映射成 `String`，取用时要么手工改 `generated` 配置、要么在实体上挂 handler —— 这是落码那一轮（A4 / 批74）的事，**本包只负责把选择与代价写明白，不替那一轮实现**。
 ⚠️ 若团队判定"首例风险不值得"，把该列换成 `text` 是**唯一**需要改的地方，其余判据（§3.1/§3.3 的形状）逐条不变。
 
 **取舍二：`UNIQUE KEY(member_id)` + 软删，会不会像 `T-19` 那样需要生成列？⇒ 不需要**
@@ -120,7 +120,7 @@
 
 - 本表**尚未被任何代码引用**（批67 明令不写 mall-ai 代码）。所以**现在不建表 = 零故障**，只是 A4「跨会话偏好 + 会员自助清除」那两条判据**无法开工**。
 - 一旦批74 落了码而未建表：读写口会在运行时报 `Table 'mall.ums_member_ai_preference' doesn't exist`。**批74 的卡上把"表已由 DBA 执行"列为前置**。
-- 连带一条纪律（`plan/04` §6.7 已登记）：**A4 的「跨会话不追问预算」判据在本表被真执行之前只能标 🟡** —— 🚫 不许拿 Redis 或本地文件顶替表来把它做绿（那正是红线 ⑤ 的反面）。
+- 连带一条纪律（`原 AI 能力设计 04` §6.7 已登记）：**A4 的「跨会话不追问预算」判据在本表被真执行之前只能标 🟡** —— 🚫 不许拿 Redis 或本地文件顶替表来把它做绿（那正是红线 ⑤ 的反面）。
 
 ---
 
@@ -138,4 +138,4 @@
 
 ---
 
-**脚本本体**：[`document/sql/upgrade-member-ai-preference.sql`](../../document/sql/upgrade-member-ai-preference.sql)　**红线原文**：`docs/decisions.md` D43（第 4/5/6 条）　**待拍板来源**：`plan/05` 档 A「`T-53`」
+**脚本本体**：[`document/sql/upgrade-member-ai-preference.sql`](../../document/sql/upgrade-member-ai-preference.sql)　**红线原文**：`docs/decisions.md` D43（第 4/5/6 条）　**待拍板来源**：`原待拍板与移交件 05` 档 A「`T-53`」

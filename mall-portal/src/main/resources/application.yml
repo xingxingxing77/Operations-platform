@@ -182,7 +182,7 @@ mall:
     # 网关 ForwardedHeadersSanitizer 丢弃客户端携带的 XFF、改写为本跳真实对端。本机 dev 的值只活 Nacos，⛔ 不进仓库。
     trusted-proxies: ${MALL_PORTAL_TRUSTED_PROXIES:}
   ai:
-    ticket-ttl-seconds: 300 #批66-2 短期票有效期。契约（plan/04 §6 冻结表）把 expiresIn 钉死在 300，改这一行=改契约，要两端同批
+    ticket-ttl-seconds: 300 #批66-2 短期票有效期。契约（原 AI 能力设计 04 §6 冻结表）把 expiresIn 钉死在 300，改这一行=改契约，要两端同批
     # A5：评价分析口（mall-ai）的基址。空串 = 该功能未开（评价提交照常、六列保持 NULL），⛔ 不是起不来
     base-url: http://127.0.0.1:8000
     comment-analysis:

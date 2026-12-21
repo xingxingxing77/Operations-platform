@@ -16,7 +16,7 @@
 | 4 | **search 写侧内部凭据**：`mall.internal.token` 发布进 `mall-search-dev.yaml` —— 🔴 该 dataId 的授权**刚由用户 15:5x 批准**（D22 第 8 组），执行姿势按 `docs/decisions.md` D22 四条硬条件（一次一个 dataId、发前 diff 进 `logs/`、纯 ASCII 无注释、判据看服务端 `Refresh keys changed` + 容器内 dataId 文件，**不许用 v1 `GET /cs/configs` 读回**；可回退物 = 本机快照 + md5）。**这一条是批20** | 不带 `X-Mall-Internal-Token` 打 `POST :8081/esProduct/importAll` ⇒ 拒；带上 ⇒ 通；`tasklist` 起服务时不带 env 也能起来（值来自 Nacos） | 重发快照即回退（版本号拿不到是这台 Nacos 的既成事实，见 D22 末） |
 | 5 | admin 侧 `/internal/**` 守卫补齐（OPS-1②：`docs/decisions.md` D41 `:320` 记着「逐服务的账没全清」；admin 目前没有内部接口 ⇒ 要么显式声明「无内部接口」并加一条断言，要么加守卫） | 有一条在网的 IT 断住「未带内部凭据打 admin 的 `/internal/**` 拿不到 2xx」 | 代码改动，单文件可 revert |
 
-**风险**：步 3/5 会让「靠直连端口跑的旧脚本/旧判据」失效 ⇒ 改前先 `grep -rn ":808[05]/" docs/ plan/` 看有多少文档命令依赖直连，**同批把文档翻面**（否则下一批会把这些读成回归）。
+**风险**：步 3/5 会让「靠直连端口跑的旧脚本/旧判据」失效 ⇒ 改前先 `grep -rn ":808[05]/" docs/` 看有多少文档命令依赖直连，**同批把文档翻面**（否则下一批会把这些读成回归）。
 
 ## B. `T-15` sa-token JWT 密钥轮换
 

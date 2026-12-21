@@ -11,13 +11,31 @@ target/
 .project
 
 # 工作计划 2026-09-24 起入库（用户决定把项目交给其它 agent 开发 ⇒ agent 一 clone 就能看到目录与分计划）
-# 只有运行态与本地归档不入库：锁文件、plan-archive/
-plan/.automation.lock
+# 只有运行态与本地归档不入库：plan-archive/
 plan-archive/
 # 本地临时文件（运行中服务的 stdout/stderr、探针脚本），不入库
+# 根与任意层级的 .qoder-tmp/ 由上一行匹配；.qoder-ttmp 是它的笔误目录，名字不同要单独列
 .qoder-tmp/
+.qoder-ttmp/
 # mall-ai（D68 第 1 条裁定的配套三件）：虚拟环境、会话快照、字节码
 mall-ai/.venv/
 mall-ai/**/__pycache__/
 mall-ai/**/checkpoints*.sqlite
 mall-ai/rerank_server/models/
+# 跨 agent 交接卡（本地运行态，不入库）
+.agent-handoff/
+# JVM 崩溃日志、JUnit 回放日志、pytest 缓存：本地产物，不入库（2026-12-12 清理时补）
+hs_err_pid*.log
+replay_pid*.log
+.pytest_cache/
+# 本地代理/编辑器目录与交付投影
+.agents/
+.vscode/
+.zcode/
+Plan-humun.md
+# 运行日志、评测/调试本地产物
+*.log
+mall-ai/.ops_eval_*.json
+mall-ai/.qoder-*
+# 历史遗留未跟踪记录（error/ 不新增；该文件未入库）
+/error/2026-09-22-AI前端FA0后-空判据与七条欠账.md

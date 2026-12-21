@@ -157,7 +157,7 @@ DELETE FROM oms_order WHERE id>285;
 
 **要执行什么**：`mall-ai/bench/out/bench_insert.sql`（**10,000 行** `INSERT INTO pms_product`，
 id 段 **900001~910000**、货号前缀 `AIBENCH-`、`brand_id`/`product_category_id` 写 NULL、类目名取真类目表）
-⇒ 让「999 条构造即标注查询」的 id 空间与真索引**相交**（现交集 = 0，见 `plan/04` §7.2 与 `docs/testing.md` §114）。
+⇒ 让「999 条构造即标注查询」的 id 空间与真索引**相交**（现交集 = 0，见 `原 AI 能力设计 04` §7.2 与 `docs/testing.md` §114）。
 **只动本仓那枚库**（`cm-mysql` 的 `mall`）。⛔ 无 `ALTER`、⛔ 无 `CREATE`、⛔ 不碰任何别的表。
 
 **回滚**：`mall-ai/bench/out/bench_rollback.sql` —— 一条**双守卫** `DELETE`：
@@ -309,7 +309,7 @@ ALTER TABLE `oms_seckill_purchase`
 **步④ 临时件处置**：三格全 ✅ ⇒ 本次临时件按批332 先例**保留**在 gitignore 的 `.qoder-tmp/b348/`（ddl.sql 登记原件、改前/改后 tsv 与 sha、结构两份快照、探针输出、两枪变异日志）作可复核取证，⛔ 不进 git。权威备份 = `H:/mall-cloud-backup/daily/2026-10-13/`（照旧保留 14 天）。执行器读数见 `logs/2026-10-13-批348-幂等键绑会员.md`。
 ## MO-M1 · MallOps 底座：ops 九表 + 四账号 + 6 过程 1 函数（DDL · D92 四步硬序）· 2026-10-15
 
-> 卡 = `Plan1/cards/M1-底座-九表与账号.md`；线 = MallOps（非主链批次，主链停在批350）。全部旁路新增，⛔ 不改任何既有表/列/索引，⛔ 不动业务数据行（`pms_sku_stock` 的 sku 98/102 脏值一手证据本批零接触）。
+> 卡 = `旧任务卡 M1-底座-九表与账号.md`；线 = MallOps（非主链批次，主链停在批350）。全部旁路新增，⛔ 不改任何既有表/列/索引，⛔ 不动业务数据行（`pms_sku_stock` 的 sku 98/102 脏值一手证据本批零接触）。
 
 **对象清单**（一次成型，计数以台账为准）：
 
@@ -407,7 +407,7 @@ ALTER TABLE `oms_seckill_purchase`
 
 **执行状态**：✅ **已灌进本机 `cm-mysql.mall`**（2026-10-15 16:2x，MO-M2b 现场演示前灌的）：`rc=0`，灌后 **10 行 / 10 场景**（灌前 0）；红线 `pms_sku_stock` 98 `lock_stock=-24 stock=85`、102 `-8/99` 未动。⚠️ 这 10 行是**评测事实源**，⛔ 不要当夹具残留清掉。
 
-**标注三列的逐行依据**（⛔ 改这三列前先回改 `Plan1/02` §1.3 / `Plan1/08` 矩阵）：1~3 回调丢失（02 §1.3 分流 + 08 B-2 + 08 A-2「只检测不修」）；4~5 事务回滚（02 事实3 的机制，🟠 根因码就近归族、**唯二没有直接出处的行**）；6~8 金额不一致（02 §1.3「⛔ 永不允许自动 reconcile」⇒ 期望动作 = 无）；9~10 正常延迟（02 §1.3「不建事件」）。
+**标注三列的逐行依据**（⛔ 改这三列前先回改 `原后端开发文档 02` §1.3 / `原动作矩阵 08` 矩阵）：1~3 回调丢失（02 §1.3 分流 + 08 B-2 + 08 A-2「只检测不修」）；4~5 事务回滚（02 事实3 的机制，🟠 根因码就近归族、**唯二没有直接出处的行**）；6~8 金额不一致（02 §1.3「⛔ 永不允许自动 reconcile」⇒ 期望动作 = 无）；9~10 正常延迟（02 §1.3「不建事件」）。
 
 ## MO-M3d · `ops_writer` 对 `ops_incident` 补三列 SELECT（授权修缺 · D92 第四轮，两发补到三列）· 2026-10-15
 
@@ -519,8 +519,8 @@ ALTER TABLE `oms_seckill_purchase`
 
 ## MO-M10card · 计划状态机加 **L1 免审批边 `2→5`**（`ops_plan_transition` 体内 · D92 第八轮）· 2026-10-16
 
-**为什么改**（卡 M10 启用段 · 用户 2026-10-16 令「**按甲做**」）：`Plan1/01 §5` / `08:25` / 决策 8.49 明写 L1 =「满足明确条件后**自动**」，
-而状态机合法边集（`Plan1/03 §4.1`）里**没有任何边能到 `EXECUTING(5)` 而不过 `APPROVED(4)`**，且 `3→4` 只能由持 `ops.approve`
+**为什么改**（卡 M10 启用段 · 用户 2026-10-16 令「**按甲做**」）：`原总体架构 01 §5` / `08:25` / 决策 8.49 明写 L1 =「满足明确条件后**自动**」，
+而状态机合法边集（`原数据库设计 03 §4.1`）里**没有任何边能到 `EXECUTING(5)` 而不过 `APPROVED(4)`**，且 `3→4` 只能由持 `ops.approve`
 的人走 `ops_approve_plan`；两个应用账号对 `ops_repair_plan` 表级+列级都无 UPDATE（`G-45`/`R-29`/`R-30`）⇒ 代码侧绕不开。
 用户选**甲** = 授权扩契约 ⇒ 新增数据库侧硬守卫的一条边。
 
@@ -529,7 +529,7 @@ ALTER TABLE `oms_seckill_purchase`
   **`(p_from_status = 2 AND p_to_status = 5 AND v_risk = 1)`** —— 即 `PRECHECKED(2)` 直进 `EXECUTING(5)`，
   🔴 **只对 `risk_level = 1` 开放**（DB 侧硬守卫；应用侧孪生守卫 = 网关 `ActionRegistry.approvalRequired(action)==false`，两道独立）。
 - ⛔ 该边**不写审批四列、不发不消费资格位**（L1 档从不发资格位）；`2→3→11`/`4→5`/`5→6`/`6→{7,8,9}`/`{1..6}→10` 与四条非法族逐字不变。
-- `Plan1/03 §4.1` 同步加一行 `plan PRECHECKED→EXECUTING（L1 免审批档）`（契约文本真源）。
+- `原数据库设计 03 §4.1` 同步加一行 `plan PRECHECKED→EXECUTING（L1 免审批档）`（契约文本真源）。
 
 | 执行件 | 字节 | sha256 | 说明 |
 |---|---|---|---|
@@ -558,7 +558,7 @@ ALTER TABLE `oms_seckill_purchase`
 
 ## MO-D104-7b · 支付域事件台账 `ops_trade_event`（新表 · DDL · D92 第九轮）· 2026-10-17
 
-**立项** = 决策 D104 第 7 条（用户 2026-10-17）；施工真源 = `plan/2026-10-17-M9-支付域事件化-施工细化稿.md` §4 步骤 1。
+**立项** = 决策 D104 第 7 条（用户 2026-10-17）；施工真源 = `原计划件 2026-10-17-M9-支付域事件化-施工细化稿.md` §4 步骤 1。
 **前置（步骤 0）** = ✅ 已实测「回调入口有事务」（`8eca60da`）⇒ 同事务 Outbox 的原子性前提成立。
 
 **对象**：新表 `ops_trade_event`（11 列；主键 `id`；唯一键 `uk_trade_event_idempotency(idempotency_key)`；二级索引 `idx_trade_event_order(order_id,event_type)`）。
@@ -566,14 +566,14 @@ ALTER TABLE `oms_seckill_purchase`
 **授权面**：⛔ 零 GRANT —— 本表刻意不进 `upgrade-ops-user.sql` 任何授权段 ⇒ `ops_reader`/`ops_writer` 对它 **1142**（判据 T6；读法只走 D104-7c 的只读 HTTP 口）。
 **不改任何老表** ⇒ 回滚 = 先关代码开关 `mall.trade-event.enabled=false`，再 `DROP TABLE IF EXISTS ops_trade_event`（本表无外键、无被引用列）。
 
-**⚠️ 与既有判据的一处相撞（本批按「夹具不动」解，已在 `Plan1/AUTOPILOT_STATE.md` deviations 记账）**：
+**⚠️ 与既有判据的一处相撞（本批按「夹具不动」解，已在 `旧验收状态台账` deviations 记账）**：
 `OpsSchemaGuardIT:76-79` 用 `GROUP_CONCAT(... LIKE 'ops\_%')` 钉死「03 §3.1-3.9 的九表清单」**逐字等于那九个名字**，
 `OpsAccountGuardIT:286` 与 `OpsRoutineBehaviorIT:151` 同样按 `ops_%` 前缀数 **9**。⇒ 只要把本表挂进
 `MallMysqlContainer.SCHEMA_SCRIPTS`，这三枚 M1 期判据当场红，且它们数的「9」是**契约 §3 的枚数**、不是现库表数。
 本批取「⛔ 不改共享夹具清单、由新 IT 自己灌这份 DDL」这一档（形制先例 = `OpsReconcileIT:106` 直灌 `upgrade-ops-tables.sql`），
 代价 = 「夹具认识新脚本」那条横门在本表上**只由 IT 自灌满足**、共享夹具仍 90 张 ⇒ 翻案时改回挂清单要同批把三枚守卫的 9 改成 10 并同步 `EXPECTED_TABLES`。
 >
-> ✅ **翻案已落（`MO-M9FIXTURES` 收口批，2026-10-18，用户令「开工做这些」）**：本表已挂进共享夹具（portal `MallMysqlContainer` 90→**91** / admin `AdminItMiddleware` 92→**93**）；三枚 M1 期守卫枚数 9→**10**（`OpsSchemaGuardIT` 十表清单逐字点名 / `OpsAccountGuardIT:321` / `OpsRoutineBehaviorIT:151`）；`ContainerSmokeIT` 新增点名断言（裸容器真灌 DDL + 共享清单 `contains`）；两个自灌档退役为「只断存在」。一手读数：判据先行首跑红 4 格（= 摘夹具行的等价态）→ 挂载后 portal 六类 IT **78/0/0/0**（2:51 min）+ admin 单类 `OpsApprovalChainIT` **2/0/0/0**（夹具 93 张现证，1:22 min）；变异两刀各恰红一格（唯一键改名 → 「幂等唯一键」格；`source` 排序规则改坏 → 「字符串列」格），sha256 还原全等；门禁 **650 / BUILD SUCCESS / 50.764 s**。计划侧 = `Plan1/03` 新增 **§3.10**（十表口径 + 与 8.50「⛔ 新增第十张表」的定界：那是动作注册表、本表是事件台账）。现库一手读数（2026-10-18）：`mall.ops_%` = **10 张**。
+> ✅ **翻案已落（`MO-M9FIXTURES` 收口批，2026-10-18，用户令「开工做这些」）**：本表已挂进共享夹具（portal `MallMysqlContainer` 90→**91** / admin `AdminItMiddleware` 92→**93**）；三枚 M1 期守卫枚数 9→**10**（`OpsSchemaGuardIT` 十表清单逐字点名 / `OpsAccountGuardIT:321` / `OpsRoutineBehaviorIT:151`）；`ContainerSmokeIT` 新增点名断言（裸容器真灌 DDL + 共享清单 `contains`）；两个自灌档退役为「只断存在」。一手读数：判据先行首跑红 4 格（= 摘夹具行的等价态）→ 挂载后 portal 六类 IT **78/0/0/0**（2:51 min）+ admin 单类 `OpsApprovalChainIT` **2/0/0/0**（夹具 93 张现证，1:22 min）；变异两刀各恰红一格（唯一键改名 → 「幂等唯一键」格；`source` 排序规则改坏 → 「字符串列」格），sha256 还原全等；门禁 **650 / BUILD SUCCESS / 50.764 s**。计划侧 = `原数据库设计 03` 新增 **§3.10**（十表口径 + 与 8.50「⛔ 新增第十张表」的定界：那是动作注册表、本表是事件台账）。现库一手读数（2026-10-18）：`mall.ops_%` = **10 张**。
 
 
 **待发语句原文（D92 步②「先登记再发」，与 `document/sql/upgrade-trade-event-ledger.sql` 末段逐字一致）**：
@@ -626,7 +626,7 @@ CREATE TABLE IF NOT EXISTS `ops_trade_event` (
     **增量唯一来源 = 本批新建的 `TradeEventRecorderTest` 五格**（portal 290→295）⇒ 只许涨、涨了写清为什么，这条对上。
     ⛔ 主链 `baseline_gate` 仍 **598** 未动（MO 线只旁记）；`TradeEventOutboxIT` 带 `@Tag("integration")` ⇒ 不进默认档，
     且 IT 合跑按用户令冻结 ⇒ 本批只**单类跑**（读数见下一节）。
-- **判据与三发制（细化稿 §5 的 T1~T6 对号）**：见 `Plan1/AUTOPILOT_STATE.md` §3 顶部 MO-D104-7b 那一节（一手读数、三刀变异、按字节还原 sha256 三枚全等）。
+- **判据与三发制（细化稿 §5 的 T1~T6 对号）**：见 `旧验收状态台账` §3 顶部 MO-D104-7b 那一节（一手读数、三刀变异、按字节还原 sha256 三枚全等）。
   **T6 未进回归网**（`ops_reader` 对 `ops_trade_event` 的 1142 只在现库量了一次，见下）⇒ 标 🟡。
 - **授权面**：⛔ 本批零 GRANT / 零 REVOKE（`upgrade-ops-user.sql` 逐字节未动）⇒ `ops_reader`/`ops_writer` 对 `ops_trade_event` **无授权行**（判据 T6 的现库读法）。
 
@@ -645,7 +645,7 @@ CREATE TABLE IF NOT EXISTS `ops_trade_event` (
 `information_schema.COLUMN_PRIVILEGES`：`ops_writer_admin` 对该表只有 8 列 INSERT、⛔ 无 `status`、表级 UPDATE **0 行**），
 唯一的合法写口 `ops_run_lifecycle(op=4)` 又要「所有权三件套」（`worker_owner` + 有效 `lease_until` + 申报 `fence`）——
 **请求取消的是人、持租约的是 worker，两者不是同一身份** ⇒ MO-M5e2 才把该口如实收窄成 503 `OPS_CANCEL_UNWIRED`。
-本批补的就是那条缺失的合法通道（受控对象清单 **6 过程 → 7 过程**，同步 `Plan1/03 §5.1`）。
+本批补的就是那条缺失的合法通道（受控对象清单 **6 过程 → 7 过程**，同步 `原数据库设计 03 §5.1`）。
 
 **三条口径（承重理由都从读码来）**
 - `2 RUNNING` ⇒ 只把取消位递到 `6 CANCELLING`：终态仍归持租约的 worker 在节点边界观测后走 `op=4` 的 `6→7`（`OpsRoutineBehaviorIT` 已实测那条边）。
@@ -840,7 +840,7 @@ DELIMITER ;
 
 ## MO-M12wf · M12 跨域工作流两表 `ops_workflow_run` + `ops_workflow_step`（新表 · DDL · D92 第十二轮）· 2026-10-19
 
-**为什么要动库**：决策 8.48 拍 **(b)**（新增两表，⛔ 不动 `ops_repair_execution` 的 `uk_ops_exec_plan`）⇒ M12 工作流的 run/step 需要持久化载体；表结构真源 = `Plan1/03` §3.11/§3.12（本批新写）。
+**为什么要动库**：决策 8.48 拍 **(b)**（新增两表，⛔ 不动 `ops_repair_execution` 的 `uk_ops_exec_plan`）⇒ M12 工作流的 run/step 需要持久化载体；表结构真源 = `原数据库设计 03` §3.11/§3.12（本批新写）。
 
 **语句（零 ALTER、零 DROP、零 MODIFY；两处 `CREATE TABLE IF NOT EXISTS`）**：`document/sql/upgrade-ops-tables.sql` 尾部 §3.11/§3.12 —— 追加进**既有** ops DDL 文件（共享夹具两份脚本都点名它，⛔ 不新增第三个文件）。
 
@@ -913,7 +913,7 @@ GRANT SELECT ON mall.ums_member TO 'ops_reader'@'%';                         -- 
 GRANT SELECT ON mall.ums_integration_change_history TO 'ops_reader'@'%';     -- G-100
 ```
 
-**四步读数**：① 备份 `local-backup.sh` = ok=2 fail=0 skip=3（🔴 skip 的三段 = cm-mongo/minio/es 在本批开工前就未在跑、非本批所停；本批只动 mysql 授权，mysql/nacos 两段成功；🔴 脚本期望值同批校准 95→**97**，多出的两枚 = `ops_workflow_run`/`ops_workflow_step`，出处 MO-M12wf 节）；② 本节 + `upgrade-ops-user.sql` G-98~G-100 + `Plan1/03` §5 三行 = 登记；③ 三条 GRANT 已应用（`SHOW GRANTS FOR 'ops_reader'@'%'` 回读 17 张表级 SELECT）；④ 验证 = `information_schema.table_privileges` 三行在场 + `OpsAccountGuardIT` **9/9**（原 `ums_member` 1142 负向例翻成阳性对照、负向例换 `pms_product`）+ 检测评测 **TP 13 / TN 1 / GAP 0**（原 GAP 3 清零）。
+**四步读数**：① 备份 `local-backup.sh` = ok=2 fail=0 skip=3（🔴 skip 的三段 = cm-mongo/minio/es 在本批开工前就未在跑、非本批所停；本批只动 mysql 授权，mysql/nacos 两段成功；🔴 脚本期望值同批校准 95→**97**，多出的两枚 = `ops_workflow_run`/`ops_workflow_step`，出处 MO-M12wf 节）；② 本节 + `upgrade-ops-user.sql` G-98~G-100 + `原数据库设计 03` §5 三行 = 登记；③ 三条 GRANT 已应用（`SHOW GRANTS FOR 'ops_reader'@'%'` 回读 17 张表级 SELECT）；④ 验证 = `information_schema.table_privileges` 三行在场 + `OpsAccountGuardIT` **9/9**（原 `ums_member` 1142 负向例翻成阳性对照、负向例换 `pms_product`）+ 检测评测 **TP 13 / TN 1 / GAP 0**（原 GAP 3 清零）。
 
 **回滚**：`REVOKE SELECT ON mall.sms_coupon_history, mall.ums_member, mall.ums_integration_change_history FROM 'ops_reader'@'%';`（三条各自独立；回滚后三格规则须同步退回 `needs_grant`，否则检测器 1143）。M1 验收负向例随扩授权从 `ums_member` 换为 `pms_product`（仍是"白名单外业务表 1142"的同一条性质）。
 

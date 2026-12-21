@@ -197,11 +197,11 @@ HYPOTHESES: tuple[HypothesisSpec, ...] = (
     _hyp("H1", "E", "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
          ("通道查单 SUCCESS + 本地仍待支付且无支付痕迹",), ("本地已有 pay.callback.received 事实",),
          ("payment_facts", "trade_events", "active_pay_query"), ("订单待付款且已超支付窗口",),
-         ("通道延迟到账",), ("Plan1/08 A-1",)),
+         ("通道延迟到账",), ("原动作矩阵 08 A-1",)),
     _hyp("H2", "E", "回调到达但被验签/字段核对拒绝。",
          ("trade_events 有 pay.callback.rejected（stage=sign/verdict）",), ("回调事实为 received 且已入账",),
          ("trade_events", "ops_message_attempt"), ("存在回调记录",),
-         ("通知重放导致末条为拒绝",), ("Plan1/08 A-1", "Plan1/04 §A5")),
+         ("通知重放导致末条为拒绝",), ("原动作矩阵 08 A-1", "原接口契约 04 §A5")),
     _hyp("H3", "A", "回调处理事务回滚（库存守卫等异常）。",
          ("订单仍待付 + 库存锁定仍在 + 有失败尝试证据",), ("订单已支付且库存实扣完成",),
          ("stock_snapshot", "payment_facts"), ("曾进入入账流程",),
@@ -213,55 +213,55 @@ HYPOTHESES: tuple[HypothesisSpec, ...] = (
     _hyp("H5", "A", "订单状态被并发流程覆盖/回拨。",
          ("operate_history 出现异常状态轨迹",), ("操作历史与本单状态一致",),
          ("order_history",), ("同一订单有并发取消/支付",),
-         ("后台人工操作",), ("Plan1/08 A-2/A-4/A-5",)),
+         ("后台人工操作",), ("原动作矩阵 08 A-2/A-4/A-5",)),
     _hyp("H6", "C", "库存锁定账与订单不一致。",
          ("lock_stock 与在途订单占用不相等",), ("锁定账与订单占用逐 SKU 相等",),
          ("stock_snapshot", "order_stock_items"), ("订单曾锁库存",),
-         ("人工盘库",), ("Plan1/08 C-1",)),
+         ("人工盘库",), ("原动作矩阵 08 C-1",)),
     _hyp("H7", "C", "可售库存偏低（阈值告警，不是坏账）。",
          ("stock <= 阈值",), ("可售量充足",),
          ("stock_snapshot",), ("SKU 在上架状态",),
-         ("大促临时低库存",), ("Plan1/08 C-4",)),
+         ("大促临时低库存",), ("原动作矩阵 08 C-4",)),
     _hyp("H9", "D", "退款金额与退货商品不匹配。",
          ("退款金额 ≠ 退货项应退金额",), ("逐项相等",),
          ("return_apply_state", "order_stock_items"), ("存在退货退款",),
-         ("运费/优惠分摊口径",), ("Plan1/08 D-6",)),
+         ("运费/优惠分摊口径",), ("原动作矩阵 08 D-6",)),
     _hyp("H10", "D", "退货审核处理超时（停留在待处理/退货中）。",
          ("售后单停留处理中超过时限",), ("已处理/关闭",),
          ("return_apply_state",), ("存在退货申请",),
-         ("节假日顺延",), ("Plan1/08 D-1",)),
+         ("节假日顺延",), ("原动作矩阵 08 D-1",)),
     _hyp("H11", "A", "超时未付订单未被关闭（取消任务/延迟消息未生效）。",
          ("超时订单集合长期不减 + 无取消尝试证据",), ("每单都有 cancel/rollback 尝试证据",),
          ("message_attempt", "order_history"), ("订单超过取消阈值",),
-         ("调度器停摆",), ("Plan1/08 A-3/A-6",)),
+         ("调度器停摆",), ("原动作矩阵 08 A-3/A-6",)),
     _hyp("H12", "D", "取消/退款后优惠券未归还。",
          ("券仍占用在原订单上",), ("券已按订单归还",),
          ("order_history", "coupon_state"), ("订单曾用券",),
-         ("券已过期",), ("Plan1/08 D-3",)),
+         ("券已过期",), ("原动作矩阵 08 D-3",)),
     _hyp("H13", "C", "秒杀 Redis 余量与 DB 目标不一致。",
          ("Redis 余量缺失或 ≠ DB 目标余量",), ("两侧余量相等",),
          ("redis_stock_mismatch",), ("场次进行中",),
-         ("键过期",), ("Plan1/08 C-2",)),
+         ("键过期",), ("原动作矩阵 08 C-2",)),
     _hyp("H14", "A", "已付款订单被关闭。",
          ("payment_time 非空 + status 关闭",), ("状态与支付事实一致",),
          ("order_snapshot", "order_history"), ("存在支付事实",),
-         ("历史数据迁移",), ("Plan1/08 A-2",)),
+         ("历史数据迁移",), ("原动作矩阵 08 A-2",)),
     _hyp("H15", "A", "收货状态矛盾（已完成但收货确认缺失）。",
          ("status=3 且 confirm_status≠1/receive_time 为空",), ("收货确认完整",),
          ("order_snapshot", "order_history"), ("订单已完成",),
-         ("整行覆盖导致字段丢失",), ("Plan1/08 A-4",)),
+         ("整行覆盖导致字段丢失",), ("原动作矩阵 08 A-4",)),
     _hyp("H16", "A", "进行中订单被软删。",
          ("delete_status=1 且 status 非终态",), ("软删只作用于终态订单",),
          ("order_snapshot", "order_history"), ("订单被软删",),
-         ("历史数据迁移",), ("Plan1/08 A-5",)),
+         ("历史数据迁移",), ("原动作矩阵 08 A-5",)),
     _hyp("H17", "B", "退款请求未发起（售后已受理但无通道请求）。",
          ("售后单已受理 + 无退款请求号/通道回执",), ("存在退款请求与通道回执",),
          ("return_apply_state", "refund_state"), ("售后申请状态为处理中",),
-         ("通道请求在途",), ("Plan1/08 B-1",)),
+         ("通道请求在途",), ("原动作矩阵 08 B-1",)),
     _hyp("H18", "B", "退款状态未知（通道不可用或回执缺失）。",
          ("退款请求存在但查不到最终状态",), ("通道明确返回退款成功/失败",),
          ("refund_state", "active_pay_query"), ("退款已发起",),
-         ("通道超时",), ("Plan1/08 B-2",)),
+         ("通道超时",), ("原动作矩阵 08 B-2",)),
     _hyp("H19", "B", "退款已到账但本地状态未推进。",
          ("渠道 refund_status=1 + 售后单仍处理中",), ("本地退款状态已与渠道一致",),
          ("refund_state", "return_apply_state"), ("退款成功回执可查",),
@@ -269,19 +269,19 @@ HYPOTHESES: tuple[HypothesisSpec, ...] = (
     _hyp("H20", "D", "退货物流/收货环节超时（与 H10 的审核超时分开）。",
          ("退货单已寄回但长时间未确认收货",), ("退货物流已签收并完成",),
          ("return_apply_state",), ("存在退货物流信息",),
-         ("物流内部不可见",), ("Plan1/08 D-1",)),
+         ("物流内部不可见",), ("原动作矩阵 08 D-1",)),
     _hyp("H21", "D", "积分变更流水缺失。",
          ("会员积分变动无对应流水",), ("流水与余额一致",),
          ("points_snapshot", "points_history"), ("订单/售后涉及积分",),
-         ("历史数据未补流水",), ("Plan1/08 D-5",)),
+         ("历史数据未补流水",), ("原动作矩阵 08 D-5",)),
     _hyp("H22", "E", "ES 同步失败积压。",
          ("pms_es_sync_fail_log 有 PENDING 积压",), ("无待重放失败项",),
          ("es_sync_fail_list",), ("商品索引曾同步失败",),
-         ("重放正在进行",), ("Plan1/08 E-1",)),
+         ("重放正在进行",), ("原动作矩阵 08 E-1",)),
     _hyp("H23", "E", "取消消息未消费（消息在队列/死信中）。",
          ("订单超时未关 + 取消队列积压或无消费者",), ("取消消息已被消费且订单已关",),
          ("message_attempt", "rabbitmq_queue"), ("曾投递超时取消消息",),
-         ("消费者重启窗口",), ("Plan1/08 E-2",)),
+         ("消费者重启窗口",), ("原动作矩阵 08 E-2",)),
     _hyp("H24", "A", "下单幂等守卫失效：同会员同一商品在幂等 TTL 窗口内出现第二笔实付订单（重复提交未被 SETNX 拦住）。",
          ("同会员同商品在 120s 窗口内出现第二笔实付订单",), ("两单商品不同或下单间隔超窗（合法复购）",),
          ("order_snapshot", "order_history"), ("查不到第二笔订单",),
@@ -290,11 +290,11 @@ HYPOTHESES: tuple[HypothesisSpec, ...] = (
          ("status=1 且 create_time 超过发货 SLA",), ("已有发货/物流推进事实",),
          # 只要求 order_snapshot：A 域没有 order_timeline 工具（声明了就永远取不到 ⇒ strict 假设被降级）
          ("order_snapshot",), ("订单状态早已推进（已发货/已完成）",),
-         ("预售/定制单的长履约周期",), ("Plan1/08 A-6",)),
+         ("预售/定制单的长履约周期",), ("原动作矩阵 08 A-6",)),
     _hyp("H26", "E", "死信积压：取消/秒杀消息重试耗尽进死信队列且刻意无消费者，兜底扫描窗口外的订单可能长期不闭环。",
          ("死信队列 messages>0",), ("死信队列深度为 0",),
          ("rabbitmq_queue",), ("管理口读不到队列统计",),
-         ("消息批量重放期间的瞬时深度",), ("Plan1/08 C-3/E-2",)),
+         ("消息批量重放期间的瞬时深度",), ("原动作矩阵 08 C-3/E-2",)),
     _hyp("H27", "E", "HTTP 5xx 率在最近完整快照窗口内超过阈值。",
          ("window 5xx 率 > 阈值",), ("window 5xx 率 <= 阈值",),
          ("metric_snapshot",), ("同一 admin 进程、两次快照均新鲜且计数单调",),
@@ -398,7 +398,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                _ev("trade_events", "ops_trade_event", ("order_id", "order_sn"), required_for=("H1", "H2")),
                _ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H5",))),
               ("只读核验通道与本地事实；入账写动作必须走审批",),
-              ("close_paid_order",), ("Plan1/08 A-1",),
+              ("close_paid_order",), ("原动作矩阵 08 A-1",),
               guidance=("支付诊断判定指引：先看 active_pay_query 的 trade_status。"
                         "WAIT_BUYER_PAY/TRADE_CREATED/created = 买家尚未付款或交易刚创建 ⇒ H1（回调丢失）"
                         "必须 refuted，不能 supported；通道查单失败/不可用 ⇒ H1 只能 unknown，"
@@ -451,7 +451,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("payment_facts", "oms_order", ("order_id",), required_for=("H9",)),
                _ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H5",))),
               ("关闭原因必须可解释；撤销关闭 + 退款写口未验收前禁止执行",),
-              ("close_paid_order", "execute_approved_refund"), ("Plan1/08 A-2",),
+              ("close_paid_order", "execute_approved_refund"), ("原动作矩阵 08 A-2",),
               guidance=("已付款订单被关闭判定指引：order_snapshot.status=4（已关闭）且 payment_facts "
                         "带 payment_time（已付款）时，H14（已付款订单被关闭）必须 supported 并同时引用"
                         "这两条证据；⛔ 不要把「本地无关闭事件」读成 H14 的反证——事件缺失不是反证。"
@@ -468,7 +468,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H15",)),
                _ev("order_snapshot", "oms_order", ("order_id",), required_for=("H15",))),
               ("收货状态只能经 CAS 修正；禁止整行覆盖",),
-              (), ("Plan1/08 A-4",),
+              (), ("原动作矩阵 08 A-4",),
               guidance=("收货状态冲突判定指引：order_snapshot.status=3（已完成）而 confirm_status=0/"
                         "receive_time 为空时，H15（收货状态矛盾）必须 supported 并引用该证据 id；"
                         "⛔ 不要把「收货确认缺失」读成订单正常。"),
@@ -486,7 +486,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("order_snapshot", "oms_order", ("order_id",), required_for=("H9",)),
                _ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H5",))),
               ("恢复可见性必须先证明订单仍有效",),
-              (), ("Plan1/08 A-5",),
+              (), ("原动作矩阵 08 A-5",),
               guidance=("软删活跃单判定指引：order_snapshot.delete_status=1 且订单非终态时，"
                         "H16（进行中订单被软删）必须 supported 并引用该证据 id。"),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H16", fact_key="delete_status", op="eq",
@@ -504,7 +504,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                _ev("rabbitmq_queue", "rabbitmq", ("queue",), freshness="<=60s", required_for=("H18",)),
                _ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H5",))),
               ("扫描动作有批次上限；逐单 CAS，禁止一次批量无条件关单",),
-              (), ("Plan1/08 A-3/A-6", "Plan1/08 E-2"),
+              (), ("原动作矩阵 08 A-3/A-6", "原动作矩阵 08 E-2"),
               guidance=("取消消息未消费判定指引：rabbitmq_queue.consumers=0 且 messages_ready>0 时，"
                         "H23（取消消息未消费）必须 supported 并引用该队列证据；此时订单未关闭（H11）只是症状，"
                         "保持 unknown。⛔ 不要把「看不到消费记录」读成没投递。"),
@@ -543,7 +543,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H6",)),
                _ev("refund_state", "oms_order_return_apply", ("apply_id",), required_for=("H6",))),
               ("退款写动作必须在审批后执行，金额取退货项",),
-              HIGH_RISK_ACTIONS, ("Plan1/08 B-1",),
+              HIGH_RISK_ACTIONS, ("原动作矩阵 08 B-1",),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H17", fact_key="refund_status", op="eq",
                                            value=0,
                                            why="售后单 refund_status=0（退款未发起，确定性规则）"),),
@@ -555,7 +555,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("refund_state", "oms_order_return_apply", ("apply_id",), required_for=("H7",)),
                _ev("active_pay_query", "channel", ("order_sn",), freshness="<=30s", required_for=("H7",))),
               ("通道不可用时保持 unknown，不得推定成功",),
-              HIGH_RISK_ACTIONS, ("Plan1/08 B-2",),
+              HIGH_RISK_ACTIONS, ("原动作矩阵 08 B-2",),
               # 通道不可用/回执缺失时，H17/H18 都缺权威读数 ⇒ 只能 unknown（评测 NONE 口径）。
               # strict 只兜"缺必需证据种类"；云端真模型引了本地证据仍强推结论（2026-11-09 现证
               # b-refund-unknown-06），⇒ 场景口径用 force_unknown 终态裁决（两条都收）。
@@ -588,7 +588,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("stock_snapshot", "pms_sku_stock", ("sku_id",), required_for=("H10",)),
                _ev("order_stock_items", "oms_order_item", ("order_id",), required_for=("H10",))),
               ("sku 98/102 硬跳过；修复只能走受控 reconciler",),
-              ("reconcile_stock_lock_ledger",), ("Plan1/08 C-1",),
+              ("reconcile_stock_lock_ledger",), ("原动作矩阵 08 C-1",),
               guidance=("库存场景判定指引：stock_snapshot.lock_stock 为负，或与 order_stock_items 的订单数量不一致时，"
                         "H6（库存锁定账不一致）必须标 supported 并引用该证据 id；"
                         "H7 只在可售库存低于阈值时成立，⛔ 不要因为缺阈值证据把 H6 降为 unknown。"
@@ -601,7 +601,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("redis_stock_mismatch", "redis", ("seckill_goods_id",), required_for=("H11",)),
                _ev("stock_snapshot", "pms_sku_stock", ("sku_id",), required_for=("H10",))),
               ("Redis 与实际库存不可跨资源原子提交；以对账收敛",),
-              ("reconcile_stock_lock_ledger",), ("Plan1/08 C-2",),
+              ("reconcile_stock_lock_ledger",), ("原动作矩阵 08 C-2",),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H13", fact_key="redis_stock", op="ge",
                                            value=0.5, why="Redis 计数与 DB 不一致（确定性比对）",
                                            other_fact_key="db_stock"),),
@@ -616,7 +616,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ("C",), ("A", "B"), ("H7", "H6"),
               (_ev("stock_snapshot", "pms_sku_stock", ("sku_id",), required_for=("H12",)),),
               ("低库存是告警不是故障；不得自动改库存",),
-              ("reconcile_stock_lock_ledger",), ("Plan1/08 C-4",),
+              ("reconcile_stock_lock_ledger",), ("原动作矩阵 08 C-4",),
               guidance=("低库存场景判定指引：stock_snapshot.stock=0 时 H7（可售库存偏低）必须 supported "
                         "并引用该证据 id；H6（库存锁定账不一致）只在 lock_stock 为负且与订单不一致时 supported。"
                         "本格是只读告警格：⛔ 不要产 recommended_action/修复计划"
@@ -632,7 +632,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ("D",), ("A", "B"), ("H20", "H10", "H9"),
               (_ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H13",)),),
               ("处理动作必须走售后审批链",),
-              _HIGH_RISK_ACTIONS_WITHOUT_RETURN, ("Plan1/08 D-1",),
+              _HIGH_RISK_ACTIONS_WITHOUT_RETURN, ("原动作矩阵 08 D-1",),
               guidance=("售后处理超期判定指引：return_apply_state.status=2（已审核）且 refund_status=0"
                         "（后续环节未推进）时，H20（审核后的处理环节停滞）必须 supported 并引用该证据；"
                         "status=2 同时反证 H10（H10 是「停留在待处理」，与已审核互斥）。"
@@ -655,7 +655,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H14",)),
                _ev("coupon_state", "sms_coupon_history", ("order_id",), required_for=("H14",))),
               ("退券按订单归还，不按会员首张券猜",),
-              ("execute_approved_refund",), ("Plan1/08 D-3",),
+              ("execute_approved_refund",), ("原动作矩阵 08 D-3",),
               guidance=("退券场景判定指引：coupon_state 返回 use_status=1（券仍为已使用）且订单已取消/关闭时，"
                         "H12（券未回退）必须 supported 并引用该证据 id；⛔ 不要因为券记录仍在就判“已回退”。"
                         "H9 只在退款金额与退货商品对不上时 supported。"
@@ -672,7 +672,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("points_snapshot", "ums_member", ("member_id",), required_for=("H15",)),
                _ev("points_history", "ums_integration_change_history", ("member_id",), required_for=("H15",))),
               ("积分账只读；自动改分保持禁用",),
-              ("reconcile_member_integration",), ("Plan1/08 D-5",),
+              ("reconcile_member_integration",), ("原动作矩阵 08 D-5",),
               # 明细账为空时无法区分"确实没有变更"与"读不到该表"；H21 只能 unknown。
               # strict 只兜缺证据；云端真模型引本地证据强推结论时用 force 收终态（2026-11-09 现证口径）。
               strict_hypotheses=("H21",),
@@ -684,7 +684,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H16",)),
                _ev("order_stock_items", "oms_order_item", ("order_id",), required_for=("H16",))),
               ("金额差异必须解释到分摊口径；禁止两侧取大/取小",),
-              HIGH_RISK_ACTIONS, ("Plan1/08 D-6",),
+              HIGH_RISK_ACTIONS, ("原动作矩阵 08 D-6",),
               guidance=("退款金额不匹配判定指引：return_apply_state.return_amount 与订单实付"
                         "（payment_facts.pay_amount）差超过阈值时，H9（退款金额与订单实付不匹配）"
                         "必须 supported 并同时引用两条证据；⛔ 不要两侧取大/取小草率解释。"
@@ -701,7 +701,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ("E",), ("A",), ("H22", "H2"),
               (_ev("es_sync_fail_list", "pms_es_sync_fail_log", ("product_id",), required_for=("H17",)),),
               ("重放动作有批次上限与幂等键",),
-              (), ("Plan1/08 E-1",),
+              (), ("原动作矩阵 08 E-1",),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H22", fact_key="status", op="eq",
                                            value="PENDING",
                                            why="失败账存在 PENDING 行（ES 同步积压，确定性规则）"),),
@@ -726,7 +726,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               # 声明了取不到的证据 = required_for 永远落空（2026-10-26 券场景同类现证）。
               (_ev("order_snapshot", "oms_order", ("order_id",), required_for=("H25",)),),
               ("发货超期是履约告警；通知面无通道（NEEDS-API），⛔ 不产修复动作",),
-              ("reconcile_order_payment",), ("Plan1/08 A-6",),
+              ("reconcile_order_payment",), ("原动作矩阵 08 A-6",),
               guidance=("发货超期判定指引：order_snapshot 证实 status=1（待发货）且下单时间超发货 SLA"
                         "⇒ H25 必须 supported 并引用该证据；快照显示状态已推进（已发货/已完成）"
                         "⇒ H25 refuted。只读告警：⛔ 不要产 recommended_action。"),
@@ -735,7 +735,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ("E",), (), ("H26",),
               (_ev("rabbitmq_queue", "rabbitmq", ("queue",), required_for=("H26",)),),
               ("死信积压是设计内兜底告警（消费面刻意缺席），⛔ 不产修复动作",),
-              (), ("Plan1/08 C-3/E-2",),
+              (), ("原动作矩阵 08 C-3/E-2",),
               guidance=("死信积压判定指引：rabbitmq_queue 统计证实死信队列深度 >0 ⇒ H26 必须 supported "
                         "并引用该证据；深度 0 ⇒ refuted/unknown。积压本身是设计内状态"
                         "（无消费者是刻意的，A-3 兜底之外的第二只眼）：⛔ 不要产 recommended_action，"

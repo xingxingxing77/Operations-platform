@@ -25,7 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent           # mall-ai/jobs
 AI = HERE.parent                                  # mall-ai
 ROOT = AI.parent                                  # mall-dev
-# 样本真源仍在仓外评测集（只读）；报告写回仓内 评测指标/cloud/
+# 样本真源仍在仓外评测集（只读）；报告默认写回 mall-ai/bench/out/cloud/（已 gitignore）
 EVALSET = Path(os.environ.get("OPS_EVAL_SET", r"E:/java-agent/mall-dev-评测集"))
 CFG = json.loads((EVALSET / "config.json").read_text(encoding="utf-8"))
 sys.path.insert(0, str(AI))
@@ -279,7 +279,7 @@ async def main() -> int:
     # --rounds 1|3：P2-2 补查轮次（旧 173/32 用 1 复跑 D7 口径；硬题集做 1 vs 3 A/B）。
     # --rule-arm：逐案同时算规则臂参照（零 LLM，只跑根因/计划/安全三列）。
     # --cost-cap-cny：单枪费用硬闸（默认 5 元；超限即停出半表）。
-    # --out：报告绝对路径（缺省 仓内 评测指标/cloud/<date>/）。检查点按文件+样本指纹复用。
+    # --out：报告绝对路径（缺省 mall-ai/bench/out/cloud/<date>/，已 gitignore）。检查点按文件+样本指纹复用。
     # --limit N:冒烟档,只跑前 N 案(仍从同一份分层样本取头,样本名单不变)。
     # --tag X:输出文件名后缀。同 25 案复跑(D4)必须用新 tag——断点续跑逻辑按文件名取
     # 旧产出,复用旧文件名会把"修复前的半表"当"已完成"跳过全部重跑。
@@ -329,7 +329,7 @@ async def main() -> int:
     base = "cloud_all" if run_all else "cloud_probe30"
     name = f"{base}{'-' + tag if tag else ''}.json"
     out_path = (Path(out_override) if out_override
-                else ROOT / "评测指标" / "cloud" / dt.date.today().isoformat() / name)
+                else AI / "bench" / "out" / "cloud" / dt.date.today().isoformat() / name)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     corpus = ev.load_corpus(str(corpus_path))
     # P2-3：评测工装默认值对齐生产可起草集（排除 4 个只读旗标动作）

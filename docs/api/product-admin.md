@@ -217,7 +217,7 @@
 **判据**：`ProductUpdateGuardIT#reconcileEndpointIsGuardedAndReadOnly` —— 无凭据 401 / 三类标签各断言 / 干净行不混入 / 报完账面原样；
 **两发变异各恰红 1**（M1 摘掉 WHERE 里扩口那半 ⇒ `Expected size: 1 but was: 0`；M2 摘掉 `lock_drift` 标签那半 ⇒ `expected: "lock_drift"`），
 两刀按字节还原 `sha256 93058ef9…5306` 全等 + 复跑绿 **4/0/0/0**；门禁 **614 不变**。
-（`logs/` 已停用 ⇒ 取证落在 `Plan1/AUTOPILOT_STATE.md` §3 + 队列 `cursor` 注记 + 本条。）
+（`logs/` 已停用 ⇒ 取证落在 `旧验收状态台账` §3 + 队列 `cursor` 注记 + 本条。）
 
 ## SKU 锁定账受控写口 `/internal/ops/reconcile/stock-lock-ledger`（MO-M11-6b / D104-1，2026-10-17）
 
@@ -280,7 +280,7 @@ body {"sku_id":110}
 🔴 **真缺口另立一行**（本批 ⛔ 不自行实现，属产品口径）：搜索页那个库存/价格数字与 SKU 账面不同源 ——
 要么把 SKU 级数据做进文档（动 `mall-search` 的取数 SQL + `EsProduct` + `pms` 索引结构 + 全量重灌），
 要么把 `pms_product.stock` 做成 Σ SKU 的镜像（动后台写口语义，现库 18 行会跳变，且门户下单只扣 SKU 不扣商品表那列）。
-两者都要单独授权与单独成批；见 `plan/2026-10-17-D104-批队列与自动化推进流程.md` §1 的 `D104-ES2` 行。
+两者都要单独授权与单独成批；见 `原计划件 2026-10-17-D104-批队列与自动化推进流程.md` §1 的 `D104-ES2` 行。
 
 **三发制读数（本批）**：判据先行取「变异构造红」形态（本批零产品码可桩，如实标注）——
 **M1**（往 `EsProductDao.xml` 加一行 `left join pms_sku_stock`）⇒ **5 格/3 红**（现状格 + 依据格 + 空转活门格，活门①② 保持绿）；
