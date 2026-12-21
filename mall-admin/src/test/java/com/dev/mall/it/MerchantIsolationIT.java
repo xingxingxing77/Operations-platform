@@ -114,7 +114,7 @@ class MerchantIsolationIT {
     private static final String REGISTER_USERNAME = "it_mt6_reg";
 
     private static final String INVENTORY_FILE =
-            "方案/商家维度与多租户/specs/接口清单与测试矩阵.md";
+            "docs/backend/merchant-endpoint-inventory.md";
 
     @Autowired
     private MockMvc mockMvc;

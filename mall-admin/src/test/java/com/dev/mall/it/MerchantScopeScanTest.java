@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * B-MT6 商家作用域静态闸（不启动容器，属默认测试 {@code mvn -o test}）：
- * 按 {@code 方案/商家维度与多租户/specs/接口清单与测试矩阵.md} §2 的商家面清单逐行核对
+ * 按 {@code docs/backend/merchant-endpoint-inventory.md} §2 的商家面清单逐行核对
  * {@code mall-admin} 的 {@code /merchant/**} 控制器。
  *
  * <p>口径：
@@ -73,7 +73,7 @@ class MerchantScopeScanTest {
             "MerchantMinioController#upload");
 
     private static final String INVENTORY_FILE =
-            "方案/商家维度与多租户/specs/接口清单与测试矩阵.md";
+            "docs/backend/merchant-endpoint-inventory.md";
 
     private record InventoryRow(String id, String method, String path, String negativeCases) {
     }
