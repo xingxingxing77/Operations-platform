@@ -1257,7 +1257,7 @@ table.matrix{width:100%;min-width:480px;border-collapse:collapse;table-layout:fi
 .task-node-task.t2 { top: 55px; }
 .task-node-task.t3 { top: 107px; }
 
-/* 动态任务拓扑：主干分叉、圆角分支、连续虚线水流、任务数自适应高度 */
+/* 动态任务拓扑：参考交易链路拓扑的平滑曲线与箭头，连续虚线水流，任务数自适应高度 */
 .task-topology{height:auto;overflow:hidden}
 .task-topology.scroll{overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}
 .task-topology-canvas{
@@ -1266,27 +1266,17 @@ table.matrix{width:100%;min-width:480px;border-collapse:collapse;table-layout:fi
 }
 .task-node-task{height:42px;padding:4px 8px}
 .task-link{
-  fill:none;stroke-width:1.25;stroke-linecap:round;stroke-linejoin:round;
+  fill:none;stroke-width:1.35;stroke-linecap:round;stroke-linejoin:round;
   animation:taskFlow 2.6s linear infinite;
 }
-.task-link.done{stroke:#0d9488;stroke-dasharray:5 9;opacity:.62;animation-duration:2.6s}
-.task-link.running{stroke:var(--link);stroke-dasharray:6 8;stroke-width:1.55;opacity:1;animation-duration:1.05s;filter:drop-shadow(0 0 2px rgba(37,99,235,.28))}
-.task-link.queued{stroke:#8c98aa;stroke-dasharray:4 10;opacity:.62;animation-duration:3s}
-.task-link.trunk{stroke-width:1.45}
-.task-link.trunk.done{opacity:.78}
-.task-link.trunk.queued{opacity:.75}
-.task-link.spine{opacity:.78}
-.task-link.running.spine{opacity:1}
-.task-joint{stroke:none}
-.task-joint.done{fill:#0d9488;opacity:.72}
-.task-joint.running{fill:var(--link)}
-.task-joint.queued{fill:#8c98aa;opacity:.72}
-@keyframes taskFlow{to{stroke-dashoffset:-28}}
+.task-link.done{stroke:#0d9488;stroke-dasharray:4 7;opacity:.66;animation-duration:2.6s}
+.task-link.running{stroke:var(--link);stroke-dasharray:5 6;stroke-width:1.55;opacity:1;animation-duration:1.05s;filter:drop-shadow(0 0 2px rgba(37,99,235,.28))}
+.task-link.queued{stroke:#94a3b8;stroke-dasharray:3 8;opacity:.64;animation-duration:3s}
+@keyframes taskFlow{to{stroke-dashoffset:-22}}
 .task-topology-empty{
   margin:8px 11px 11px;padding:22px 14px;border:1px dashed var(--border-strong);border-radius:9px;
   background:var(--bg-subtle);text-align:center;font-size:11px;color:var(--text-tertiary);
 }
-
 </style>
 </head>
 <body>
@@ -3239,63 +3229,36 @@ function layoutTaskTopology() {
   const W = canvas.clientWidth;
   const H = canvas.clientHeight;
   if (!W || !H) return;
-  const rootX = rootRect.left - canvasRect.left;
+  const rootRight = rootRect.left - canvasRect.left + rootRect.width;
   const rootY = rootRect.top - canvasRect.top + rootRect.height / 2;
-  const rootRight = rootX + rootRect.width;
   const taskRects = taskEls.map(function (el) {
     const r = el.getBoundingClientRect();
     return { left: r.left - canvasRect.left, cy: r.top - canvasRect.top + r.height / 2 };
   });
   const taskLeft = taskRects[0].left;
-  const taskYs = taskRects.map(function (r) { return r.cy; });
   const statuses = taskEls.map(function (el) {
     const v = el.dataset.status;
     return v === 'done' || v === 'running' ? v : 'queued';
   });
-  const trunkStatus = statuses.indexOf('running') >= 0 ? 'running' : statuses.indexOf('done') >= 0 ? 'done' : 'queued';
   function f(n) { return (Math.round(n * 10) / 10).toString(); }
+  const colors = { done: '#0d9488', running: '#2563eb', queued: '#94a3b8' };
+  const markers = ['done', 'running', 'queued'].map(function (key) {
+    return '<marker id="taskArrow-' + key + '" viewBox="0 0 8 8" refX="6.2" refY="4" markerWidth="7.4" markerHeight="7.4" orient="auto" markerUnits="userSpaceOnUse"><path d="M1.2 1.3 L6.2 4 L1.2 6.7" fill="none" stroke="' + colors[key] + '" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></marker>';
+  }).join('');
   let markup = '';
-  function addPath(d, status, extra) {
-    markup += `<path class="task-link ${status}${extra ? ' ' + extra : ''}" d="${d}"/>`;
-  }
-  function addJoint(x, y, status) {
-    markup += `<circle class="task-joint ${status}" cx="${f(x)}" cy="${f(y)}" r="2.2"/>`;
-  }
+  const endX = taskLeft - 3;
+  const gapX = Math.max(40, endX - rootRight);
+  const c1x = rootRight + gapX * 0.46;
+  const c2x = endX - gapX * 0.5;
+  taskRects.forEach(function (task, i) {
+    const status = statuses[i];
+    const d = 'M ' + f(rootRight) + ' ' + f(rootY) + ' C ' + f(c1x) + ' ' + f(rootY) + ', ' + f(c2x) + ' ' + f(task.cy) + ', ' + f(endX) + ' ' + f(task.cy);
+    markup += '<path class="task-link ' + status + '" d="' + d + '" marker-end="url(#taskArrow-' + status + ')"/>';
+  });
   svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
   svg.setAttribute('width', W);
   svg.setAttribute('height', H);
-  if (taskEls.length === 1) {
-    addPath('M ' + f(rootRight) + ' ' + f(rootY) + ' L ' + f(taskLeft) + ' ' + f(taskYs[0]), statuses[0], 'single');
-  } else {
-    const gapX = taskLeft - rootRight;
-    let splitX = rootRight + Math.max(22, Math.min(96, gapX * 0.36));
-    splitX = Math.min(splitX, taskLeft - 48);
-    const topY = Math.min.apply(null, taskYs);
-    const bottomY = Math.max.apply(null, taskYs);
-    addPath('M ' + f(rootRight) + ' ' + f(rootY) + ' L ' + f(splitX) + ' ' + f(rootY), trunkStatus, 'trunk');
-    if (topY < rootY - 1) addPath('M ' + f(splitX) + ' ' + f(rootY) + ' L ' + f(splitX) + ' ' + f(topY), trunkStatus, 'spine');
-    if (bottomY > rootY + 1) addPath('M ' + f(splitX) + ' ' + f(rootY) + ' L ' + f(splitX) + ' ' + f(bottomY), trunkStatus, 'spine');
-    const r = 9;
-    taskYs.forEach(function (cy, i) {
-      const status = statuses[i];
-      let d;
-      if (cy < rootY - 1) {
-        const startY = Math.min(rootY, cy + r);
-        d = 'M ' + f(splitX) + ' ' + f(startY) + ' Q ' + f(splitX) + ' ' + f(cy) + ' ' + f(splitX + r) + ' ' + f(cy) + ' L ' + f(taskLeft) + ' ' + f(cy);
-      } else if (cy > rootY + 1) {
-        const startY = Math.max(rootY, cy - r);
-        d = 'M ' + f(splitX) + ' ' + f(startY) + ' Q ' + f(splitX) + ' ' + f(cy) + ' ' + f(splitX + r) + ' ' + f(cy) + ' L ' + f(taskLeft) + ' ' + f(cy);
-      } else {
-        d = 'M ' + f(splitX) + ' ' + f(cy) + ' L ' + f(taskLeft) + ' ' + f(cy);
-      }
-      addPath(d, status, 'branch');
-      addJoint(splitX, cy, status);
-    });
-    if (!taskYs.some(function (cy) { return Math.abs(cy - rootY) <= 1; })) {
-      addJoint(splitX, rootY, trunkStatus);
-    }
-  }
-  svg.innerHTML = markup;
+  svg.innerHTML = '<defs>' + markers + '</defs>' + markup;
 }
 function renderTasksSection(c) {
   const isTopo = state.diag.view === 'graph';
