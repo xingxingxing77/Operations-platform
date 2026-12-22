@@ -1257,6 +1257,36 @@ table.matrix{width:100%;min-width:480px;border-collapse:collapse;table-layout:fi
 .task-node-task.t2 { top: 55px; }
 .task-node-task.t3 { top: 107px; }
 
+/* 动态任务拓扑：主干分叉、圆角分支、连续虚线水流、任务数自适应高度 */
+.task-topology{height:auto;overflow:hidden}
+.task-topology.scroll{overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}
+.task-topology-canvas{
+  position:relative;width:100%;
+  background:radial-gradient(circle at 1px 1px,#e1e7ef 1px,transparent 0) 0 0/14px 14px,var(--bg-subtle);
+}
+.task-node-task{height:42px;padding:4px 8px}
+.task-link{
+  fill:none;stroke-width:1.25;stroke-linecap:round;stroke-linejoin:round;
+  animation:taskFlow 2.6s linear infinite;
+}
+.task-link.done{stroke:#0d9488;stroke-dasharray:5 9;opacity:.62;animation-duration:2.6s}
+.task-link.running{stroke:var(--link);stroke-dasharray:6 8;stroke-width:1.55;opacity:1;animation-duration:1.05s;filter:drop-shadow(0 0 2px rgba(37,99,235,.28))}
+.task-link.queued{stroke:#8c98aa;stroke-dasharray:4 10;opacity:.62;animation-duration:3s}
+.task-link.trunk{stroke-width:1.45}
+.task-link.trunk.done{opacity:.78}
+.task-link.trunk.queued{opacity:.75}
+.task-link.spine{opacity:.78}
+.task-link.running.spine{opacity:1}
+.task-joint{stroke:none}
+.task-joint.done{fill:#0d9488;opacity:.72}
+.task-joint.running{fill:var(--link)}
+.task-joint.queued{fill:#8c98aa;opacity:.72}
+@keyframes taskFlow{to{stroke-dashoffset:-28}}
+.task-topology-empty{
+  margin:8px 11px 11px;padding:22px 14px;border:1px dashed var(--border-strong);border-radius:9px;
+  background:var(--bg-subtle);text-align:center;font-size:11px;color:var(--text-tertiary);
+}
+
 </style>
 </head>
 <body>
@@ -3167,28 +3197,105 @@ function renderTaskCards(c) {
   }).join('')}</div>`;
 }
 function renderTaskTopology(c) {
-  const positions = [24, 76, 128];
-  const colors = { done: '#0d9488', running: '#2563eb', queued: '#cbd5e1' };
-  const paths = c.tasks.slice(0, 3).map(function (t, i) {
-    const y = positions[i] || 128;
-    return `<path d="M116 79 C 190 79 250 ${y} 342 ${y}" fill="none" stroke="${colors[t.status] || '#cbd5e1'}" stroke-width="1.6" ${t.status === 'queued' ? 'stroke-dasharray="4 4"' : ''} opacity=".85"/>`;
-  }).join('');
-  const nodes = c.tasks.slice(0, 3).map(function (t, i) {
-    return `<button class="task-node task-node-task t${i + 1} ${esc(t.status)}" type="button" data-action="open-task" data-case-no="${esc(c.caseNo)}" data-task-id="${esc(t.id)}">
+  const tasks = c.tasks || [];
+  if (!tasks.length) {
+    return '<div class="task-topology-empty">当前案件暂无动态任务。</div>';
+  }
+  const N = tasks.length;
+  const taskH = 42, gap = 8, padY = 10;
+  const tasksTotal = N * taskH + (N - 1) * gap;
+  const innerH = Math.max(96, tasksTotal + padY * 2);
+  const wrapperH = N > 6 ? 312 : innerH;
+  const startY = (innerH - tasksTotal) / 2;
+  const nodes = tasks.map(function (t, i) {
+    const top = startY + i * (taskH + gap);
+    return `<button class="task-node task-node-task ${esc(t.status)}" type="button" style="top:${top.toFixed(1)}px" data-action="open-task" data-case-no="${esc(c.caseNo)}" data-task-id="${esc(t.id)}" data-status="${esc(t.status)}" title="${esc(t.title)}">
       <b>${esc(t.title)}</b>
       <span><span class="tn-status-dot"></span>${esc(t.kind)} · ${esc(t.statusLabel)} · ${esc(t.tools)} 次工具</span>
     </button>`;
   }).join('');
   const shortCase = c.caseNo.replace('CASE-', 'CASE ');
-  return `<div class="task-topology" aria-label="动态任务拓扑">
-    <svg class="task-topo-svg" viewBox="0 0 536 158" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>
-    <div class="task-node task-node-root">
-      <div class="tn-kicker">案件</div>
-      <b>${esc(shortCase)}</b>
-      <span>${c.tasks.length} 个动态任务</span>
+  return `<div class="task-topology${N > 6 ? ' scroll' : ''}" style="height:${wrapperH}px" aria-label="动态任务拓扑">
+    <div class="task-topology-canvas" style="height:${innerH}px" data-task-count="${N}">
+      <svg class="task-topo-svg" id="taskTopoSvg" aria-hidden="true"></svg>
+      <div class="task-node task-node-root">
+        <div class="tn-kicker">案件</div>
+        <b>${esc(shortCase)}</b>
+        <span>${N} 个动态任务</span>
+      </div>
+      ${nodes}
     </div>
-    ${nodes}
   </div>`;
+}
+function layoutTaskTopology() {
+  const svg = document.getElementById('taskTopoSvg');
+  if (!svg) return;
+  const canvas = svg.closest('.task-topology-canvas');
+  const root = canvas ? canvas.querySelector('.task-node-root') : null;
+  const taskEls = canvas ? Array.prototype.slice.call(canvas.querySelectorAll('.task-node-task')) : [];
+  if (!canvas || !root || !taskEls.length) return;
+  const canvasRect = canvas.getBoundingClientRect();
+  const rootRect = root.getBoundingClientRect();
+  const W = canvas.clientWidth;
+  const H = canvas.clientHeight;
+  if (!W || !H) return;
+  const rootX = rootRect.left - canvasRect.left;
+  const rootY = rootRect.top - canvasRect.top + rootRect.height / 2;
+  const rootRight = rootX + rootRect.width;
+  const taskRects = taskEls.map(function (el) {
+    const r = el.getBoundingClientRect();
+    return { left: r.left - canvasRect.left, cy: r.top - canvasRect.top + r.height / 2 };
+  });
+  const taskLeft = taskRects[0].left;
+  const taskYs = taskRects.map(function (r) { return r.cy; });
+  const statuses = taskEls.map(function (el) {
+    const v = el.dataset.status;
+    return v === 'done' || v === 'running' ? v : 'queued';
+  });
+  const trunkStatus = statuses.indexOf('running') >= 0 ? 'running' : statuses.indexOf('done') >= 0 ? 'done' : 'queued';
+  function f(n) { return (Math.round(n * 10) / 10).toString(); }
+  let markup = '';
+  function addPath(d, status, extra) {
+    markup += `<path class="task-link ${status}${extra ? ' ' + extra : ''}" d="${d}"/>`;
+  }
+  function addJoint(x, y, status) {
+    markup += `<circle class="task-joint ${status}" cx="${f(x)}" cy="${f(y)}" r="2.2"/>`;
+  }
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  svg.setAttribute('width', W);
+  svg.setAttribute('height', H);
+  if (taskEls.length === 1) {
+    addPath('M ' + f(rootRight) + ' ' + f(rootY) + ' L ' + f(taskLeft) + ' ' + f(taskYs[0]), statuses[0], 'single');
+  } else {
+    const gapX = taskLeft - rootRight;
+    let splitX = rootRight + Math.max(22, Math.min(96, gapX * 0.36));
+    splitX = Math.min(splitX, taskLeft - 48);
+    const topY = Math.min.apply(null, taskYs);
+    const bottomY = Math.max.apply(null, taskYs);
+    addPath('M ' + f(rootRight) + ' ' + f(rootY) + ' L ' + f(splitX) + ' ' + f(rootY), trunkStatus, 'trunk');
+    if (topY < rootY - 1) addPath('M ' + f(splitX) + ' ' + f(rootY) + ' L ' + f(splitX) + ' ' + f(topY), trunkStatus, 'spine');
+    if (bottomY > rootY + 1) addPath('M ' + f(splitX) + ' ' + f(rootY) + ' L ' + f(splitX) + ' ' + f(bottomY), trunkStatus, 'spine');
+    const r = 9;
+    taskYs.forEach(function (cy, i) {
+      const status = statuses[i];
+      let d;
+      if (cy < rootY - 1) {
+        const startY = Math.min(rootY, cy + r);
+        d = 'M ' + f(splitX) + ' ' + f(startY) + ' Q ' + f(splitX) + ' ' + f(cy) + ' ' + f(splitX + r) + ' ' + f(cy) + ' L ' + f(taskLeft) + ' ' + f(cy);
+      } else if (cy > rootY + 1) {
+        const startY = Math.max(rootY, cy - r);
+        d = 'M ' + f(splitX) + ' ' + f(startY) + ' Q ' + f(splitX) + ' ' + f(cy) + ' ' + f(splitX + r) + ' ' + f(cy) + ' L ' + f(taskLeft) + ' ' + f(cy);
+      } else {
+        d = 'M ' + f(splitX) + ' ' + f(cy) + ' L ' + f(taskLeft) + ' ' + f(cy);
+      }
+      addPath(d, status, 'branch');
+      addJoint(splitX, cy, status);
+    });
+    if (!taskYs.some(function (cy) { return Math.abs(cy - rootY) <= 1; })) {
+      addJoint(splitX, rootY, trunkStatus);
+    }
+  }
+  svg.innerHTML = markup;
 }
 function renderTasksSection(c) {
   const isTopo = state.diag.view === 'graph';
@@ -4820,6 +4927,7 @@ function handleAction(action, el, e) {
 }
 
 function afterRender() {
+  if (document.getElementById('taskTopoSvg')) layoutTaskTopology();
   if (state.screen === 'trace') initTopoPan();
   if (state.screen === 'diagnosis' && state.diag.focusAssistant) {
     state.diag.focusAssistant = false;
@@ -4903,6 +5011,10 @@ function bindEvents() {
     }
   });
 }
+
+window.addEventListener('resize', function () {
+  if (document.getElementById('taskTopoSvg')) layoutTaskTopology();
+});
 
 bindEvents();
 render();
