@@ -1277,6 +1277,85 @@ table.matrix{width:100%;min-width:480px;border-collapse:collapse;table-layout:fi
   margin:8px 11px 11px;padding:22px 14px;border:1px dashed var(--border-strong);border-radius:9px;
   background:var(--bg-subtle);text-align:center;font-size:11px;color:var(--text-tertiary);
 }
+/* 诊断平台减负：假设清单、紧凑任务行、折叠时间线与助手、决策式右边栏 */
+.case-head{padding:9px 12px}
+.case-head h2{margin-top:3px}
+.case-head .case-meta{margin-top:5px;gap:5px}
+.case-head .entity-line{margin-top:5px;gap:4px}
+.case-head .meta-tag{height:20px;padding:0 6px;font-size:10px}
+.case-head .btn-link{font-size:10px}
+
+.matrix-head{padding:8px 11px}
+.matrix-head .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hyp-list{display:flex;flex-direction:column}
+.hyp-item{border-bottom:1px solid var(--border-subtle)}
+.hyp-item:last-child{border-bottom:0}
+.hyp-summary{display:flex;align-items:center;gap:7px;padding:8px 11px;min-height:36px;cursor:pointer;list-style:none;color:var(--text-primary)}
+.hyp-summary::-webkit-details-marker{display:none}
+.hyp-summary:hover{background:var(--bg-subtle)}
+.hyp-chev{width:12px;height:12px;display:inline-grid;place-items:center;color:var(--text-tertiary);flex:none}
+.hyp-chev .ico{width:11px;height:11px;transition:transform .14s ease}
+.hyp-item[open] .hyp-chev .ico{transform:rotate(90deg)}
+.hyp-summary .verdict{flex:none;margin:0;height:19px;font-size:9.5px;padding:0 6px}
+.hyp-statement{flex:1;min-width:0;font-size:11.5px;line-height:18px;font-weight:550;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hyp-counts{flex:none;font-size:10px;line-height:16px;color:var(--text-tertiary);white-space:nowrap}
+.hyp-detail{display:flex;flex-direction:column;gap:5px;padding:2px 11px 9px 30px;border-top:1px dashed var(--border-subtle);background:var(--bg-subtle)}
+.hyp-ev-group{display:flex;align-items:flex-start;gap:7px}
+.hyp-ev-label{width:48px;flex:none;font-size:10px;line-height:22px;color:var(--text-tertiary)}
+.hyp-ev-list{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.hyp-ev-list .ev-chip{display:inline-flex;width:auto;margin:0}
+
+.tasks-head{padding:8px 11px}
+.task-rows{display:flex;flex-direction:column;gap:1px;padding:5px 7px 7px}
+.task-row{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:7px 7px;border:0;border-radius:7px;background:transparent;text-align:left;color:inherit}
+.task-row:hover{background:var(--bg-subtle)}
+.task-row-dot{width:6px;height:6px;border-radius:50%;background:var(--text-quaternary);flex:none}
+.task-row.done .task-row-dot{background:var(--success)}
+.task-row.running .task-row-dot{background:var(--link);animation:pulseBlue 1.4s ease-out infinite}
+.task-row-title{flex:1;min-width:0;font-size:11.5px;line-height:17px;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.task-row-meta{flex:none;display:inline-flex;align-items:center;gap:5px;font-size:10px;line-height:16px;color:var(--text-tertiary);white-space:nowrap}
+.task-row-meta .task-kind{font-size:9.5px;line-height:14px;padding:1px 4px}
+.task-row-meta .ico{width:11px;height:11px;color:var(--text-quaternary)}
+
+.timeline-compact{display:flex;align-items:center;gap:8px;padding:8px 11px;min-height:38px}
+.timeline-latest{display:flex;align-items:center;gap:6px;flex:1;min-width:0;font-size:10.5px;line-height:17px;color:var(--text-secondary)}
+.timeline-latest .latest-dot{background:var(--link);box-shadow:0 0 0 3px rgba(37,99,235,.1);margin:0;flex:none}
+.timeline-label{flex:none;font-size:11px;font-weight:650;color:var(--text-primary);white-space:nowrap}
+.timeline-latest .tl-time{flex:none;font-size:9.5px;color:var(--text-tertiary);white-space:nowrap}
+.timeline-last-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary)}
+.timeline-expanded{border-top:1px solid var(--border-subtle)}
+.timeline-compact .btn-link{flex:none;gap:2px}
+
+.concl-section{padding:9px 11px}
+.concl-eyebrow{margin-bottom:5px}
+.concl-eyebrow .btn-link{gap:2px;font-size:10px;font-weight:500}
+.conf-inline{margin:-2px 0 7px}
+.conf-inline .conf-bar{height:4px}
+.root-cause.root-cause-lead{font-size:13.5px;line-height:19px;font-weight:700;margin-bottom:7px}
+.mini-callout.compact{padding:5px 7px;margin-bottom:6px;font-size:10px;line-height:15px}
+.mini-callout.compact b{display:inline;margin-right:4px;font-size:10px}
+.action-text{font-size:10.5px;line-height:17px;margin-bottom:5px}
+.plan-compact{display:flex;flex-direction:column;gap:8px}
+.plan-compact-main{min-width:0}
+.plan-compact-title{display:flex;align-items:center;gap:6px;font-size:11.5px;line-height:17px;font-weight:650;color:var(--text-primary)}
+.plan-compact-title b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plan-compact-title .chip{flex:none}
+.plan-compact-main > span{display:block;margin-top:2px;font-size:10px;line-height:15px;color:var(--text-tertiary)}
+.plan-compact-actions{display:flex;gap:6px;flex-wrap:wrap}
+.plan-compact-actions .btn{height:29px;padding:0 9px;font-size:10.5px}
+.plan-empty{display:flex;align-items:flex-start;gap:6px;padding:8px 9px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-subtle);font-size:10.5px;line-height:16px;color:var(--text-tertiary)}
+.plan-empty .ico{width:12px;height:12px;margin-top:2px;flex:none}
+
+.assistant-collapsed{padding:0}
+.assistant-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:11px 12px;border:0;border-radius:0;background:transparent;text-align:left;color:var(--text-secondary)}
+.assistant-toggle:hover{background:var(--bg-subtle)}
+.assistant-toggle-main{display:flex;align-items:center;gap:6px;min-width:0;font-size:11.5px;line-height:17px;font-weight:650;color:var(--text-primary)}
+.assistant-toggle-main .ico{width:13px;height:13px;color:var(--text-tertiary);flex:none}
+.assistant-sub{font-weight:400;font-size:10px;color:var(--text-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.assistant-expand{display:inline-flex;align-items:center;gap:3px;flex:none;font-size:10px;font-weight:600;color:var(--link);white-space:nowrap}
+.assistant-expand .ico{width:11px;height:11px}
+.concl-panel{align-self:start;max-height:100%}
+
 </style>
 </head>
 <body>
@@ -2442,6 +2521,7 @@ const state = {
     inboxQuery: '',
     view: 'list',
     showAllTimeline: false,
+    assistantOpen: false,
     assistantInput: '',
     chat: {},
     typing: false,
@@ -2986,15 +3066,11 @@ function renderCaseHeader(c) {
     <div class="case-meta">
       ${sevChip(c.severity)}
       <span class="meta-tag">${esc(c.category)}</span>
-      ${c.runNo ? `<span class="meta-tag">运行 ${esc(c.runNo)} · ${esc(c.runStatus)}</span>` : `<span class="meta-tag">尚未创建诊断运行</span>`}
-    </div>
-    <div class="entity-line">
-      ${entityHTML}
       <button class="btn-link" type="button" data-action="open-incident" data-id="${esc(c.incidentNo)}">事件 ${esc(c.incidentNo)} ${icon('arrow-up-right')}</button>
     </div>
+    <div class="entity-line">${entityHTML}</div>
   </section>`;
 }
-
 function renderPendingEntry(inc, caseObj) {
   const triaged = Boolean(caseObj);
   const title = caseObj ? caseObj.title : inc.title;
@@ -3133,56 +3209,37 @@ function renderMatrix(c) {
   const rows = c.hypotheses.map(function (h) {
     const supports = h.supports.length ? h.supports.map(function (e) {
       return `<button class="ev-chip support" type="button" data-action="open-evidence" data-case-no="${esc(c.caseNo)}" data-eid="${esc(e.eid)}"><span class="eid">${esc(e.eid)}</span>${esc(e.short)}</button>`;
-    }).join('') : '<span class="cell-empty">—</span>';
+    }).join('') : '<span class="cell-empty">暂无支持证据</span>';
     const refutes = h.refutes.length ? h.refutes.map(function (e) {
       return `<button class="ev-chip refute" type="button" data-action="open-evidence" data-case-no="${esc(c.caseNo)}" data-eid="${esc(e.eid)}"><span class="eid">${esc(e.eid)}</span>${esc(e.short)}</button>`;
-    }).join('') : '<span class="cell-empty">—</span>';
-    const missing = h.missing ? `<span class="ev-missing">${icon('info')}${esc(h.missing)}</span>` : '';
-    return `<tr>
-      <td>
-        <div class="hyp-cell">
-          <div class="hyp-no"><span>${esc(h.id)}</span></div>
-          <div class="hyp-text">${esc(h.statement)}</div>
-          <span class="verdict ${esc(h.verdict)}">${esc(h.verdictLabel)}</span>
-          ${missing}
-        </div>
-      </td>
-      <td>${supports}</td>
-      <td>${refutes}</td>
-    </tr>`;
+    }).join('') : '<span class="cell-empty">暂无</span>';
+    return `<details class="hyp-item">
+      <summary class="hyp-summary" title="${esc(h.statement)}">
+        <span class="hyp-chev">${icon('chevron-right')}</span>
+        <span class="verdict ${esc(h.verdict)}">${esc(h.verdictLabel)}</span>
+        <span class="hyp-statement">${esc(h.statement)}</span>
+        <span class="hyp-counts">支持 ${h.supports.length} · 反证 ${h.refutes.length}</span>
+      </summary>
+      <div class="hyp-detail">
+        <div class="hyp-ev-group"><span class="hyp-ev-label">支持证据</span><div class="hyp-ev-list">${supports}</div></div>
+        <div class="hyp-ev-group"><span class="hyp-ev-label">反证证据</span><div class="hyp-ev-list">${refutes}</div></div>
+      </div>
+    </details>`;
   }).join('');
   return `<section class="card matrix-card">
     <div class="matrix-head">
-      <h3>假设—证据矩阵</h3>
-      <span class="sub">${c.hypotheses.length} 条假设 · 点击证据查看摘要与原始读数</span>
-      <span class="spacer"></span>
-      <div class="verdict-legend" aria-label="判定标记说明">
-        <span><i style="background:var(--success)"></i>支持</span>
-        <span><i style="background:var(--danger)"></i>已否定</span>
-        <span><i style="background:var(--warning)"></i>证据不足</span>
-      </div>
+      <h3>假设核对</h3>
+      <span class="sub">${c.hypotheses.length} 条假设 · 点击任一假设展开证据</span>
     </div>
-    <div class="matrix-wrap">
-      <table class="matrix">
-        <colgroup><col style="width:48%"><col style="width:26%"><col style="width:26%"></colgroup>
-        <thead><tr><th scope="col">假设与判定</th><th scope="col">支持证据</th><th scope="col">反证证据</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
-    </div>
+    <div class="hyp-list">${rows}</div>
   </section>`;
 }
-
 function renderTaskCards(c) {
-  return `<div class="task-grid">${c.tasks.map(function (t) {
-    const kinds = t.evidenceKinds.slice(0, 2).map(function (k) { return `<span class="task-ev">${esc(k)}</span>`; }).join('');
-    return `<button class="task-card ${esc(t.status)}" type="button" data-action="open-task" data-case-no="${esc(c.caseNo)}" data-task-id="${esc(t.id)}">
-      <div class="task-card-top">
-        <span class="task-kind">${esc(t.kind)}</span>
-        <span class="task-status"><span class="ts-dot"></span>${esc(t.statusLabel)}</span>
-      </div>
-      <h4>${esc(t.title)}</h4>
-      <div class="task-evs">${kinds}</div>
-      <div class="task-foot"><span>${esc(t.tools)} 次工具</span><span class="right">查看任务${icon('arrow-up-right')}</span></div>
+  return `<div class="task-rows">${c.tasks.map(function (t) {
+    return `<button class="task-row ${esc(t.status)}" type="button" data-action="open-task" data-case-no="${esc(c.caseNo)}" data-task-id="${esc(t.id)}" title="${esc(t.title)}">
+      <span class="task-row-dot"></span>
+      <span class="task-row-title">${esc(t.title)}</span>
+      <span class="task-row-meta"><span class="task-kind">${esc(t.kind)}</span><span>${esc(t.statusLabel)} · ${esc(t.tools)} 次工具</span>${icon('chevron-right')}</span>
     </button>`;
   }).join('')}</div>`;
 }
@@ -3265,7 +3322,7 @@ function renderTasksSection(c) {
   return `<section class="card tasks-card">
     <div class="tasks-head">
       <h3>动态任务</h3>
-      <span class="sub">${c.tasks.length} 个任务 · 按场景与证据需求推导</span>
+      <span class="sub">${c.tasks.length} 个任务</span>
       <span class="spacer"></span>
       <div class="segmented" role="group" aria-label="任务视图切换">
         <button type="button" data-action="task-view" data-view="list" aria-pressed="${!isTopo}">${icon('list')}列表</button>
@@ -3277,20 +3334,24 @@ function renderTasksSection(c) {
 }
 function renderTimelineSection(c) {
   const all = c.timeline || [];
-  const events = state.diag.showAllTimeline ? all : all.slice(-4);
+  const last = all[all.length - 1];
+  if (!last) return '';
+  const expanded = state.diag.showAllTimeline;
   return `<section class="card timeline-card">
-    <div class="card-head">
-      <h2>运行时间线</h2>
-      <span class="sub">${c.live ? '实时事件流' : '运行事件回放'} · ${esc(c.runFrames)}</span>
-      <span class="spacer"></span>
-      ${c.live ? `<span class="pill-live"><span class="dot"></span>实时</span>` : ''}
-      <button class="btn-link" type="button" data-action="toggle-timeline">${state.diag.showAllTimeline ? '收起' : `展开全部 ${all.length} 条`}</button>
+    <div class="timeline-compact">
+      <div class="timeline-latest">
+        <span class="tl-dot latest-dot"></span>
+        <span class="timeline-label">最近进展</span>
+        <span class="tl-time">${esc(last.time)}</span>
+        <span class="timeline-last-text" title="${esc(last.text)}">${esc(last.text)}</span>
+      </div>
+      <button class="btn-link" type="button" data-action="toggle-timeline" aria-expanded="${expanded}">${expanded ? '收起' : `查看全部 ${all.length} 条`}${icon(expanded ? 'chevron-down' : 'chevron-right')}</button>
     </div>
-    <div class="timeline-grid">${events.map(function (e, idx) {
-      return `<div class="tl-item ${idx === events.length - 1 ? 'latest' : ''}">
+    ${expanded ? `<div class="timeline-expanded"><div class="timeline-grid">${all.map(function (e, idx) {
+      return `<div class="tl-item ${idx === all.length - 1 ? 'latest' : ''}">
         <span class="tl-time">${esc(e.time)}</span><span class="tl-dot"></span><p>${esc(e.text)}</p>
       </div>`;
-    }).join('')}</div>
+    }).join('')}</div></div>` : ''}
   </section>`;
 }
 function renderCaseView(c) {
@@ -3306,6 +3367,14 @@ function getChat(c) {
   return state.diag.chat[c.caseNo];
 }
 function renderAssistantSection(c) {
+  if (!state.diag.assistantOpen) {
+    return `<div class="concl-section assistant-collapsed">
+      <button class="assistant-toggle" type="button" data-action="toggle-assistant" aria-expanded="false">
+        <span class="assistant-toggle-main">${icon('message')}只读助手<span class="assistant-sub">问当前案件的证据与结论</span></span>
+        <span class="assistant-expand">展开${icon('chevron-down')}</span>
+      </button>
+    </div>`;
+  }
   const chat = getChat(c);
   const typing = state.diag.typing && state.diag.typingCaseNo === c.caseNo;
   const messages = chat.map(function (m) {
@@ -3316,7 +3385,7 @@ function renderAssistantSection(c) {
     return `<button class="quick-q" type="button" data-action="ask-assistant" data-q="${esc(q)}">${esc(q)}</button>`;
   }).join('');
   return `<div class="concl-section assistant-box">
-    <div class="concl-eyebrow">${icon('message')}只读助手<span class="spacer"></span><span class="chip chip-plain">仅诊断平台 · 只读</span></div>
+    <div class="concl-eyebrow">${icon('message')}只读助手<span class="spacer"></span><span class="chip chip-plain">只读</span><button class="btn-link" type="button" data-action="toggle-assistant">收起${icon('chevron-down')}</button></div>
     <div class="chat-log" id="assistantLog">
       ${messages}
       ${typing ? `<div class="chat-bubble bot typing">${icon('clock', 'spin')}正在核对当前案件证据…</div>` : ''}
@@ -3329,51 +3398,47 @@ function renderAssistantSection(c) {
     <div class="assistant-note">${icon('lock')}只读回答，仅基于当前案件证据；不提供审批或执行入口</div>
   </div>`;
 }
-
 function renderConclusionPanel(c) {
   const conc = c.conclusion;
   const plan = c.planDraft;
   const missingIsNone = /^无/.test(conc.missing || '');
   let planBody = '';
   if (plan) {
-    const sent = plan.sent;
+    let stateChip = plan.done ? '<span class="chip chip-green">已完成</span>' : plan.sent ? '<span class="chip chip-blue">已递送</span>' : '<span class="chip chip-amber">草稿就绪</span>';
     let actions = '';
     if (plan.done) {
       actions = `<button class="btn btn-sm" type="button" data-action="goto-repairs" data-plan-id="${esc(plan.id)}">到修复审批队列查看${icon('arrow-right')}</button>`;
-    } else if (sent) {
-      actions = `<span class="chip chip-blue">${icon('check')}已递送</span><button class="btn btn-sm" type="button" data-action="goto-repairs" data-plan-id="PLAN-20261222-03">到修复审批队列查看${icon('arrow-right')}</button>`;
+    } else if (plan.sent) {
+      actions = `<button class="btn btn-sm" type="button" data-action="goto-repairs" data-plan-id="PLAN-20261222-03">到修复审批队列查看${icon('arrow-right')}</button>`;
     } else {
-      actions = `<button class="btn btn-primary btn-sm" type="button" data-action="send-plan" data-case-no="${esc(c.caseNo)}">${icon('send')}递送至修复审批队列</button><button class="btn btn-sm" type="button" data-action="goto-repairs" data-plan-id="PLAN-20261222-03">查看队列</button>`;
+      actions = `<button class="btn btn-primary btn-sm" type="button" data-action="send-plan" data-case-no="${esc(c.caseNo)}">${icon('send')}递送至修复审批队列</button>`;
     }
-    planBody = `<div class="plan-mini">
-        <div class="plan-mini-top"><span class="ev-id">${esc(plan.id)}</span><span class="spacer"></span><span>${plan.steps} 个步骤</span></div>
-        <h4>${esc(plan.title)}</h4>
-        <p>${esc(plan.scope)} · ${esc(plan.state)}</p>
-        <div class="plan-actions">${actions}</div>
-      </div>`;
+    planBody = `<div class="plan-compact">
+      <div class="plan-compact-main">
+        <div class="plan-compact-title"><b>${esc(plan.title)}</b>${stateChip}</div>
+        <span>${esc(plan.scope)} · ${plan.steps} 个步骤${plan.sent ? ' · 已递送' : ''}</span>
+      </div>
+      <div class="plan-compact-actions">${actions}</div>
+    </div>`;
   } else {
-    planBody = `<div class="notice">${icon('info')}<span>诊断仍在进行，结论校验完成后会在此生成修复计划草稿；本页不提供批准或执行入口。</span></div>`;
+    planBody = `<div class="plan-empty">${icon('info')}<span>诊断完成后在此生成修复计划草稿</span></div>`;
   }
   return `<div class="concl-section">
-      <div class="concl-eyebrow">${icon('cpu')}诊断结论<span class="spacer"></span><span class="chip chip-plain">${esc(conc.runtime || '通用调查员')}</span></div>
-      <div class="conf-row">
-        <div class="conf-bar" role="img" aria-label="根因置信度 ${conc.confidence}%"><i style="width:${conc.confidence}%"></i></div>
-        <span class="conf-val">置信度 ${conc.confidence}%</span>
-      </div>
-      <div class="root-cause">${esc(conc.rootCause)}</div>
-      ${missingIsNone
-        ? `<div class="validation-line">${icon('check')}<span>${esc(conc.missing)}</span></div>`
-        : `<div class="mini-callout"><b>缺失证据</b>${esc(conc.missing)}</div>`}
-      <div class="action-text"><b>建议动作</b>：${esc(conc.action)}</div>
-      <div class="validation-line">${icon('shield')}<span>${esc(conc.validation)}</span></div>
-    </div>
-    <div class="concl-section">
-      <div class="concl-eyebrow">${icon('file')}修复计划草稿<span class="spacer"></span>${plan ? (plan.done ? '<span class="chip chip-green">已完成</span>' : plan.sent ? '<span class="chip chip-blue">已递送</span>' : '<span class="chip chip-amber">草稿就绪</span>') : ''}</div>
-      ${planBody}
-    </div>
-    ${renderAssistantSection(c)}`;
+    <div class="concl-eyebrow">诊断结论<span class="spacer"></span><span class="conf-val">置信度 ${conc.confidence}%</span></div>
+    <div class="conf-inline"><div class="conf-bar" role="img" aria-label="根因置信度 ${conc.confidence}%"><i style="width:${conc.confidence}%"></i></div></div>
+    <div class="root-cause root-cause-lead">${esc(conc.rootCause)}</div>
+    ${missingIsNone
+      ? `<div class="validation-line">${icon('check')}<span>${esc(conc.missing)}</span></div>`
+      : `<div class="mini-callout compact"><b>缺失证据</b>${esc(conc.missing)}</div>`}
+    <div class="action-text"><b>建议动作</b>：${esc(conc.action)}</div>
+    <div class="validation-line">${icon('shield')}<span>${esc(conc.validation)}</span></div>
+  </div>
+  <div class="concl-section">
+    <div class="concl-eyebrow">修复计划草稿</div>
+    ${planBody}
+  </div>
+  ${renderAssistantSection(c)}`;
 }
-
 function renderDiagCenter(selected) {
   if (!selected) {
     return `<div class="card empty">
@@ -4761,11 +4826,12 @@ function handleAction(action, el, e) {
     state.diag.inboxQuery = '';
     const items = getInboxItems(state.diag.scope, true);
     state.diag.selectedId = items.length ? items[0].id : '';
+    state.diag.assistantOpen = false;
     state.diag.focusAssistant = false;
     render();
     return;
   }
-  if (action === 'select-inbox') { state.diag.selectedId = el.dataset.id; render(); return; }
+  if (action === 'select-inbox') { state.diag.selectedId = el.dataset.id; state.diag.assistantOpen = false; render(); return; }
   if (action === 'clear-inbox-query') {
     state.diag.inboxQuery = '';
     render();
@@ -4774,6 +4840,7 @@ function handleAction(action, el, e) {
   if (action === 'diag-refresh') { toast('原型演示：收件箱已刷新（示例数据未变化）'); return; }
   if (action === 'task-view') { state.diag.view = el.dataset.view; render(); return; }
   if (action === 'toggle-timeline') { state.diag.showAllTimeline = !state.diag.showAllTimeline; render(); return; }
+  if (action === 'toggle-assistant') { state.diag.assistantOpen = !state.diag.assistantOpen; if (state.diag.assistantOpen) state.diag.focusAssistant = true; render(); return; }
   if (action === 'open-evidence') {
     openOverlay({ type: 'evidence', caseNo: el.dataset.caseNo, eid: el.dataset.eid });
     return;
