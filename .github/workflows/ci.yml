@@ -1,0 +1,287 @@
+# 四层持续集成（只做 CI，不构建镜像、不部署）。
+# 第一层 静态与编译检查 / 第二层 单元测试 / 第三层 核心集成测试 / 第四层 完整集成测试。
+# 改动范围与是否触发第四层由 .github/scripts/ci-changes.sh 判定。
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, master]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [dev, master]
+  workflow_dispatch:
+    inputs:
+      full_integration:
+        description: "是否运行第四层完整集成测试"
+        required: false
+        default: true
+        type: boolean
+  schedule:
+    - cron: "0 18 * * 0" # 北京时间周一 02:00（UTC 周日 18:00）
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MVN_FLAGS: "-B -ntp -Ddocker.skip=true"
+  JAVA_TOOL_OPTIONS: "-Dfile.encoding=UTF-8"
+  IT_ARGLINE: >-
+    -Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k
+    -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1
+    -Djdk.attach.allowAttachSelf=true -Dfile.encoding=UTF-8
+
+jobs:
+  # ---------- 触发判定 ----------
+  changes:
+    name: 判定改动范围与层级
+    runs-on: ubuntu-latest
+    outputs:
+      portal: ${{ steps.calc.outputs.portal }}
+      admin: ${{ steps.calc.outputs.admin }}
+      full: ${{ steps.calc.outputs.full }}
+      base: ${{ steps.calc.outputs.base }}
+      scan: ${{ steps.calc.outputs.scan }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: 计算改动
+        id: calc
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          REF: ${{ github.ref }}
+          DISPATCH_FULL: ${{ github.event.inputs.full_integration || 'true' }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: bash .github/scripts/ci-changes.sh
+
+  # ---------- 第一层：静态与编译检查 ----------
+  layer1-static:
+    name: 第一层 · 静态与编译检查
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # 密钥扫描 --diff 需要基线提交在本地
+      - name: 密钥扫描（只扫本次改动新增行）
+        if: needs.changes.outputs.scan == 'diff'
+        run: sh document/sh/secret-scan.sh --diff "${{ needs.changes.outputs.base }}"
+      - name: 密钥扫描（全量）
+        if: needs.changes.outputs.scan == 'full'
+        run: sh document/sh/secret-scan.sh
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Java 主代码与测试代码编译
+        run: mvn $MVN_FLAGS -DskipTests test-compile
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: mall-ai 语法检查
+        run: python -m compileall -q mall-ai/app mall-ai/jobs mall-ai/rerank_server mall-ai/tests
+      - name: 依赖漏洞扫描（首次只出报告，不阻断）
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+          format: table
+
+  # ---------- 第二层：单元测试（不启动容器） ----------
+  layer2-unit:
+    name: 第二层 · 单元测试
+    needs: [changes, layer1-static]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Java 单元测试并打包验证
+        run: mvn $MVN_FLAGS package
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: mall-ai/requirements.txt
+      - name: mall-ai 全量测试
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy || true
+          python -m pip install -r mall-ai/requirements.txt
+          cd mall-ai
+          python -m pytest -q
+
+  # ---------- 第三层：核心集成测试（按改动模块） ----------
+  layer3-portal-core:
+    name: 第三层 · 交易前台核心集成测试
+    needs: [changes, layer2-unit]
+    if: needs.changes.outputs.portal == 'true' && needs.changes.outputs.full != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: 预拉取测试镜像
+        run: |
+          docker pull mysql:8.0
+          docker pull redis:7
+          docker pull rabbitmq:3.9.11-management
+          docker pull mongo:4
+      - name: 构建 MinIO 测试镜像
+        uses: ./.github/actions/build-minio
+      - name: 安装公共模块
+        run: mvn $MVN_FLAGS -DskipTests install -pl mall-common,mall-mbg -am
+      - name: 交易前台核心集成测试
+        run: >-
+          mvn $MVN_FLAGS -pl mall-portal test
+          "-Dtest=PortalHttpChainIT,OrderCalcAndIdempotencyIT,PaymentCallbackIT,OrderStockGuardIT,SeckillConcurrencyIT,ConfirmReceiveOrderCasIT,RefundChannelLocalIT,MemberFileUploadIT"
+          "-Dtest.excludedGroups="
+          "-Dsurefire.failIfNoSpecifiedTests=false"
+          "-DargLine=$IT_ARGLINE"
+
+  layer3-admin-core:
+    name: 第三层 · 交易后台核心集成测试
+    needs: [changes, layer2-unit]
+    if: needs.changes.outputs.admin == 'true' && needs.changes.outputs.full != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: 预拉取测试镜像
+        run: |
+          docker pull mysql:8.0
+          docker pull redis:7
+      - name: 构建 MinIO 测试镜像
+        uses: ./.github/actions/build-minio
+      - name: 安装公共模块
+        run: mvn $MVN_FLAGS -DskipTests install -pl mall-common,mall-mbg -am
+      - name: 交易后台核心集成测试
+        run: >-
+          mvn $MVN_FLAGS -pl mall-admin test
+          "-Dtest=AdminAuthGuardIT,MerchantAuthIT,MerchantIsolationIT,ProductUpdateGuardIT,SkuStockLockGuardIT,OpsApprovalChainIT,OpsRepairGatewayIT,AiQueryGateAuditIT"
+          "-Dtest.excludedGroups="
+          "-Dsurefire.failIfNoSpecifiedTests=false"
+          "-DargLine=$IT_ARGLINE"
+
+  # ---------- 第四层：完整集成测试（受控触发） ----------
+  layer4-portal-full:
+    name: 第四层 · 交易前台完整集成测试
+    needs: [changes, layer2-unit]
+    if: needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: 预拉取测试镜像
+        run: |
+          docker pull mysql:8.0
+          docker pull redis:7
+          docker pull rabbitmq:3.9.11-management
+          docker pull mongo:4
+      - name: 构建 MinIO 测试镜像
+        uses: ./.github/actions/build-minio
+      - name: 安装公共模块
+        run: mvn $MVN_FLAGS -DskipTests install -pl mall-common,mall-mbg -am
+      - name: 交易前台完整集成测试
+        run: >-
+          mvn $MVN_FLAGS -pl mall-portal test
+          "-Dtest=*IT"
+          "-Dtest.excludedGroups="
+          "-Dsurefire.failIfNoSpecifiedTests=false"
+          "-DargLine=$IT_ARGLINE"
+
+  layer4-admin-full:
+    name: 第四层 · 交易后台完整集成测试
+    needs: [changes, layer2-unit]
+    if: needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: 预拉取测试镜像
+        run: |
+          docker pull mysql:8.0
+          docker pull redis:7
+      - name: 构建 MinIO 测试镜像
+        uses: ./.github/actions/build-minio
+      - name: 安装公共模块
+        run: mvn $MVN_FLAGS -DskipTests install -pl mall-common,mall-mbg -am
+      - name: 交易后台完整集成测试
+        run: >-
+          mvn $MVN_FLAGS -pl mall-admin test
+          "-Dtest=*IT"
+          "-Dtest.excludedGroups="
+          "-Dsurefire.failIfNoSpecifiedTests=false"
+          "-DargLine=$IT_ARGLINE"
+
+  # ---------- 合并门禁：分支保护唯一要求通过的检查 ----------
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs:
+      - changes
+      - layer1-static
+      - layer2-unit
+      - layer3-portal-core
+      - layer3-admin-core
+      - layer4-portal-full
+      - layer4-admin-full
+    runs-on: ubuntu-latest
+    steps:
+      - name: 汇总各层结果
+        run: |
+          echo "changes=${{ needs.changes.result }}"
+          echo "layer1=${{ needs.layer1-static.result }}"
+          echo "layer2=${{ needs.layer2-unit.result }}"
+          echo "layer3-portal=${{ needs.layer3-portal-core.result }}"
+          echo "layer3-admin=${{ needs.layer3-admin-core.result }}"
+          echo "layer4-portal=${{ needs.layer4-portal-full.result }}"
+          echo "layer4-admin=${{ needs.layer4-admin-full.result }}"
+          for r in \
+            "${{ needs.changes.result }}" \
+            "${{ needs.layer1-static.result }}" \
+            "${{ needs.layer2-unit.result }}" \
+            "${{ needs.layer3-portal-core.result }}" \
+            "${{ needs.layer3-admin-core.result }}" \
+            "${{ needs.layer4-portal-full.result }}" \
+            "${{ needs.layer4-admin-full.result }}"; do
+            if [ "$r" != "success" ] && [ "$r" != "skipped" ]; then
+              echo "::error::CI 门禁失败，存在未通过或取消的层级状态：$r"
+              exit 1
+            fi
+          done
+          echo "CI 门禁通过"

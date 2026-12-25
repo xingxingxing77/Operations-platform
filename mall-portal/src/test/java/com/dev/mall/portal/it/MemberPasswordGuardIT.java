@@ -1,6 +1,7 @@
 package com.dev.mall.portal.it;
 
 import cn.hutool.crypto.digest.BCrypt;
+import com.dev.mall.portal.member.service.UmsMemberCacheService;
 import com.dev.mall.portal.shared.util.StpMemberUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,7 +33,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * 会员密码安全守卫：改密成功后旧会话作废、改密只认会话身份（不认请求体自报的 telephone/memberId）、
  * 密码散列不回显给前端、登录失败响应不区分"账号不存在"与"密码错误"（防用户名枚举）。
  *
- * <p>夹具：每个用例自建两行测试会员（固定 ID 997401/997402），口令在运行期随机生成，不是任何真实凭据。
+ * <p>夹具：每个用例自建两行测试会员（固定 ID 997461/997462），口令在运行期随机生成，不是任何真实凭据。
  *
  * <p>断言读的是响应体里的业务码而非 HTTP 状态码：portal 自身没有登录拦截器
  * （真正的 401 守卫只在 mall-admin 实现），未登录请求由 {@code PortalSaTokenExceptionHandler}
@@ -54,12 +55,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 class MemberPasswordGuardIT {
 
-    private static final long MEMBER_A = 997_401L;
-    private static final long MEMBER_B = 997_402L;
+    /** 与 ReadHistoryOwnershipIT 用的 997401/997402 错开：同库先跑过的类会在 Redis 留下同 ID 的会员缓存。 */
+    private static final long MEMBER_A = 997_461L;
+    private static final long MEMBER_B = 997_462L;
     private static final String USER_A = "it_pwd_a";
     private static final String USER_B = "it_pwd_b";
-    private static final String PHONE_A = "19900099741";
-    private static final String PHONE_B = "19900099742";
+    private static final String PHONE_A = "19900099771";
+    private static final String PHONE_B = "19900099772";
     /** 口令只活在本进程的夹具行与日志里，不是任何环境的凭据 */
     private static final String OLD_PASSWORD = "it-old-" + Long.toHexString(System.nanoTime());
     private static final String NEW_PASSWORD = "it-new-" + Long.toHexString(System.nanoTime());
@@ -67,6 +69,9 @@ class MemberPasswordGuardIT {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private UmsMemberCacheService memberCacheService;
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
@@ -76,6 +81,9 @@ class MemberPasswordGuardIT {
 
     @BeforeEach
     void fixtures() throws Exception {
+        // 上一类的同 ID 会员缓存可能还在 Redis 里（共享 Redis 不随类清），先失效再灌新夹具。
+        memberCacheService.delMember(MEMBER_A);
+        memberCacheService.delMember(MEMBER_B);
         removeFixtures();
         MallMysqlContainer.update(
                 memberSql(MEMBER_A, USER_A, PHONE_A),

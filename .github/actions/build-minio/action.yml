@@ -1,0 +1,12 @@
+name: Build MinIO test image
+description: 下载 MinIO 官方二进制并构建测试用镜像 minio/minio:RELEASE.2025-03-12T18-04-18Z
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        REL=RELEASE.2025-03-12T18-04-18Z
+        URL="https://github.com/minio/minio/releases/download/${REL}/minio.linux-amd64.${REL}"
+        curl -fsSL --retry 3 -o .github/docker/minio/minio "$URL"
+        docker build -t "minio/minio:${REL}" .github/docker/minio
