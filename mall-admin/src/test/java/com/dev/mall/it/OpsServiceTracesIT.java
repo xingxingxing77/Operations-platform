@@ -56,7 +56,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.cloud.nacos.discovery.enabled=false",
         "management.tracing.enabled=false",
         "mall.ops.observability.env=dev",
-        "mall.ops.observability.service-map.trace-limit=2",
+        "mall.ops.observability.service-map.trace-limit=3",
 })
 @AutoConfigureMockMvc
 @Import(AdminItAuthSeam.class)
@@ -222,15 +222,16 @@ class OpsServiceTracesIT {
     void traceBudgetTruncation() throws Exception {
         TraceWindowStore.WindowTrace t1 = sampleTrace("trace-it-a", "2026-12-17T00:00:00Z", false);
         TraceWindowStore.WindowTrace t2 = sampleTrace("trace-it-b", "2026-12-17T00:01:00Z", false);
+        TraceWindowStore.WindowTrace t3 = sampleTrace("trace-it-c", "2026-12-17T00:02:00Z", false);
         when(zipkinTraceStore.tracesByService(eq("mall-gateway"), anyLong(), anyLong(), anyInt()))
-                .thenReturn(TraceWindowStore.TraceWindowFetch.ok(List.of(t1, t2), false));
+                .thenReturn(TraceWindowStore.TraceWindowFetch.ok(List.of(t1, t2, t3), false));
 
         mockMvc.perform(get(PATH).param("service", "mall-gateway"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.partial").value(true))
                 .andExpect(jsonPath("$.data.errors.length()").value(0))
-                .andExpect(jsonPath("$.data.coverage.trace_limit").value(2))
-                .andExpect(jsonPath("$.data.coverage.traces_scanned").value(2))
+                .andExpect(jsonPath("$.data.coverage.trace_limit").value(3))
+                .andExpect(jsonPath("$.data.coverage.traces_scanned").value(3))
                 .andExpect(jsonPath("$.data.coverage.truncated").value(true))
                 .andExpect(jsonPath("$.data.coverage.warnings[0]").value("TRACE_LIMIT_REACHED"));
     }
