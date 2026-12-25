@@ -1,0 +1,1039 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>交易链路与运行记录 · 展示原型（只读观测面）</title>
+<style>
+/* ============================================================
+   交易链路与运行记录 · 展示原型（只读观测面）
+   视觉口径：GRMEB 浅色主题（2026-12-25 用户令：所有前端页面只应用浅色主题，
+   深色主题与主题切换暂不做）。色值对齐 mall-admin-web：
+   tokens.css 的 html[data-theme="light"]（--gr-*）与 grmeb.css。
+   仅用于审阅页面分层、文案与浅色视觉，不是生产代码。
+   ============================================================ */
+:root{
+  /* 画布 / 表面 */
+  --bg-canvas:#eff2f9;
+  --bg-side:#f3f5fb;
+  --bg-surface:#f9fafe;
+  --bg-subtle:#f1f3fa;
+  --bg-hover:#eceff7;
+  --bg-active:#efedff;
+  --bg-soft-blue:#efedff;
+  --bg-glow:
+    radial-gradient(circle at 78% -10%, rgba(124,108,255,.10), transparent 44%),
+    radial-gradient(circle at 10% 100%, rgba(244,196,48,.07), transparent 42%);
+  /* 文字四档 */
+  --text-primary:#171923;
+  --text-regular:#363a4a;
+  --text-secondary:#535769;
+  --text-tertiary:#858ba0;
+  --text-quaternary:#a3a8b8;
+  /* 描边 */
+  --border:#e2e6f1;
+  --border-subtle:#eaedf6;
+  --border-strong:#cfd5e5;
+  /* 主色（紫蓝）与黑色胶囊 */
+  --primary:#6c5ce7;
+  --primary-hover:#5b4bdb;
+  --link:#6c5ce7;
+  --link-hover:#5b4bdb;
+  --link-bg:#efedff;
+  --accent-soft:#efedff;
+  --accent-border:#d9d3ff;
+  --accent-2:#8b7cf6;
+  --black-capsule:#1b1c24;
+  /* 状态色（点/条/底/边；小字用 *-text 压暗档） */
+  --success:#22c98a;
+  --success-text:#0f8e59;
+  --success-bg:#eafaf2;
+  --success-border:#bfeed8;
+  --warning:#e3aa20;
+  --warning-text:#a56f00;
+  --warning-bg:#fff7df;
+  --warning-border:#f5df9f;
+  --danger:#e05b68;
+  --danger-text:#b93c49;
+  --danger-bg:#fff0f1;
+  --danger-border:#f6c7cd;
+  --info:#7d8396;
+  --info-text:#5e6475;
+  --info-bg:#f0f2f8;
+  --info-border:#e3e7f1;
+  /* 图表辅色 */
+  --gr-yellow:#f2c532;
+  --gr-green:#22c98a;
+  --gr-blue:#4b8df8;
+  --gr-red:#e85d6b;
+  /* 遮罩 / 轻投影 / 几何 */
+  --mask:rgba(17,20,38,.45);
+  --shadow-soft:0 2px 8px rgba(86,95,145,.04);
+  --shadow-float:0 18px 48px rgba(25,28,54,.16);
+  --radius-card:16px;
+  --radius-banner:20px;
+  --radius-control:10px;
+  --radius-inner:12px;
+  --radius-pill:999px;
+  --sidebar-w:236px;
+  --topbar-h:60px;
+  --font:"Segoe UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Consolas","SFMono-Regular","Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;color:var(--text-regular);font:13px/20px var(--font);
+  background:var(--bg-glow),var(--bg-canvas);background-attachment:fixed;
+  -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3,p{margin:0}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:var(--link);text-decoration:none}
+a:hover{color:var(--link-hover)}
+.ico{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.mono{font-family:var(--mono);font-size:11px;line-height:17px;letter-spacing:.01em}
+.muted{color:var(--text-tertiary)}
+.trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.num{font-variant-numeric:tabular-nums}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:6px}
+
+/* 外壳 */
+.app{display:grid;grid-template-columns:var(--sidebar-w) minmax(0,1fr);min-height:100vh}
+.side{position:sticky;top:0;height:100vh;overflow:auto;display:flex;flex-direction:column;background:var(--bg-side);border-right:1px solid var(--border-subtle);z-index:30}
+.brand{display:flex;align-items:center;gap:9px;padding:18px 16px 16px}
+.brand-mark{width:30px;height:30px;border-radius:9px;flex:none;background:linear-gradient(140deg,#6d5dfc 0%,#8a7cff 48%,#f2c532 100%);color:#fff;display:grid;place-items:center;box-shadow:0 5px 14px var(--accent-soft)}
+.brand-mark svg{width:15px;height:15px}
+.brand-copy b{display:block;font-size:14px;line-height:19px;font-weight:800;letter-spacing:.01em;color:var(--text-primary)}
+.brand-copy span{display:block;font-size:10px;line-height:15px;color:var(--text-tertiary);margin-top:1px}
+.side-nav{padding:2px 12px 10px;display:flex;flex-direction:column;gap:4px}
+.nav-label{font-size:10px;line-height:16px;color:var(--text-tertiary);padding:10px 14px 4px;letter-spacing:.02em}
+.nav-item{display:flex;align-items:center;gap:9px;width:100%;min-height:38px;padding:8px 12px;border:0;border-radius:var(--radius-pill);background:transparent;color:var(--text-secondary);text-align:left;font-size:12.5px}
+.nav-item .ico{width:15px;height:15px;color:var(--text-tertiary);flex:none}
+.nav-item:hover{background:#e3e7f2;color:var(--text-primary)}
+.nav-item[aria-current="page"]{background:var(--black-capsule);color:#fff;font-weight:600;box-shadow:0 5px 14px rgba(17,19,32,.14)}
+.nav-item[aria-current="page"] .ico{color:#fff}
+.side-foot{margin-top:auto;padding:14px 14px 16px}
+.side-card{border:1px solid var(--border-subtle);border-radius:14px;background:var(--bg-surface);padding:11px 12px;box-shadow:var(--shadow-soft)}
+.side-card b{display:flex;align-items:center;gap:6px;font-size:11px;line-height:17px;color:var(--text-secondary);font-weight:600}
+.side-card b .dot{width:6px;height:6px;border-radius:50%;background:var(--primary);flex:none}
+.side-card p{margin-top:4px;font-size:10px;line-height:16px;color:var(--text-tertiary)}
+.main{min-width:0;display:flex;flex-direction:column;min-height:100vh}
+.topbar{height:var(--topbar-h);flex:none;position:sticky;top:0;z-index:25;background:transparent;display:flex;align-items:center;gap:14px;padding:0 24px}
+.crumb{display:flex;align-items:center;gap:7px;min-width:0;font-size:11px;color:var(--text-tertiary)}
+.crumb .sep{color:var(--text-quaternary)}
+.crumb strong{font-size:12px;color:var(--text-secondary);font-weight:600}
+.crumb .crumb-root{display:inline-flex;align-items:center;gap:7px}
+.crumb .crumb-root .ico{width:14px;height:14px;color:var(--primary)}
+.topbar-spacer{flex:1}
+.topbar-right{display:flex;align-items:center;gap:12px;flex:none}
+.demo-badge{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:var(--radius-pill);border:1px solid var(--warning-border);background:var(--warning-bg);color:var(--warning-text);font-size:10.5px;font-weight:600;white-space:nowrap}
+.demo-badge .dot{width:5px;height:5px;border-radius:50%;background:var(--warning)}
+.admin{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-secondary)}
+.avatar{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(135deg,#6c5ce7,#4b8df8);color:#fff;font-size:11px;font-weight:700;box-shadow:0 4px 10px rgba(108,91,255,.24)}
+.view{flex:1;min-width:0}
+.page{padding:14px 24px 28px;max-width:1720px;margin:0 auto;display:flex;flex-direction:column;gap:12px;width:100%}
+
+/* 页头与搜索 */
+.page-head{display:flex;align-items:flex-start;gap:16px}
+.page-head h1{font-size:26px;line-height:34px;font-weight:800;color:var(--text-primary);letter-spacing:-.02em}
+.page-head p{margin-top:3px;font-size:12px;line-height:18px;color:var(--text-tertiary)}
+.page-head-actions{margin-left:auto;display:flex;align-items:center;gap:8px;flex:none}
+.search-wrap{display:flex;align-items:center;gap:8px}
+.search-box{position:relative;display:flex;align-items:center}
+.search-box .ico{position:absolute;left:11px;width:14px;height:14px;color:var(--text-tertiary);pointer-events:none}
+.input{height:36px;padding:0 12px 0 32px;border:1px solid var(--border);border-radius:var(--radius-control);background:var(--bg-surface);font-size:12.5px;color:var(--text-primary);width:300px;transition:border-color .14s,box-shadow .14s}
+.input::placeholder{color:var(--text-quaternary)}
+.input:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px rgba(108,92,231,.14)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:34px;padding:0 14px;border:1px solid var(--border-subtle);border-radius:var(--radius-pill);background:var(--bg-surface);color:var(--text-secondary);font-size:12px;font-weight:600;white-space:nowrap;transition:background .14s,color .14s,transform .14s}
+.btn:hover{background:var(--bg-hover);color:var(--text-primary)}
+.btn-primary{background:var(--primary);border-color:var(--primary);color:#fff;height:36px;padding:0 16px;box-shadow:0 7px 18px rgba(108,92,231,.26)}
+.btn-primary:hover{background:var(--primary-hover);border-color:var(--primary-hover);color:#fff;transform:translateY(-1px)}
+.btn-sm{height:28px;padding:0 11px;font-size:11px}
+.btn-ghost{border-color:transparent;background:var(--bg-hover);color:var(--text-secondary)}
+.btn-ghost:hover{background:#e3e7f2}
+.btn-link{display:inline-flex;align-items:center;gap:3px;border:0;background:transparent;padding:0;color:var(--link);font-size:11.5px;font-weight:600}
+.btn-link:hover{color:var(--link-hover);text-decoration:underline}
+.btn-link.muted{color:var(--text-tertiary);font-weight:500}
+.btn-link .ico{width:12px;height:12px}
+.hint{font-size:11px;line-height:17px;color:var(--warning-text)}
+
+/* 视图切换与上下文条（胶囊） */
+.view-switch{display:inline-flex;align-items:center;gap:6px;flex:none}
+.view-switch button{height:32px;padding:0 14px;border:0;border-radius:var(--radius-pill);background:var(--bg-hover);font-size:12px;color:var(--text-secondary);white-space:nowrap;transition:background .14s,color .14s}
+.view-switch button:hover{background:#e3e7f2;color:var(--text-primary)}
+.view-switch button[aria-selected="true"]{background:var(--black-capsule);color:#fff;font-weight:650;box-shadow:0 5px 14px rgba(17,19,32,.18)}
+.ctx-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--border-subtle);border-radius:14px;background:var(--bg-surface);box-shadow:var(--shadow-soft);font-size:11px;color:var(--text-tertiary)}
+.ctx-label{font-weight:600;color:var(--text-secondary)}
+.ctx-chip{display:inline-flex;align-items:center;gap:3px;padding:3px 9px;border-radius:var(--radius-pill);background:var(--bg-hover);border:0;font-family:var(--mono);font-size:10px;color:var(--text-secondary);white-space:nowrap}
+.ctx-chip.plain{font-family:var(--font);font-size:10.5px}
+.ctx-spacer{flex:1}
+
+/* 数据来源提示（浅紫蓝渐变提示条） */
+.src-note{display:flex;align-items:flex-start;gap:8px;padding:9px 12px;border-radius:14px;border:1px solid var(--border-subtle);background:linear-gradient(120deg,var(--accent-soft),var(--bg-surface) 55%,var(--bg-subtle));font-size:11px;line-height:17px;color:var(--text-secondary)}
+.src-note .ico{width:13px;height:13px;margin-top:2px;color:var(--primary)}
+.src-note b{color:var(--text-primary);font-weight:600}
+
+/* 工具条 */
+.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.time-pills{display:inline-flex;align-items:center;gap:6px}
+.time-pill{height:28px;padding:0 12px;border:0;border-radius:var(--radius-pill);background:var(--bg-hover);font-size:11px;color:var(--text-secondary);white-space:nowrap;transition:background .14s,color .14s}
+.time-pill:hover{background:#e3e7f2;color:var(--text-primary)}
+.time-pill[aria-pressed="true"]{background:var(--black-capsule);color:#fff;font-weight:650;box-shadow:0 5px 14px rgba(17,19,32,.18)}
+.svc-pick{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-tertiary)}
+.select{height:28px;padding:0 10px;border:1px solid var(--border);border-radius:var(--radius-pill);background:var(--bg-surface);font-size:11.5px;color:var(--text-primary)}
+.toolbar-note{margin-left:auto;font-size:10.5px;color:var(--text-tertiary);white-space:nowrap}
+
+/* 卡片 */
+.card{background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-card);box-shadow:var(--shadow-soft);min-width:0}
+.card-head{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--border-subtle);flex:none;flex-wrap:wrap}
+.card-head h2{font-size:13px;line-height:20px;font-weight:700;color:var(--text-primary);letter-spacing:-.005em}
+.card-head .sub{font-size:11px;line-height:17px;color:var(--text-tertiary)}
+.card-head .spacer{flex:1}
+.card-src{margin-left:auto;font-size:10px;line-height:15px;color:var(--text-tertiary);white-space:nowrap}
+.card-body{padding:12px 16px 14px}
+.pill-live{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 10px;border-radius:var(--radius-pill);border:1px solid var(--border);background:var(--bg-hover);color:var(--text-tertiary);font-size:10.5px;font-weight:600;white-space:nowrap}
+.pill-live .dot{width:6px;height:6px;border-radius:50%;background:var(--text-quaternary)}
+.pill-live.idle{border-color:var(--border-subtle);background:var(--bg-hover);color:var(--text-tertiary)}
+
+/* 标签（胶囊） */
+.chip{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 9px;border-radius:var(--radius-pill);border:1px solid transparent;font-size:10.5px;line-height:15px;font-weight:600;white-space:nowrap}
+.chip-neutral{background:var(--info-bg);color:var(--info-text);border-color:var(--info-border)}
+.chip-blue{background:var(--link-bg);color:var(--link-hover);border-color:var(--accent-border)}
+.chip-green{background:var(--success-bg);color:var(--success-text);border-color:var(--success-border)}
+.chip-amber{background:var(--warning-bg);color:var(--warning-text);border-color:var(--warning-border)}
+.chip-red{background:var(--danger-bg);color:var(--danger-text);border-color:var(--danger-border)}
+.chip-plain{background:var(--bg-hover);border-color:transparent;color:var(--text-tertiary);font-weight:500}
+
+/* 平台服务视角 */
+.svc-layout{display:grid;grid-template-columns:minmax(0,1fr) 336px;gap:12px;align-items:start}
+.topo-shell{display:flex;flex-direction:column;overflow:hidden}
+.topo-wrap{position:relative;height:446px;overflow:hidden;background:
+  radial-gradient(circle at 1px 1px, rgba(108,92,231,.13) 1px, transparent 0) 0 0/18px 18px,
+  linear-gradient(180deg,var(--bg-surface),var(--bg-subtle));border-bottom:1px solid var(--border-subtle)}
+.topo-stage{position:absolute;left:50%;top:50%;width:760px;height:420px;transform:translate(-50%,-50%) scale(var(--z,1));transform-origin:center center}
+.topo-svg{position:absolute;inset:0;width:760px;height:420px;overflow:visible}
+.topo-edge{fill:none;stroke:var(--border-strong);stroke-width:1.5}
+.topo-edge.warn{stroke:var(--gr-yellow);stroke-dasharray:5 5}
+.svc-node{position:absolute;border:1px solid var(--border-subtle);border-radius:14px;background:var(--bg-surface);box-shadow:var(--shadow-soft);padding:9px 11px;text-align:left;color:inherit;transition:border-color .14s,box-shadow .14s}
+.svc-node:hover,.svc-node.selected{border-color:var(--primary);box-shadow:0 0 0 3px rgba(108,92,231,.14),0 10px 24px rgba(86,95,145,.14)}
+.svc-node-inner{display:flex;align-items:center;gap:7px}
+.svc-node-dot{width:8px;height:8px;border-radius:50%;background:var(--success);flex:none}
+.svc-node.warn .svc-node-dot{background:var(--warning)}
+.svc-node b{display:block;font-size:12px;line-height:17px;font-weight:700;color:var(--text-primary);white-space:nowrap}
+.svc-node .mono{display:block;color:var(--text-tertiary);margin-top:1px;white-space:nowrap;font-size:10px}
+.svc-node-meta{font-size:10px;line-height:15px;color:var(--text-tertiary);margin-top:4px;white-space:nowrap}
+.svc-node.warn .svc-node-meta{color:var(--warning-text)}
+.edge-label{position:absolute;display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:var(--radius-pill);border:1px solid var(--border);background:var(--bg-surface);font-size:9.5px;color:var(--text-secondary);white-space:nowrap;box-shadow:0 2px 6px rgba(86,95,145,.08);z-index:2}
+.edge-label.warn{border-color:var(--warning-border);background:var(--warning-bg);color:var(--warning-text);font-weight:600}
+.topo-controls{position:absolute;right:12px;bottom:12px;display:inline-flex;align-items:center;gap:2px;padding:4px;border:1px solid var(--border-subtle);border-radius:var(--radius-pill);background:var(--bg-surface);box-shadow:var(--shadow-soft);z-index:4}
+.topo-controls button{width:26px;height:26px;border:0;border-radius:50%;background:transparent;color:var(--text-secondary);display:grid;place-items:center;font-size:13px;line-height:1}
+.topo-controls button:hover{background:var(--bg-hover);color:var(--text-primary)}
+.topo-controls .fit{width:auto;padding:0 9px;font-size:10px;border-radius:var(--radius-pill)}
+.topo-zoom{font-size:10px;color:var(--text-tertiary);padding:0 4px;font-variant-numeric:tabular-nums}
+.topo-legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:9px 16px;font-size:10px;color:var(--text-tertiary)}
+.legend-item{display:inline-flex;align-items:center;gap:4px}
+.legend-dot{width:6px;height:6px;border-radius:50%;display:inline-block}
+.topo-legend .spacer{flex:1}
+
+.svc-side{display:flex;flex-direction:column;overflow:hidden}
+.svc-side-h{display:flex;align-items:flex-start;gap:8px;padding:12px 16px;border-bottom:1px solid var(--border-subtle)}
+.svc-side-h h2{font-size:14px;line-height:20px;font-weight:700;color:var(--text-primary);display:flex;align-items:center;gap:6px}
+.svc-side-h p{font-size:10px;line-height:15px;color:var(--text-tertiary);margin-top:3px;font-family:var(--mono)}
+.svc-side-body{padding:12px 16px 14px;display:flex;flex-direction:column;gap:12px}
+.metric-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.metric-box{border:1px solid var(--border-subtle);border-radius:var(--radius-inner);padding:8px 9px;background:var(--bg-subtle)}
+.metric-box span{display:block;font-size:10px;line-height:14px;color:var(--text-tertiary)}
+.metric-box b{display:block;font-size:14px;line-height:20px;font-weight:700;color:var(--text-primary);margin-top:2px;font-variant-numeric:tabular-nums}
+.metric-box em{display:block;font-style:normal;font-size:9.5px;color:var(--text-tertiary);margin-top:1px}
+.chart-head{display:flex;align-items:center;gap:5px;font-size:11px;font-weight:650;color:var(--text-primary);margin-bottom:5px}
+.chart-head .unit{margin-left:auto;font-weight:400;font-size:9.5px;color:var(--text-tertiary)}
+.chart-box{border:1px solid var(--border-subtle);border-radius:var(--radius-inner);padding:8px 9px 6px;background:var(--bg-subtle)}
+.chart-svg{display:block;width:100%;height:auto}
+.chart-note{font-size:9.5px;line-height:14px;color:var(--text-tertiary);margin-top:3px}
+.ch-grid{stroke:var(--border-subtle)}
+.ch-base{stroke:var(--border)}
+.ch-axis{fill:var(--text-tertiary);font-size:9px}
+.ch-bar{fill:var(--accent-2);opacity:.9}
+.ch-err{fill:none;stroke:var(--danger);stroke-width:1.2;opacity:.75}
+.ch-p50{fill:none;stroke:var(--success);stroke-width:1.4}
+.ch-p90{fill:none;stroke:var(--gr-yellow);stroke-width:1.4}
+.ch-p99{fill:none;stroke:var(--primary);stroke-width:1.4}
+.dep-list{display:flex;flex-direction:column;gap:4px}
+.dep-row{display:flex;align-items:center;gap:5px;font-size:10.5px;line-height:16px;color:var(--text-secondary);padding:5px 8px;border-radius:9px;background:var(--bg-subtle)}
+.dep-row .ico{width:11px;height:11px;color:var(--primary);flex:none}
+.dep-row .ms{margin-left:auto;font-size:10px;color:var(--text-tertiary);white-space:nowrap}
+.trace-mini-list{display:flex;flex-direction:column;gap:4px}
+.trace-mini{display:flex;align-items:center;gap:7px;width:100%;padding:6px 8px;border:1px solid var(--border-subtle);border-radius:10px;background:var(--bg-subtle);text-align:left;color:inherit;transition:border-color .14s,background .14s}
+.trace-mini:hover{border-color:var(--accent-border);background:var(--accent-soft)}
+.trace-mini .t{font-family:var(--mono);font-size:10px;color:var(--text-tertiary);white-space:nowrap}
+.trace-mini .op{flex:1;min-width:0;font-size:11px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trace-mini .d{font-size:10px;color:var(--text-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}
+.trace-dot{width:6px;height:6px;border-radius:50%;background:var(--success);flex:none}
+.trace-dot.err{background:var(--danger)}
+.panel-foot{font-size:9.5px;line-height:15px;color:var(--text-tertiary);border-top:1px solid var(--border-subtle);padding-top:9px}
+
+/* 单笔订单视角 */
+.order-layout{display:grid;grid-template-columns:minmax(0,1fr) 336px;gap:12px;align-items:start}
+.stack{display:flex;flex-direction:column;gap:12px;min-width:0}
+.fact-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.fact-item{border:1px solid var(--border-subtle);border-radius:var(--radius-inner);padding:8px 10px;background:var(--bg-subtle)}
+.fact-item span{display:block;font-size:10px;line-height:14px;color:var(--text-tertiary)}
+.fact-item b{display:block;font-size:12px;line-height:18px;font-weight:600;color:var(--text-primary);margin-top:1px}
+.stage-list{display:flex;flex-direction:column;gap:0}
+.stage-row{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:9px;padding:8px 0;border-bottom:1px solid var(--border-subtle)}
+.stage-row:last-child{border-bottom:0}
+.stage-rail{display:flex;flex-direction:column;align-items:center;padding-top:4px}
+.stage-dot{width:8px;height:8px;border-radius:50%;background:var(--success);flex:none}
+.stage-dot.warn{background:var(--warning)}
+.stage-dot.bad{background:var(--danger)}
+.stage-dot.miss{background:transparent;border:1.5px dashed var(--text-quaternary)}
+.stage-line{width:1px;flex:1;background:var(--border);margin-top:3px}
+.stage-main{min-width:0}
+.stage-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.stage-title b{font-size:12px;line-height:17px;font-weight:600;color:var(--text-primary)}
+.stage-meta{font-size:10.5px;line-height:16px;color:var(--text-tertiary);margin-top:1px}
+.stage-time{text-align:right;font-size:10.5px;line-height:16px;color:var(--text-secondary);white-space:nowrap;font-variant-numeric:tabular-nums}
+.stage-time em{display:block;font-style:normal;font-size:10px;color:var(--text-tertiary)}
+.tabs{display:flex;align-items:center;gap:6px;padding:10px 16px;border-bottom:1px solid var(--border-subtle)}
+.tab{height:30px;padding:0 12px;border:0;border-radius:var(--radius-pill);background:var(--bg-hover);font-size:11.5px;color:var(--text-secondary);transition:background .14s,color .14s}
+.tab:hover{background:#e3e7f2;color:var(--text-primary)}
+.tab[aria-selected="true"]{background:var(--black-capsule);color:#fff;font-weight:600}
+.table{width:100%;border-collapse:collapse;font-size:11px}
+.table th{text-align:left;font-weight:600;color:var(--text-tertiary);padding:8px 9px;border-bottom:1px solid var(--border-soft,var(--border-subtle));white-space:nowrap;font-size:10.5px}
+.table td{padding:8px 9px;border-bottom:1px solid var(--border-subtle);color:var(--text-secondary);vertical-align:top}
+.table tr:last-child td{border-bottom:0}
+.table .mono{font-size:10.5px}
+.rel-row{display:flex;align-items:flex-start;gap:7px;padding:8px 0;border-bottom:1px solid var(--border-subtle)}
+.rel-row:last-child{border-bottom:0}
+.rel-main{flex:1;min-width:0}
+.rel-main b{display:block;font-size:11.5px;line-height:17px;font-weight:600;color:var(--text-primary)}
+.rel-main span{display:block;font-size:10.5px;line-height:16px;color:var(--text-tertiary);margin-top:1px}
+.rel-main .chip{display:inline-flex;font-size:10.5px;line-height:15px;margin-top:3px}
+.rel-tag{display:flex !important;align-items:center;gap:6px}
+.rel-tag em{font-style:normal;font-size:10px;color:var(--text-tertiary)}
+.rel-actions{display:flex;flex-direction:column;gap:3px;align-items:flex-end;flex:none}
+.rel-actions .btn-link{font-size:10.5px}
+.empty-note{font-size:11px;line-height:17px;color:var(--text-tertiary);padding:7px 0}
+.trace-link-row{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border-subtle);border-radius:var(--radius-inner);background:var(--bg-subtle);margin-bottom:6px;width:100%;text-align:left;color:inherit;transition:border-color .14s,background .14s}
+.trace-link-row:hover{border-color:var(--accent-border);background:var(--accent-soft)}
+.trace-link-row .tid{font-family:var(--mono);font-size:10px;color:var(--text-secondary)}
+.trace-link-row .op{flex:1;min-width:0;font-size:11.5px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trace-link-row .meta{font-size:10.5px;color:var(--text-tertiary);white-space:nowrap}
+details.ref{border:1px solid var(--border-subtle);border-radius:var(--radius-inner);padding:0;background:var(--bg-subtle)}
+details.ref summary{cursor:pointer;padding:9px 11px;font-size:11.5px;color:var(--text-secondary);font-weight:600;list-style:none}
+details.ref summary::-webkit-details-marker{display:none}
+details.ref .ref-body{padding:0 11px 11px;font-size:11px;line-height:17px;color:var(--text-tertiary)}
+.foot-note{display:flex;align-items:flex-start;gap:8px;padding:9px 12px;border-radius:14px;border:1px solid var(--border-subtle);background:var(--bg-surface);box-shadow:var(--shadow-soft);font-size:11px;line-height:17px;color:var(--text-tertiary)}
+.foot-note .ico{width:13px;height:13px;margin-top:2px;color:var(--primary)}
+.foot-note b{color:var(--text-secondary);font-weight:600}
+
+/* 抽屉 */
+.drawer-mask{position:fixed;inset:0;z-index:60;background:var(--mask)}
+.drawer{position:fixed;top:0;right:0;height:100vh;width:min(760px,94vw);z-index:65;display:flex;flex-direction:column;background:var(--bg-surface);border-left:1px solid var(--border-subtle);border-radius:20px 0 0 20px;box-shadow:var(--shadow-float)}
+.drawer-head{display:flex;align-items:flex-start;gap:12px;padding:16px 20px 14px;border-bottom:1px solid var(--border-subtle);flex:none}
+.drawer-head-main{flex:1;min-width:0}
+.drawer-head h2{font-size:16px;line-height:23px;font-weight:700;color:var(--text-primary)}
+.drawer-head p{margin-top:3px;font-size:11px;line-height:17px;color:var(--text-tertiary);font-family:var(--mono);word-break:break-all}
+.drawer-close{width:30px;height:30px;border-radius:50%;border:0;background:var(--bg-hover);color:var(--text-secondary);display:grid;place-items:center;flex:none}
+.drawer-close:hover{background:#e3e7f2;color:var(--text-primary)}
+.drawer-body{flex:1;overflow:auto;padding:14px 20px 18px;display:flex;flex-direction:column;gap:12px}
+.drawer-foot{flex:none;display:flex;align-items:center;gap:10px;padding:10px 20px;border-top:1px solid var(--border-subtle);background:var(--bg-subtle);font-size:11px;color:var(--text-tertiary);border-radius:0 0 0 20px}
+.wf-row{display:grid;grid-template-columns:190px minmax(0,1fr) 74px;gap:8px;align-items:center;padding:5px 0;font-size:11px}
+.wf-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary)}
+.wf-track{position:relative;height:14px;border-radius:999px;background:var(--bg-hover)}
+.wf-bar{position:absolute;top:2px;height:10px;border-radius:999px;background:var(--accent-2)}
+.wf-bar.warn{background:var(--gr-yellow)}
+.wf-bar.bad{background:var(--danger)}
+.wf-dur{text-align:right;font-variant-numeric:tabular-nums;color:var(--text-tertiary);font-size:10.5px;white-space:nowrap}
+.toast-root{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:95;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+.toast{display:flex;align-items:center;gap:8px;padding:10px 16px;border-radius:var(--radius-pill);background:var(--black-capsule);color:#fff;box-shadow:var(--shadow-float);font-size:12px;line-height:18px;max-width:min(620px,90vw)}
+
+@media (max-width:1080px){
+  .app{grid-template-columns:78px minmax(0,1fr)}
+  .brand{padding:16px 12px;justify-content:center}
+  .brand-copy,.nav-item span,.nav-label,.side-foot{display:none}
+  .nav-item{justify-content:center;padding:10px}
+  .svc-layout,.order-layout{grid-template-columns:1fr}
+  .page{padding:12px 16px 24px}
+}
+
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2.8l2.3 6.4 6.4 2.5-6.4 2.5L12 20.7l-2.3-6.5L3.3 11.7l6.4-2.5L12 2.8Z"/><path d="M19 3.5v4M17 5.5h4"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.2 2.9 18.9a1 1 0 0 0 .9 1.5h16.4a1 1 0 0 0 .9-1.5L12 3.2Z"/><path d="M12 9v4.5"/><path d="M12 16.7h.01"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2.8v3M15 2.8v3M9 18.2v3M15 18.2v3M2.8 9h3M2.8 15h3M18.2 9h3M18.2 15h3"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2.8 12h4.1l2.2-6.3 4.6 12.6 2.2-6.3h5.3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16.2 16.2 4.3 4.3"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3.5 8.5 4.5L12 12.5 3.5 8 12 3.5Z"/><path d="m3.5 12 8.5 4.5 8.5-4.5M3.5 16l8.5 4.5 8.5-4.5"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.8h.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M5.5 5.5l13 13M18.5 5.5l-13 13"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 8.2A7 7 0 0 1 18.5 7M17.9 15.8A7 7 0 0 1 5.5 17"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.2v5l3.2 1.9"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5 10-11"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="side" aria-label="MallOps 导航">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><use href="#i-spark"/></svg></div>
+      <div class="brand-copy"><b>mall-admin-web</b><span>MallOps 智能运维后台</span></div>
+    </div>
+    <nav class="side-nav" aria-label="MallOps 页面">
+      <div class="nav-label">MallOps 智能运维</div>
+      <button class="nav-item" type="button" data-nav="dashboard"><svg class="ico" aria-hidden="true"><use href="#i-grid"/></svg><span>运维总览</span></button>
+      <button class="nav-item" type="button" data-nav="incidents"><svg class="ico" aria-hidden="true"><use href="#i-alert"/></svg><span>异常事件中心</span></button>
+      <button class="nav-item" type="button" data-nav="diagnosis"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg><span>Agent 诊断平台</span></button>
+      <button class="nav-item" type="button" data-nav="repairs"><svg class="ico" aria-hidden="true"><use href="#i-wrench"/></svg><span>修复审批与执行中心</span></button>
+      <button class="nav-item" type="button" data-nav="trace" aria-current="page"><svg class="ico" aria-hidden="true"><use href="#i-pulse"/></svg><span>交易链路与运行记录</span></button>
+    </nav>
+    <div class="side-foot">
+      <div class="side-card">
+        <b><span class="dot"></span>展示原型 · 示例数据</b>
+        <p>用于审阅「交易链路与运行记录」的分层、文案与 GRMEB 浅色主题；数据为演示读数，不代表真实结论。</p>
+      </div>
+    </div>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      <div class="crumb">
+        <span class="crumb-root"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg><span>MallOps</span></span>
+        <span class="sep">/</span>
+        <strong id="crumb-title">交易链路与运行记录</strong>
+      </div>
+      <div class="topbar-spacer"></div>
+      <div class="topbar-right">
+        <span class="demo-badge"><span class="dot"></span>展示原型 · 示例数据 · GRMEB 浅色</span>
+        <div class="admin"><span class="avatar" aria-hidden="true">管</span><span>平台管理员</span></div>
+      </div>
+    </header>
+    <main id="view" class="view" tabindex="-1"></main>
+  </div>
+</div>
+<div id="overlay-root"></div>
+<div id="toast-root" class="toast-root" role="status" aria-live="polite"></div>
+
+<script>
+/* ============================================================
+   演示数据（示例读数；字段形状沿用现有读口与 08 冻结契约）
+   ============================================================ */
+const state = {
+  view: 'platform',       // platform | order
+  win: '1h',
+  service: 'portal',
+  zoom: 1,
+  orderTab: 'messages',
+  hint: '',
+  drawer: null,           // { kind:'trace', traceId, from }
+  searchValue: ''
+};
+
+const WINDOWS = { '15m': '15 分钟', '1h': '1 小时', '6h': '6 小时', '24h': '24 小时' };
+
+const SERVICES = {
+  gateway: { id: 'gateway', name: '网关', code: 'mall-gateway', tone: 'ok', calls: 155, errPct: '1.94%', errCount: 3, p99: 157, p50: 7, p90: 40, bars: [7,9,10,8,9,7,11,10,9,8,9,16], errs: [0,0,0,0,0,0,0,5,0,0,0,12], pos: { left: 28, top: 176, width: 174 }, deps: [{ dir: '下游', name: '门户 mall-portal', ms: '93 毫秒 · 32 次' }, { dir: '下游', name: '管理后台 mall-admin', ms: '7 毫秒 · 62 次' }, { dir: '下游', name: '搜索 mall-search', ms: '4 毫秒 · 12 次' }] },
+  portal: { id: 'portal', name: '门户', code: 'mall-portal', tone: 'warn', calls: 32, errPct: '0.00%', errCount: 0, p99: 800, p50: 9, p90: 155, bars: [2,2,3,2,3,2,3,2,2,3,2,6], errs: [0,0,0,0,0,0,0,0,0,0,0,0], pos: { left: 418, top: 46, width: 196 }, deps: [{ dir: '上游', name: '网关 mall-gateway', ms: '93 毫秒 · 32 次' }] },
+  admin: { id: 'admin', name: '管理后台', code: 'mall-admin', tone: 'warn', calls: 62, errPct: '0.00%', errCount: 0, p99: 1038, p50: 5, p90: 24, bars: [3,4,5,4,5,3,5,6,4,5,4,9], errs: [0,0,0,0,0,0,0,0,0,0,0,0], pos: { left: 418, top: 166, width: 196 }, deps: [{ dir: '上游', name: '网关 mall-gateway', ms: '7 毫秒 · 62 次' }] },
+  search: { id: 'search', name: '搜索', code: 'mall-search', tone: 'ok', calls: 12, errPct: '0.00%', errCount: 0, p99: 88, p50: 4, p90: 21, bars: [1,1,1,1,1,1,1,1,1,1,1,1], errs: [0,0,0,0,0,0,0,0,0,0,0,0], pos: { left: 418, top: 286, width: 196 }, deps: [{ dir: '上游', name: '网关 mall-gateway', ms: '4 毫秒 · 12 次' }] }
+};
+
+const SVC_ORDER = ['gateway', 'portal', 'admin', 'search'];
+
+const SAMPLE_TRACES = {
+  portal: [
+    { traceId: '7a1c1d2e3f4a5b6c7d8e9f0a1b2c3d4e', at: '12:02:41', op: 'GET /order/detail', dur: '800 毫秒', ms: 800, spans: 6, error: true },
+    { traceId: '1f2e3d4c5b6a79887766554433221100', at: '12:01:58', op: 'POST /cart/add', dur: '34 毫秒', ms: 34, spans: 4, error: false },
+    { traceId: '4b3a2c1d0e9f8a7b6c5d4e3f2a1b0c9d', at: '11:59:12', op: 'GET /product/detail', dur: '112 毫秒', ms: 112, spans: 5, error: false }
+  ],
+  gateway: [
+    { traceId: '9c8b7a6d5e4f3a2b1c0d9e8f7a6b5c4d', at: '12:03:10', op: 'POST /order/create', dur: '143 毫秒', ms: 143, spans: 7, error: true }
+  ],
+  admin: [
+    { traceId: '2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f70', at: '12:00:35', op: 'POST /order/delivery', dur: '1.04 秒', ms: 1038, spans: 5, error: false }
+  ],
+  search: [
+    { traceId: '5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b', at: '11:58:47', op: 'GET /esProduct/search', dur: '88 毫秒', ms: 88, spans: 3, error: false }
+  ]
+};
+
+const SPANS = {
+  '7a1c1d2e3f4a5b6c7d8e9f0a1b2c3d4e': [
+    { name: 'GET /order/detail', offset: 0, dur: 800, warn: true },
+    { name: 'mall-gateway 转发', offset: 3, dur: 792 },
+    { name: 'mall-portal 控制器', offset: 8, dur: 786 },
+    { name: '查询订单主表', offset: 12, dur: 18 },
+    { name: '查询支付流水', offset: 35, dur: 42 },
+    { name: '组装响应（慢）', offset: 82, dur: 706, warn: true }
+  ],
+  '1f2e3d4c5b6a79887766554433221100': [
+    { name: 'POST /cart/add', offset: 0, dur: 34 },
+    { name: 'mall-gateway 转发', offset: 2, dur: 31 },
+    { name: 'mall-portal 控制器', offset: 5, dur: 27 },
+    { name: '写入 Redis 购物车', offset: 9, dur: 11 }
+  ],
+  '7d2c4b6a8e0f1a3b5c7d9e1f3a5b7c9d': [
+    { name: 'POST /order/create', offset: 0, dur: 143, err: true },
+    { name: 'mall-gateway 转发', offset: 2, dur: 139 },
+    { name: 'mall-portal 创建订单', offset: 6, dur: 131 },
+    { name: '锁定库存', offset: 12, dur: 18 },
+    { name: '扣减优惠券', offset: 33, dur: 21, warn: true }
+  ]
+};
+
+const ORDER = {
+  sn: 'ORD-20261222-0183',
+  id: 10083,
+  status: '已支付待发货',
+  payType: '支付宝',
+  amount: '199.00',
+  createdAt: '2026-12-22 12:03:41',
+  paidAt: '2026-12-22 12:03:58',
+  sourceIncident: 'INC-20261222-0041',
+  factsSrc: '读口 /ops/observability/orders/{orderId}/timeline 的 order 字段',
+  stages: [
+    { code: 'submit', label: '下单提交', occurred: '12:03:41', observed: '12:03:41', state: '成功', tone: 'ok', source: 'order-submit', ev: 'evt-9001', dur: '0.42 秒' },
+    { code: 'stock_reserve', label: '库存预占', occurred: '12:03:41', observed: '12:03:41', state: '成功', tone: 'ok', source: 'order-submit', ev: 'evt-9002', dur: '0.11 秒' },
+    { code: 'payment_request', label: '支付请求', occurred: '12:03:43', observed: '12:03:43', state: '成功', tone: 'ok', source: 'pay-request', ev: 'evt-9007', dur: '1.24 秒' },
+    { code: 'payment_callback', label: '支付回调', occurred: '12:03:58', observed: '12:03:58', state: '成功', tone: 'ok', source: 'pay-callback', ev: 'evt-9011', dur: '0.09 秒' },
+    { code: 'payment_posted', label: '支付入账', occurred: '12:03:58', observed: '12:03:58', state: '成功', tone: 'ok', source: 'alipay-notify', ev: 'evt-9012', dur: '0.15 秒' },
+    { code: 'message_publish', label: '消息发布', occurred: '12:03:58', observed: '12:03:59', state: '成功', tone: 'ok', source: 'producer', ev: 'evt-9015', dur: '0.21 秒' },
+    { code: 'message_consume', label: '消息消费', occurred: '12:04:00', observed: '12:04:31', state: '失败', tone: 'bad', source: 'consumer', ev: 'evt-9021', dur: '30.01 秒' },
+    { code: 'ship', label: '发货', occurred: null, observed: null, state: '未观测到', tone: 'miss', source: '—', ev: '—', dur: '—' }
+  ],
+  messages: [
+    { stage: 'publish', queue: 'order.create.queue', state: '未确认', tone: 'warn', attempt: '1', at: '12:03:58' },
+    { stage: 'consume', queue: 'order.create.queue', state: '失败', tone: 'bad', attempt: '1', at: '12:04:00' },
+    { stage: 'consume', queue: 'order.create.queue', state: '失败', tone: 'bad', attempt: '2', at: '12:04:05' },
+    { stage: 'consume', queue: 'order.create.queue', state: '失败', tone: 'bad', attempt: '3', at: '12:04:10' },
+    { stage: 'consume', queue: 'order.create.queue', state: '进入死信', tone: 'bad', attempt: '4', at: '12:04:31' }
+  ],
+  observations: [
+    { src: 'RabbitMQ', item: 'order.create.queue 深度', value: '128', complete: '完整', time: '12:05:00' },
+    { src: 'Redis', item: '库存预占键存在性', value: '不存在', complete: '完整', time: '12:05:02' },
+    { src: 'MySQL', item: '发货队列任务数', value: '0', complete: '部分', time: '12:05:04' }
+  ],
+  history: [
+    { at: '12:03:41', man: 'member', status: '待支付', note: '创建订单' },
+    { at: '12:03:58', man: 'alipay-notify', status: '已支付待发货', note: '支付入账（0→1）' }
+  ],
+  incidents: [
+    { no: 'INC-20261222-0041', title: '支付成功 18 分钟后订单仍未进入发货队列', state: '处理中', tone: 'amber', at: '2026-12-22 12:21:08' }
+  ],
+  executions: [
+    { id: '301', plan: '41', action: 'reconcile_order_payment', state: '已失败', tone: 'red', at: '12:32:10' }
+  ],
+  returns: [
+    { id: 'R-20261222-0007', apply: '已拒绝', refund: '无退款', at: '12:40:22' }
+  ],
+  orderTraces: [
+    { traceId: '6b27f09594bd7eb5ea185b7f2224e37c', op: 'POST /order/create', dur: '1.24 秒', spans: 24, complete: '完整' },
+    { traceId: '7a1c1d2e3f4a5b6c7d8e9f0a1b2c3d4e', op: 'GET /order/detail', dur: '800 毫秒', spans: 6, complete: '部分' }
+  ],
+  logs: '3 条关联日志（最近 12:21:08 mall-portal ERROR 发货任务未创建）'
+};
+
+/* ============================================================
+   小工具
+   ============================================================ */
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const icon = (id, cls = '') => `<svg class="ico ${cls}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+const chip = (text, tone = 'neutral') => `<span class="chip chip-${tone}">${esc(text)}</span>`;
+
+function toast(text) {
+  const root = document.getElementById('toast-root');
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = text;
+  root.appendChild(el);
+  window.setTimeout(() => el.remove(), 2400);
+}
+
+/* ============================================================
+   渲染：平台服务视角
+   ============================================================ */
+function svgBars(svc) {
+  const bars = svc.bars, errs = svc.errs;
+  const maxBar = Math.max(...bars, 1), maxErr = Math.max(...errs, 1);
+  const baseY = 72, startX = 10, barW = 12, gap = 8.5, maxH = 48;
+  const barEls = bars.map((v, i) => {
+    const h = Math.max((v / maxBar) * maxH, v ? 2 : 0);
+    const x = startX + i * (barW + gap);
+    return `<rect class="ch-bar" x="${x.toFixed(1)}" y="${(baseY - h).toFixed(1)}" width="${barW}" height="${h.toFixed(1)}" rx="4"/>`;
+  }).join('');
+  const pts = errs.map((v, i) => `${(startX + i * (barW + gap) + barW / 2).toFixed(1)},${(baseY - (v / maxErr) * 38).toFixed(1)}`).join(' ');
+  return `<svg class="chart-svg" viewBox="0 0 270 92" role="img" aria-label="每 5 分钟调用次数与错误次数">
+    <line class="ch-grid" x1="10" y1="24" x2="264" y2="24"/>
+    <line class="ch-base" x1="10" y1="${baseY}" x2="264" y2="${baseY}"/>
+    ${barEls}
+    <polyline class="ch-err" points="${pts}"/>
+    <text class="ch-axis" x="10" y="88">11:30</text>
+    <text class="ch-axis" x="122" y="88">12:00</text>
+    <text class="ch-axis" x="226" y="88">12:30</text>
+  </svg>`;
+}
+
+function svgLatency(svc) {
+  const max = Math.max(svc.p99 * 1.12, 100);
+  const mk = (base) => {
+    const f = [0.9, 0.97, 0.93, 1.02, 0.96, 1.08, 1.01, 1];
+    return f.map((k, i) => `${(16 + i * 34).toFixed(1)},${(72 - (base * k / max) * 48).toFixed(1)}`).join(' ');
+  };
+  return `<svg class="chart-svg" viewBox="0 0 270 92" role="img" aria-label="延迟趋势：50 分位、90 分位、99 分位">
+    <line class="ch-grid" x1="10" y1="16" x2="264" y2="16"/>
+    <line class="ch-base" x1="10" y1="72" x2="264" y2="72"/>
+    <polyline class="ch-p50" points="${mk(svc.p50)}"/>
+    <polyline class="ch-p90" points="${mk(svc.p90)}"/>
+    <polyline class="ch-p99" points="${mk(svc.p99)}"/>
+    <text class="ch-axis" x="10" y="88">11:30</text>
+    <text class="ch-axis" x="122" y="88">12:00</text>
+    <text class="ch-axis" x="226" y="88">12:30</text>
+  </svg>`;
+}
+
+function renderTopology() {
+  const edges = [
+    { from: 'gateway', to: 'portal', label: '93 毫秒 · 32 次', warn: true, d: 'M202 208 C 290 208, 330 80, 418 80', lx: 286, ly: 124 },
+    { from: 'gateway', to: 'admin', label: '7 毫秒 · 62 次', warn: false, d: 'M202 210 C 300 210, 330 200, 418 200', lx: 302, ly: 186 },
+    { from: 'gateway', to: 'search', label: '4 毫秒 · 12 次', warn: false, d: 'M202 214 C 290 214, 330 320, 418 320', lx: 300, ly: 296 }
+  ];
+  const nodes = SVC_ORDER.map((id) => {
+    const s = SERVICES[id];
+    const sel = state.service === id;
+    return `<button class="svc-node ${s.tone === 'warn' ? 'warn' : ''} ${sel ? 'selected' : ''}" type="button"
+      style="left:${s.pos.left}px;top:${s.pos.top}px;width:${s.pos.width}px" data-service="${id}" aria-pressed="${sel}">
+      <span class="svc-node-inner"><span class="svc-node-dot"></span><span><b>${esc(s.name)}</b><span class="mono">${esc(s.code)}</span></span></span>
+      <span class="svc-node-meta">错误率 ${esc(s.errPct)} · 99 分位 ${s.p99} 毫秒</span>
+    </button>`;
+  }).join('');
+  return `<section class="card topo-shell" aria-label="服务依赖拓扑">
+    <div class="card-head">
+      <h2>服务依赖拓扑</h2>
+      <span class="sub">近 ${WINDOWS[state.win]} · 4 个已接入服务 · 3 条调用关系</span>
+      <span class="spacer"></span>
+      <span class="pill-live idle"><span class="dot"></span>只读快照 · 每 15 秒刷新</span>
+    </div>
+    <div class="topo-wrap">
+      <div class="topo-stage" style="--z:${state.zoom}">
+        <svg class="topo-svg" viewBox="0 0 760 420" aria-hidden="true">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ch-arrow" d="M1 1 L8 5 L1 9" fill="none" stroke="var(--border-strong)" stroke-width="1.4" stroke-linecap="round"/></marker>
+            <marker id="arrWarn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="ch-arrow warn" d="M1 1 L8 5 L1 9" fill="none" stroke="var(--gr-yellow)" stroke-width="1.4" stroke-linecap="round"/></marker>
+          </defs>
+          ${edges.map((e) => `<path class="topo-edge ${e.warn ? 'warn' : ''}" d="${e.d}" marker-end="url(#${e.warn ? 'arrWarn' : 'arr'})"/>`).join('')}
+        </svg>
+        ${edges.map((e) => `<span class="edge-label ${e.warn ? 'warn' : ''}" style="left:${e.lx}px;top:${e.ly}px">${esc(e.label)}</span>`).join('')}
+        ${nodes}
+      </div>
+      <div class="topo-controls" role="group" aria-label="拓扑画布缩放">
+        <button type="button" data-zoom="out" aria-label="缩小拓扑">−</button>
+        <span class="topo-zoom">${Math.round(state.zoom * 100)}%</span>
+        <button type="button" data-zoom="in" aria-label="放大拓扑">+</button>
+        <button class="fit" type="button" data-zoom="fit">适配</button>
+      </div>
+    </div>
+    <div class="topo-legend">
+      <span class="legend-item"><i class="legend-dot" style="background:var(--success)"></i>正常</span>
+      <span class="legend-item"><i class="legend-dot" style="background:var(--warning)"></i>延迟偏高</span>
+      <span class="legend-item">调用边标签：50 分位耗时 · 调用次数</span>
+      <span class="spacer"></span>
+      <span>未接入导出的服务（如 mall-ai）不出现在拓扑里，不代表不存在</span>
+    </div>
+  </section>`;
+}
+
+function renderServicePanel() {
+  const s = SERVICES[state.service];
+  const traces = SAMPLE_TRACES[s.id] || [];
+  const warn = s.tone === 'warn';
+  return `<aside class="card svc-side" aria-label="服务详情">
+    <div class="svc-side-h">
+      <div style="flex:1;min-width:0">
+        <h2>${esc(s.name)} <span class="chip ${warn ? 'chip-amber' : 'chip-green'}">${warn ? '延迟偏高' : '正常'}</span></h2>
+        <p>${esc(s.code)} · 近 ${WINDOWS[state.win]} · 每 5 分钟采样</p>
+      </div>
+    </div>
+    <div class="svc-side-body">
+      <div class="metric-grid">
+        <div class="metric-box"><span>调用次数</span><b>${s.calls}</b><em>窗口合计</em></div>
+        <div class="metric-box"><span>错误率</span><b>${esc(s.errPct)}</b><em>${s.errCount} 次错误</em></div>
+        <div class="metric-box"><span>99 分位</span><b>${s.p99} 毫秒</b><em>最慢 1% 请求</em></div>
+      </div>
+        <div class="chart-head">最近样本链路<span class="unit">点开看调用段</span></div>
+        <div class="trace-mini-list">
+          ${traces.map((t) => `<button class="trace-mini" type="button" data-trace="${t.traceId}" data-from="platform">
+            <span class="trace-dot ${t.error ? 'err' : ''}"></span>
+            <span class="t">${esc(t.at)}</span>
+            <span class="op">${esc(t.op)}</span>
+            <span class="d">${esc(t.dur)}</span>
+          </button>`).join('')}
+        </div>
+      </div>
+      <div>
+        <div class="chart-head">请求与错误<span class="unit">每 5 分钟一个点</span></div>
+        <div class="chart-box">${svgBars(s)}<div class="chart-note">蓝色柱为调用次数，红色折线为错误次数；没有调用数据的时段留空，不按 0 补齐。</div></div>
+      </div>
+      <div>
+        <div class="chart-head">延迟趋势<span class="unit">单位：毫秒</span></div>
+        <div class="chart-box">${svgLatency(s)}<div class="chart-note">50 分位 ${s.p50} 毫秒 · 90 分位 ${s.p90} 毫秒 · 99 分位 ${s.p99} 毫秒。</div></div>
+      </div>
+      <div>
+        <div class="chart-head">依赖关系</div>
+        <div class="dep-list">
+          ${s.deps.map((d) => `<div class="dep-row">${icon('arrow-right')}<span>${esc(d.dir)} · ${esc(d.name)}</span><span class="ms">${esc(d.ms)}</span></div>`).join('')}
+        </div>
+      </div>
+      <div class="panel-foot">扫描 155 条 trace · 覆盖 4 个服务 · 未触发截断<br/>来源：Zipkin 调用链（开发期观测，不作审计留痕）</div>
+    </div>
+  </aside>`;
+}
+
+function renderPlatformView() {
+  return `
+    <div class="src-note">${icon('info')}<div><b>平台服务视角</b>：看已接入服务的调用链健康。数据来自 Zipkin 调用链（采样 100%，仅覆盖已接入导出的 Java 服务：网关、门户、管理后台、搜索；mall-ai 未纳入导出），指标由同一窗口内的 span 聚合；<b>开发期观测，不作审计留痕</b>。</div></div>
+    <div class="toolbar" role="group" aria-label="时间窗与服务筛选">
+      <div class="time-pills" role="group" aria-label="时间窗">
+        ${Object.entries(WINDOWS).map(([k, v]) => `<button class="time-pill" type="button" data-win="${k}" aria-pressed="${state.win === k}">${v}</button>`).join('')}
+      </div>
+      <label class="svc-pick">服务
+        <select class="select" data-role="service-pick">
+          ${SVC_ORDER.map((id) => `<option value="${id}" ${state.service === id ? 'selected' : ''}>${esc(SERVICES[id].name)} ${esc(SERVICES[id].code)}</option>`).join('')}
+        </select>
+      </label>
+      <button class="btn btn-sm" type="button" data-act="refresh">${icon('refresh')}刷新</button>
+      <span class="toolbar-note">异常按页面阈值标注：错误率 &gt; 5% 或 99 分位 &gt; 500 毫秒（不是根因结论）</span>
+    </div>
+    <div class="svc-layout">
+      ${renderTopology()}
+      ${renderServicePanel()}
+    </div>
+    <div class="foot-note">${icon('info')}<div>本页只展示观测事实与只读跳转；<b>根因候选、置信度、诊断任务、假设裁决与审批执行动作</b>请到 Agent 诊断平台或修复审批与执行中心查看。搜索到订单时，按订单查看单笔运行记录；未接入的服务不在拓扑里，不代表不存在。</div></div>`;
+}
+
+/* ============================================================
+   渲染：单笔订单运行记录
+   ============================================================ */
+function renderOrderDetails() {
+  const tab = state.orderTab;
+  if (tab === 'messages') {
+    return `<table class="table"><thead><tr><th>阶段</th><th>队列</th><th>结果</th><th>第几次</th><th>时间</th></tr></thead><tbody>
+      ${ORDER.messages.map((m) => `<tr><td>${m.stage === 'publish' ? '发布' : '消费'}</td><td class="mono">${esc(m.queue)}</td><td>${chip(m.state, m.tone === 'warn' ? 'amber' : 'red')}</td><td>${esc(m.attempt)}</td><td>${esc(m.at)}</td></tr>`).join('')}
+    </tbody></table>
+    <div class="empty-note">发布返回成功不等于通道已确认；未观察到确认时如实显示「未确认」，不读成成功。</div>`;
+  }
+  if (tab === 'observations') {
+    return `<table class="table"><thead><tr><th>来源</th><th>观察项</th><th>读数</th><th>完整度</th><th>采集时间</th></tr></thead><tbody>
+      ${ORDER.observations.map((o) => `<tr><td>${esc(o.src)}</td><td>${esc(o.item)}</td><td><b>${esc(o.value)}</b></td><td>${chip(o.complete, o.complete === '完整' ? 'green' : 'amber')}</td><td>${esc(o.time)}</td></tr>`).join('')}
+    </tbody></table>
+    <div class="empty-note">观察快照的「完整」才有资格当健康结论；「部分」只说明读数不完整，不据此判断正常。</div>`;
+  }
+  return `<table class="table"><thead><tr><th>时间</th><th>操作人</th><th>订单状态</th><th>备注</th></tr></thead><tbody>
+    ${ORDER.history.map((h) => `<tr><td>${esc(h.at)}</td><td class="mono">${esc(h.man)}</td><td>${esc(h.status)}</td><td>${esc(h.note)}</td></tr>`).join('')}
+  </tbody></table>
+  <div class="empty-note">订单操作历史只回后端记录的状态迁移，不推断未记录的操作。</div>`;
+}
+
+const ORDER_TABS = [
+  { key: 'messages', label: '消息逐次尝试', src: '来源：消息尝试读口 /ops/observability/messages' },
+  { key: 'observations', label: '中间件观察快照', src: '来源：观察快照读口 /ops/observability/observations' },
+  { key: 'history', label: '订单操作历史', src: '来源：订单时间线读口的 history 字段' }
+];
+
+function renderOrderView() {
+  const curTab = ORDER_TABS.find((t) => t.key === state.orderTab) || ORDER_TABS[0];
+  return `
+    <div class="ctx-bar">
+      <span class="ctx-label">当前视角 · 单笔订单</span>
+      <span class="ctx-chip">${esc(ORDER.sn)}</span>
+      <span class="ctx-chip plain">订单主键 ${ORDER.id}</span>
+      <span class="ctx-chip plain">来源：异常事件 ${esc(ORDER.sourceIncident)}</span>
+      <span class="ctx-spacer"></span>
+      <button class="btn-link" type="button" data-link="incident">${icon('alert')}查看事件详情${icon('arrow-up-right')}</button>
+      <button class="btn-link" type="button" data-link="diagnosis">${icon('cpu')}到 Agent 诊断平台${icon('arrow-up-right')}</button>
+      <button class="btn-link" type="button" data-link="repairs">${icon('wrench')}到修复审批与执行中心${icon('arrow-up-right')}</button>
+    </div>
+    <div class="order-layout">
+      <div class="stack">
+        <section class="card">
+          <div class="card-head"><h2>订单事实</h2><span class="card-src">${esc(ORDER.factsSrc)}</span></div>
+          <div class="card-body">
+            <div class="fact-grid">
+              <div class="fact-item"><span>订单号</span><b class="mono">${esc(ORDER.sn)}</b></div>
+              <div class="fact-item"><span>订单状态</span><b>${esc(ORDER.status)}</b></div>
+              <div class="fact-item"><span>支付方式</span><b>${esc(ORDER.payType)}</b></div>
+              <div class="fact-item"><span>订单金额</span><b>${esc(ORDER.amount)}</b></div>
+              <div class="fact-item"><span>创建时间</span><b>${esc(ORDER.createdAt)}</b></div>
+              <div class="fact-item"><span>支付时间</span><b>${esc(ORDER.paidAt)}</b></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>业务阶段时间线</h2><span class="sub">按阶段词表顺序；缺证据的阶段如实显示「未观测到」</span><span class="card-src">来源：/ops/observability/orders/{orderId}/timeline</span></div>
+          <div class="card-body">
+            <div class="stage-list">
+              ${ORDER.stages.map((s, i) => `<div class="stage-row">
+                <div class="stage-rail"><span class="stage-dot ${s.tone === 'ok' ? '' : s.tone}"></span>${i < ORDER.stages.length - 1 ? '<span class="stage-line"></span>' : ''}</div>
+                <div class="stage-main">
+                  <div class="stage-title"><b>${esc(s.label)}</b>${chip(s.state, s.tone === 'ok' ? 'green' : s.tone === 'bad' ? 'red' : 'plain')}</div>
+                  <div class="stage-meta">来源 ${esc(s.source)} · 事件 ${esc(s.ev)} · 发生 ${esc(s.occurred || '未回传')} · 采集 ${esc(s.observed || '未回传')}</div>
+                </div>
+                <div class="stage-time">${esc(s.occurred || '—')}<em>耗时 ${esc(s.dur)}</em></div>
+              </div>`).join('')}
+            </div>
+            <div class="empty-note">耗时缺一端或时间倒挂时显示「—」，不补 0；阶段词表来自后端阶段注册表，页面不另造阶段。</div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="tabs" role="tablist" aria-label="运行细节">
+            ${ORDER_TABS.map((t) => `<button class="tab" type="button" role="tab" data-order-tab="${t.key}" aria-selected="${state.orderTab === t.key}">${t.label}</button>`).join('')}
+          </div>
+          <div class="card-body">
+            <div class="chart-head" style="font-weight:400;color:var(--text-tertiary);margin-bottom:6px">${esc(curTab.src)}</div>
+            ${renderOrderDetails()}
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>关联链路与日志</h2><span class="sub">点开链路看调用段瀑布</span><span class="card-src">来源：订单关联 trace 读口与集中日志读口</span></div>
+          <div class="card-body">
+            ${ORDER.orderTraces.map((t) => `<button class="trace-link-row" type="button" data-trace="${t.traceId}" data-from="order">
+              <span class="trace-dot ${t.complete === '完整' ? '' : 'err'}"></span>
+              <span class="tid">${esc(t.traceId.slice(0, 12))}…</span>
+              <span class="op">${esc(t.op)}</span>
+              <span class="meta">${t.spans} 个调用段 · ${esc(t.dur)} · ${esc(t.complete)}</span>
+              ${icon('arrow-up-right')}
+            </button>`).join('')}
+            <div class="empty-note">${esc(ORDER.logs)} · <a href="#" data-link="logs">打开关联日志页签（只读）→</a></div>
+          </div>
+        </section>
+      </div>
+
+      <div class="stack">
+        <section class="card">
+          <div class="card-head"><h2>关联异常事件</h2><span class="card-src">来源：订单时间线 incidents 字段</span></div>
+          <div class="card-body">
+            ${ORDER.incidents.map((it) => `<div class="rel-row">
+              <div class="rel-main"><b>${esc(it.no)}</b><span>${esc(it.title)}</span><span class="rel-tag">${chip(it.state, it.tone)}<em>检测 ${esc(it.at)}</em></span></div>
+              <div class="rel-actions">
+                <button class="btn-link" type="button" data-link="incident">事件详情${icon('arrow-up-right')}</button>
+                <button class="btn-link" type="button" data-link="diagnosis">诊断平台${icon('arrow-up-right')}</button>
+              </div>
+            </div>`).join('')}
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>修复执行记录</h2><span class="card-src">来源：订单时间线 executions 字段</span></div>
+          <div class="card-body">
+            ${ORDER.executions.map((e) => `<div class="rel-row">
+              <div class="rel-main"><b class="mono">${esc(e.action)}</b><span>计划 #${esc(e.plan)} · 执行 ${esc(e.id)} · 完成 ${esc(e.at)}</span><span>${chip(e.state, e.tone)}</span></div>
+              <div class="rel-actions"><button class="btn-link" type="button" data-link="repairs">修复中心${icon('arrow-up-right')}</button></div>
+            </div>`).join('')}
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>售后与退款申请</h2><span class="card-src">来源：订单时间线 returns 字段</span></div>
+          <div class="card-body">
+            ${ORDER.returns.map((r) => `<div class="rel-row">
+              <div class="rel-main"><b class="mono">${esc(r.id)}</b><span>售后申请：${esc(r.apply)} · 退款状态：${esc(r.refund)}</span><span>处理时间 ${esc(r.at)}</span></div>
+            </div>`).join('')}
+            <div class="empty-note">申请状态与退款状态是两套取值，分开展示，不混为一个结论。</div>
+          </div>
+        </section>
+
+        <details class="ref">
+          <summary>参考：支付通道档位（不属于本单）</summary>
+          <div class="ref-body">支付与退款通道的当前生效档位（只读参考，按通道开关决定退款通道）。原型中折叠保留，不占主位。</div>
+        </details>
+      </div>
+    </div>
+    <div class="foot-note">${icon('info')}<div><b>本页只展示观测事实与只读跳转</b>；根因、置信度、诊断任务、假设裁决与审批执行动作，请到 Agent 诊断平台或修复审批与执行中心查看。本页不发起诊断、不建计划、不审批、不执行。</div></div>`;
+}
+
+/* ============================================================
+   渲染：链路详情抽屉（派生时间视图）
+   ============================================================ */
+const TRACE_META = {
+  '7a1c1d2e3f4a5b6c7d8e9f0a1b2c3d4e': { start: '2026-12-22 12:02:41.120', total: '800 毫秒', spans: 6, status: '含慢调用', warn: true },
+  '1f2e3d4c5b6a79887766554433221100': { start: '2026-12-22 12:01:58.400', total: '34 毫秒', spans: 4, status: '正常' },
+  '6b27f09594bd7eb5ea185b7f2224e37c': { start: '2026-12-22 12:03:41.020', total: '1.24 秒', spans: 24, status: '完整' },
+  '7d2c4b6a8e0f1a3b5c7d9e1f3a5b7c9d': { start: '2026-12-22 12:03:10.260', total: '143 毫秒', spans: 7, status: '含错误 span' }
+};
+
+function renderDrawer() {
+  const id = state.drawer.traceId;
+  const meta = TRACE_META[id] || { start: '2026-12-22 12:02:41.120', total: '800 毫秒', spans: 6, status: '含慢调用', warn: true };
+  const spans = SPANS[id] || SPANS['7a1c1d2e3f4a5b6c7d8e9f0a1b2c3d4e'];
+  const maxDur = Math.max(...spans.map((s) => s.offset + s.dur), 1);
+  const backLabel = state.drawer.from === 'order' ? '返回单笔订单运行记录' : '返回平台服务视角';
+  return `<div class="drawer-mask" data-close-drawer></div>
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-head">
+      <div class="drawer-head-main">
+        <h2 id="drawer-title">链路详情</h2>
+        <p>${esc(id)}</p>
+      </div>
+      <button class="drawer-close" type="button" data-close-drawer aria-label="关闭链路详情">${icon('x')}</button>
+    </div>
+    <div class="drawer-body">
+      <div class="src-note">${icon('info')}<div><b>派生时间视图</b>：只读展示这条链路的调用段与耗时，不含诊断结论或根因判断；回到来源页面看上下文。</div></div>
+      <section class="card">
+        <div class="card-head"><h2>链路摘要</h2><span class="card-src">来源：/ops/observability/traces/{traceId}</span></div>
+        <div class="card-body">
+          <div class="fact-grid" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+            <div class="fact-item"><span>开始时间</span><b>${esc(meta.start)}</b></div>
+            <div class="fact-item"><span>总耗时</span><b>${esc(meta.total)}</b></div>
+            <div class="fact-item"><span>调用段数</span><b>${meta.spans}</b></div>
+          </div>
+        </div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>调用段瀑布</h2><span class="sub">按开始偏移排序；条长表示耗时</span></div>
+        <div class="card-body">
+          ${spans.map((s) => `<div class="wf-row">
+            <span class="wf-name" title="${esc(s.name)}">${esc(s.name)}</span>
+            <span class="wf-track"><span class="wf-bar ${s.err ? 'bad' : s.warn ? 'warn' : ''}" style="left:${(s.offset / maxDur * 100).toFixed(1)}%;width:${Math.max(s.dur / maxDur * 100, 2).toFixed(1)}%"></span></span>
+            <span class="wf-dur">${s.dur} 毫秒</span>
+          </div>`).join('')}
+          <div class="empty-note">耗时与偏移按 span 起止时间计算；坏 span 标红，不据此推断根因。</div>
+        </div>
+      </section>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn-link" type="button" data-close-drawer>${icon('arrow-right')}${backLabel}</button>
+      <span>${state.drawer.from === 'order' ? '来源：单笔订单 ' + esc(ORDER.sn) : '来源：平台服务视角 · ' + esc(SERVICES[state.service].name)}</span>
+    </div>
+  </aside>`;
+}
+
+/* ============================================================
+   总装与交互
+   ============================================================ */
+function render() {
+  const view = document.getElementById('view');
+  const head = `
+    <header class="page-head">
+      <div>
+        <h1>交易链路与运行记录</h1>
+        <p>只读观测面：默认看已接入服务的调用链健康，搜到订单时看单笔运行记录；异常时跳转事件中心或诊断平台，本页不做判断与操作。</p>
+      </div>
+      <div class="page-head-actions">
+        <form class="search-wrap" id="searchForm" novalidate>
+          <div class="search-box">${icon('search')}<input class="input" id="searchInput" type="search" autocomplete="off" placeholder="输入订单号，或 16/32 位链路 ID" aria-label="输入订单号或链路 ID" value="${esc(state.searchValue)}"></div>
+          <button class="btn btn-primary" type="submit">查看运行记录</button>
+        </form>
+      </div>
+    </header>
+    ${state.hint ? `<div class="hint" role="status">${esc(state.hint)}</div>` : ''}
+    <div class="view-switch" role="tablist" aria-label="页面视角">
+      <button type="button" role="tab" data-view="platform" aria-selected="${state.view === 'platform'}">平台服务视角</button>
+      <button type="button" role="tab" data-view="order" aria-selected="${state.view === 'order'}">单笔订单运行记录</button>
+    </div>`;
+  const ctxPlatform = `<div class="ctx-bar">
+      <span class="ctx-label">当前视角 · 平台服务视角</span>
+      <span class="ctx-chip plain">近 ${WINDOWS[state.win]}</span>
+      <span class="ctx-chip plain">已接入 4 个服务</span>
+      <span class="ctx-spacer"></span>
+      <button class="btn-link" type="button" data-link="incidents">${icon('alert')}到异常事件中心${icon('arrow-up-right')}</button>
+      <button class="btn-link" type="button" data-link="diagnosis">${icon('cpu')}到 Agent 诊断平台${icon('arrow-up-right')}</button>
+    </div>`;
+  view.innerHTML = `<div class="page">${head}${state.view === 'platform' ? ctxPlatform + renderPlatformView() : renderOrderView()}</div>`;
+  const overlay = document.getElementById('overlay-root');
+  overlay.innerHTML = state.drawer ? renderDrawer() : '';
+  bind();
+}
+
+function bind() {
+  const view = document.getElementById('view');
+  view.querySelectorAll('[data-view]').forEach((btn) => btn.addEventListener('click', () => {
+    state.view = btn.dataset.view;
+    state.hint = '';
+    render();
+  }));
+  view.querySelectorAll('[data-win]').forEach((btn) => btn.addEventListener('click', () => {
+    state.win = btn.dataset.win;
+    render();
+  }));
+  view.querySelectorAll('[data-service]').forEach((btn) => btn.addEventListener('click', () => {
+    state.service = btn.dataset.service;
+    render();
+  }));
+  const pick = view.querySelector('[data-role="service-pick"]');
+  if (pick) pick.addEventListener('change', (e) => { state.service = e.target.value; render(); });
+  view.querySelectorAll('[data-zoom]').forEach((btn) => btn.addEventListener('click', () => {
+    const act = btn.dataset.zoom;
+    if (act === 'in') state.zoom = Math.min(1.4, +(state.zoom + 0.1).toFixed(2));
+    else if (act === 'out') state.zoom = Math.max(0.7, +(state.zoom - 0.1).toFixed(2));
+    else state.zoom = 1;
+    render();
+  }));
+  view.querySelectorAll('[data-order-tab]').forEach((btn) => btn.addEventListener('click', () => {
+    state.orderTab = btn.dataset.orderTab;
+    render();
+  }));
+  view.querySelectorAll('[data-trace]').forEach((btn) => btn.addEventListener('click', () => {
+    state.drawer = { traceId: btn.dataset.trace, from: btn.dataset.from };
+    render();
+  }));
+  view.querySelectorAll('[data-link]').forEach((btn) => btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    const map = { incident: '事件详情', incidents: '异常事件中心', diagnosis: 'Agent 诊断平台', repairs: '修复审批与执行中心', logs: '关联日志页签' };
+    toast(`原型示意：跳转到「${map[btn.dataset.link] || btn.dataset.link}」（只读链接）`);
+  }));
+  view.querySelectorAll('[data-act="refresh"]').forEach((btn) => btn.addEventListener('click', () => {
+    toast('原型示意：重新拉取拓扑、指标与最近样本链路');
+  }));
+  const form = document.getElementById('searchForm');
+  if (form) form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = (document.getElementById('searchInput').value || '').trim();
+    state.searchValue = val;
+    state.hint = '';
+    if (!val) { state.hint = '请输入订单号，或 16/32 位链路 ID'; render(); return; }
+    if (/^[0-9a-f]{16}([0-9a-f]{16})?$/i.test(val)) {
+      state.drawer = { traceId: val, from: state.view === 'order' ? 'order' : 'platform' };
+      render(); return;
+    }
+    state.view = 'order';
+    state.orderTab = 'messages';
+    state.hint = val === ORDER.sn ? '' : `原型仅演示示例订单 ${ORDER.sn}（真实实现：任意非空输入都走订单号解析，解析不到会如实显示未匹配）`;
+    render();
+  });
+  const overlay = document.getElementById('overlay-root');
+  overlay.querySelectorAll('[data-close-drawer]').forEach((el) => el.addEventListener('click', () => {
+    state.drawer = null;
+    render();
+  }));
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.drawer) { state.drawer = null; render(); }
+});
+document.querySelectorAll('[data-nav]').forEach((btn) => btn.addEventListener('click', () => {
+  if (btn.dataset.nav !== 'trace') toast('本展示原型只包含「交易链路与运行记录」一页');
+}));
+
+/* 支持直接打开指定状态：?view=order&tab=messages 、?drawer=<traceId>&from=order */
+(function initFromLocation() {
+  try {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('view') === 'order') state.view = 'order';
+    if (q.get('tab')) state.orderTab = q.get('tab');
+    if (q.get('service') && SERVICES[q.get('service')]) state.service = q.get('service');
+    if (q.get('drawer')) state.drawer = { traceId: q.get('drawer'), from: q.get('from') === 'order' ? 'order' : 'platform' };
+    if (q.get('view') === 'order' && q.get('from') === 'order') state.drawer && (state.drawer.from = 'order');
+  } catch (e) { /* 忽略非法查询 */ }
+})();
+render();
+</script>
+</body>
+</html>
