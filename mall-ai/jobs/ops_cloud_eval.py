@@ -25,9 +25,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent           # mall-ai/jobs
 AI = HERE.parent                                  # mall-ai
 ROOT = AI.parent                                  # mall-dev
-# 样本真源仍在仓外评测集（只读）；报告默认写回 mall-ai/bench/out/cloud/（已 gitignore）
+# 样本真源仍在仓外评测集（只读）；报告默认写回 mall-ai/bench/out/cloud/（已 gitignore）。
+# 不在导入时读 config.json：CI 临时机器没有这份仓外评测集，只有真正跑云端臂时才需要它。
 EVALSET = Path(os.environ.get("OPS_EVAL_SET", r"E:/java-agent/mall-dev-评测集"))
-CFG = json.loads((EVALSET / "config.json").read_text(encoding="utf-8"))
 sys.path.insert(0, str(AI))
 sys.path.insert(0, str(AI / "jobs"))
 os.environ.setdefault("MALL_OPS_ACTIONS_PATH", str(ROOT / "document" / "ops" / "actions.yaml"))

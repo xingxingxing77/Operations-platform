@@ -15,9 +15,9 @@ from pathlib import Path
 from app import ops_actions, ops_scenarios
 
 ROOT = Path(__file__).resolve().parents[2]
-GATEWAY = ROOT / "mall-admin/src/main/java/com/dev/mall/component/OpsRepairGateway.java"
-VERIFIER = ROOT / "mall-admin/src/main/java/com/dev/mall/component/OpsRepairVerifier.java"
-PLAN_CONTROLLER = ROOT / "mall-admin/src/main/java/com/dev/mall/controller/OpsRepairPlanController.java"
+GATEWAY = ROOT / "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairGateway.java"
+VERIFIER = ROOT / "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairVerifier.java"
+PLAN_CONTROLLER = ROOT / "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairPlanController.java"
 AI_ROUTES = ROOT / "mall-ai/app/routes_ops.py"
 
 READONLY_FLAGS = {"flag_stale_unshipped", "flag_refund_amount_mismatch",
