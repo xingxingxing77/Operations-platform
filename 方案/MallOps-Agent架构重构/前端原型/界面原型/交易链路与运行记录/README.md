@@ -1,6 +1,7 @@
-# 交易链路与运行记录 · 展示层原型（GRMEB 浅色）
+# 交易链路与运行记录 · 界面原型（GRMEB 浅色）
 
 > 2026-12-25 重做：按当日用户令「所有前端页面只应用浅色主题，深色先不考虑」与已落盘的前端规则（`mall-dev/AGENTS.md` §6、`mall-admin-web/plan1/02-设计系统.md`），把展示原型全套换成 **GRMEB 浅色主题**；上一版原型（旧灰白控制台配色，提交 `a98530bf`）作废，仅作历史参考。
+> **位置**：本目录是开发前端页面时的界面原型真源（`方案/MallOps-Agent架构重构/前端原型/界面原型/交易链路与运行记录/`）；写 `mall-admin-web/src/views/ops/trace/` 时直接在这一版结构/样式/文案上套用或修改，不要另起一套布局。总入口见 [`../README.md`](../README.md)。
 
 **结论**：这是一版「只读观测面」的分层展示原型——默认「平台服务视角」（已接入服务的依赖拓扑、服务指标、最近样本链路），搜到订单或带订单上下文进入「单笔订单运行记录」（订单事实、业务阶段时间线、消息逐次尝试、中间件观察快照、订单操作历史、关联链路与日志、关联异常事件与修复执行）；链路详情作为只读抽屉（派生时间视图）。数据为演示示例，仅审阅分层、文案与浅色视觉，不是真实读数。
 
@@ -47,6 +48,6 @@
 
 ## 说明
 
-- 本目录只服务本轮讨论的展示审阅；确认后由正式设计文档接管，**不是生产页面**。
-- 示例数据形状沿用现有读口字段（`GET /ops/observability/service-map`、`service-metrics`、`service-traces`、`orders/resolve`、`orders/{orderId}/timeline`、`messages`、`observations`、`orders/{orderId}/traces`、`traces/{traceId}`、`GET /ops/orders/{orderSn}/timeline`），文案口径沿用 [08-接口与数据契约.md](../08-接口与数据契约.md) §10 与 [10-诊断平台与修复中心能力归属边界.md](../10-诊断平台与修复中心能力归属边界.md) §2.4。
+- 本目录只服务本轮讨论的展示审阅；确认后由正式设计文档接管，**不是生产页面**。开发落地时本目录即前端页面的原型底稿（层级/分区/组件形态/文案色板），后端字段以 `08` 为准。
+- 示例数据形状沿用现有读口字段（`GET /ops/observability/service-map`、`service-metrics`、`service-traces`、`orders/resolve`、`orders/{orderId}/timeline`、`messages`、`observations`、`orders/{orderId}/traces`、`traces/{traceId}`、`GET /ops/orders/{orderSn}/timeline`），文案口径沿用 [08-接口与数据契约.md](../../08-接口与数据契约.md) §10 与 [10-诊断平台与修复中心能力归属边界.md](../../10-诊断平台与修复中心能力归属边界.md) §2.4。
 - 截图由本机无头 Chrome 对原型 HTML 截取，1440×900 浅色主题（全页图高 1640）；逐张自己读图确认，未出现深色画面。
