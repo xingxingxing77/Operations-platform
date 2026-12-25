@@ -162,3 +162,38 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
   ⇒ 判旧/判活一条命令：解开真仓 jar 后 `javap -p …/com/dev/mall/model/SmsCoupon.class | Select-String discount`（空 = 旧），或直接比 jar 的 `LastWriteTime` 与源码 mtime。
   ⇒ 纪律：**凡动过 `mall-mbg`/`mall-common`，跑任何不带 `-am` 的命令（尤其三模块合跑）之前先 install**；收口写读数时把它写进"环境"那一栏。
 - 🔴 **Docker Desktop 的 Resource Saver 在本机"挂得起、醒不来"（2026-11-11 两次现证 + 日志铁证；用户已把空闲档 600s→1800s）**：cm 容器**全停净**后引擎空闲，idle 管理器自动 pause Linux VM（第一次停净后 **15 秒**就发起，日志 `Docker Desktop is pausing...`；第二次 pause 本身挂死 57.7s 超时 `context deadline exceeded`）⇒ 此后 docker daemon（192.168.65.7:2375）报 `no route to host`、**管道在而 API 全 500**，自动唤醒路径失灵，⛔ 不会自愈，只有重启 Docker Desktop 能恢复（实测各 ~20 秒，容器零损失）。识别（与上面那条模板错区分）：`docker version --format '{{.Server.Version}}'` **空输出** + API 报 `Internal Server Error` = 真半死；那条报 `can't evaluate field Server` = 引擎健康。日志证据：`%LOCALAPPDATA%\Docker\log\host\com.docker.backend.exe.log.*` 里 grep `PauseHDL` / `pausing VM`（⚠️ 日志持续滚动，档号内容会移位，要按时间戳全档原子扫；行首不一定是时间戳，用 search 别用 match）。
+
+## 9. 代码文件归位规范（2026-12-25 立；目录分类重构后的长期规则）
+
+> 2026-12-25 已完成 `mall-admin`（327 类）与 `mall-portal`（207 类）从「按技术层大平铺」到「外层按业务域、内层保留技术分层」的重组（提交 `9b6c184a`）。**以后新增或修改代码，必须按本规范放到对应位置，不许把新文件直接扔在任意目录或恢复旧式平铺目录。**
+
+### 9.1 目标目录形状（不得倒退）
+
+- **`mall-admin`**：`com.dev.mall.admin.<业务域>.<分层>`；现有业务域：
+  `auth`（登录/管理员/角色/菜单/资源）、`product`（商品/品牌/分类/属性/SKU/索引同步）、`order`、`aftersale`、`marketing`（券/秒杀/首页推荐）、`member`、`content`（CMS/帮助/专题）、`comment`、`file`、`risk`、`ai`、`inventory`、`merchant`（下分 `account`/`product`/`order`/`aftersale`/`settlement`）、`ops`（下分 `incident`/`diagnosis`/`repair`/`observability`/`assistant`/`quality`/`workflow`/`runbook`/`common`）、`shared`（下分 `config`/`client`/`observability`/`security`/`validation`）。
+- **`mall-portal`**：`com.dev.mall.portal.<业务域>.<分层>`；现有业务域：
+  `member`、`order`、`payment`、`aftersale`、`product`、`marketing`（含秒杀）、`comment`、`home`、`ai`、`ops`、`shared`（下分 `config`/`constant`/`sms`/`util`）。
+- **每个业务域内固定分层**：`controller`、`service`、`service/impl`、`dto`、`dao`、必要时的 `config` / `channel` / `component` / `repository` / `constant` / `util`。**不允许**在 `src/main/java` 再新建 `com.dev.mall.controller`、`com.dev.mall.service`、`com.dev.mall.dto`、`com.dev.mall.dao`、`com.dev.mall.component`、`com.dev.mall.ops` 这类不带业务域前缀的平铺目录。
+- **跨业务复用件**放 `shared`（admin）/ `shared`（portal）；跨模块共享仍放 `mall-common`。**不要因为图省事把业务类塞进 `shared`**（`shared` 只放真正被多个业务域引用、且无业务语义的基础设施）。
+- **服务启动类**留在模块根包（`com.dev.mall.MallAdminApplication` / `com.dev.mall.portal.MallPortalApplication`）不动。
+
+### 9.2 新功能/新业务怎么放
+
+1. **先找已有业务域**：能归入现有域（如给营销加一个活动接口 → `mall-admin/.../admin/marketing/controller`、服务进 `marketing/service`、DTO 进 `marketing/dto`），就在该域内对应分层新增/修改；**不要新建平铺目录**。
+2. **确实需要新业务域时**：新建 `com.dev.mall.admin.<新域>` 或 `com.dev.mall.portal.<新域>` 目录（如 `com.dev.mall.admin.settlement`），域内同样分 `controller` / `service` / `service/impl` / `dto` / `dao` 子包；**新域必须先落入本文件 §9.1 清单或在本节补记一行**，并同时处理下方配套项。
+3. **新增/移动业务域时必须同步的配套**：
+   - `mall-admin/.../admin/shared/config/MyBatisConfig.java` 或 `mall-portal/.../portal/shared/config/MyBatisConfig.java` 的 `@MapperScan` 里补新域的 `dao` 包（当前是显式枚举，不是通配）；
+   - 业务域控制器自动被 `com.dev.mall.admin` / `com.dev.mall.portal` 的 springdoc `packages-to-scan` 覆盖、被 `WebLogAspect` 的新切点 `execution(public * com.dev.mall..*Controller.*(..))` 覆盖，通常无需改配置；
+   - MyBatis XML 仍放 `src/main/resources/dao/<Xxx>Dao.xml`，`namespace` 与 `resultType`/`parameterType` 改成新包全限定名；
+   - 新增 `@Component`/`@Service`/`@Mapper` 类放在业务域子包内即可被现有包扫描扫到；**不要再新建独立于业务域的“公共 component 包”**。
+   - 新增 `Ops*` 日志类/权限类沿用 `com.dev.mall.admin.ops.common` 下的既有约定（权限用 `OpsPermissionChecker` 的 `Kind.EXECUTE`/`APPROVE`，不要新资源位）。
+4. **测试放哪**：测试类跟被测主类**同包**放 `src/test/java` 对应目录（例如主类在 `com.dev.mall.admin.marketing` 下，测试放 `src/test/java/com/dev/mall/admin/marketing/...`）；IT 仍在 `src/test/java/com/dev/mall/it` 或 `com.dev.mall.admin.it` 现有位置，不新建散落的根测试。
+5. **文件命名**：沿用现有前缀约定（`Ops*` 运维、`Oms*` 订单、`Pms*` 商品、`Ums*` 会员/管理员、`Sms*` 营销、`Cms*` 内容、`Merchant*` 商家）并保持简洁业务名；一文件一顶层类。
+6. **禁止事项**：⛔ 在 `mall-admin/src/main/java/com/dev/mall/` 根或 `controller`/`service`/`dto`/`dao`/`component`/`ops` 旧平铺目录下新增文件；⛔ 把某业务域文件放进别的业务域（例如把订单类放到 `auth`）；⛔ 不迁移就把测试包写成与主类不同的旧包名。
+
+### 9.3 改动前自查（提交前必过）
+
+- 用 `find mall-admin/src/main/java -name '<新类>.java'` 核对：新文件落在对应业务域与分层目录、包声明与目录一致；没有产生新的顶层平铺 Java 文件。
+- 跑 `mvn -o test` 确认全绿（新增/改动的 `@MapperScan`、XML、切点、权限扫描类测试也包含在内）。
+- 新业务域：提交说明写清新域目录、同步的 `@MapperScan` 位置、`docs/architecture.md` 目录清单已补；不需要新表时不要动数据库。
+
