@@ -27,6 +27,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextvars import ContextVar
 
 from openai import AsyncOpenAI
+import httpx
 from httpx import AsyncClient, Timeout
 
 from app.config import Settings
@@ -91,8 +92,14 @@ class LlmStream:
             session_id = f"mall-ai-{uuid.uuid4().hex}"
         if session_id:
             extra["default_headers"] = {"x-opencode-session": session_id}
+        # openai 3.19 起客户端改用 httpx2：它只认 float / tuple / httpx2.Timeout，
+        # 传入 httpx.Timeout 在 httpx2 2.18+ 会抛 TypeError（CI 首次运行现证）。
+        # openai 通路把 httpx.Timeout 折算成 (connect, read, write, pool) 四元组，
+        # anthropic 通路仍走 httpx 的 AsyncClient，保留原 Timeout。
+        sdk_timeout = ((timeout.connect, timeout.read, timeout.write, timeout.pool)
+                       if isinstance(timeout, httpx.Timeout) else timeout)
         self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key,
-                                   timeout=timeout, **extra)
+                                   timeout=sdk_timeout, **extra)
         self._protocol = (protocol or settings.llm_protocol or "openai").strip().lower()
         if self._protocol not in ("openai", "anthropic"):
             raise ValueError(f"未知 LLM 协议：{self._protocol!r}（只认 openai/anthropic）")
