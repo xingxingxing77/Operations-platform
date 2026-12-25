@@ -145,8 +145,9 @@ jobs:
           docker pull mysql:8.0
           docker pull redis:7
           docker pull rabbitmq:3.9.11-management
-          docker pull minio/minio:RELEASE.2025-03-12T18-04-18Z
           docker pull mongo:4
+      - name: 构建 MinIO 测试镜像
+        uses: ./.github/actions/build-minio
       - name: 安装公共模块
         run: mvn $MVN_FLAGS -DskipTests install -pl mall-common,mall-mbg -am
       - name: 交易前台核心集成测试
@@ -174,7 +175,8 @@ jobs:
         run: |
           docker pull mysql:8.0
           docker pull redis:7
-          docker pull minio/minio:RELEASE.2025-03-12T18-04-18Z
+      - name: 构建 MinIO 测试镜像
+        uses: ./.github/actions/build-minio
       - name: 安装公共模块
         run: mvn $MVN_FLAGS -DskipTests install -pl mall-common,mall-mbg -am
       - name: 交易后台核心集成测试
@@ -204,8 +206,9 @@ jobs:
           docker pull mysql:8.0
           docker pull redis:7
           docker pull rabbitmq:3.9.11-management
-          docker pull minio/minio:RELEASE.2025-03-12T18-04-18Z
           docker pull mongo:4
+      - name: 构建 MinIO 测试镜像
+        uses: ./.github/actions/build-minio
       - name: 安装公共模块
         run: mvn $MVN_FLAGS -DskipTests install -pl mall-common,mall-mbg -am
       - name: 交易前台完整集成测试
@@ -233,7 +236,8 @@ jobs:
         run: |
           docker pull mysql:8.0
           docker pull redis:7
-          docker pull minio/minio:RELEASE.2025-03-12T18-04-18Z
+      - name: 构建 MinIO 测试镜像
+        uses: ./.github/actions/build-minio
       - name: 安装公共模块
         run: mvn $MVN_FLAGS -DskipTests install -pl mall-common,mall-mbg -am
       - name: 交易后台完整集成测试
