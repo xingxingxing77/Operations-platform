@@ -36,8 +36,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * 「响应里有没有 host」只有连真存储才能验证——修复前的缺陷正是回显带了 {@code http://localhost:9000/mall/...}
  * 这样的 host，把它写进数据库后其它环境无法访问。
  *
- * <p>环境约束：用的是本机常驻的 MinIO 容器 {@code mall-minio}（非 Testcontainers 拉起）；
- * 测试只写入自己的对象并在 {@code @AfterEach} 逐个删除，不改动桶策略。
+ * <p>环境约束：MinIO 由 {@link PortalMinioMiddleware} 用 Testcontainers 自起并在容器内建桶，
+ * 不依赖本机常驻的 {@code mall-minio}；测试只写入自己的对象并在 {@code @AfterEach} 逐个删除。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -80,6 +80,7 @@ class MemberFileUploadIT {
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
         PortalItMiddleware.register(registry);
+        PortalMinioMiddleware.register(registry);
         registry.add("SA_TOKEN_JWT_SECRET", () -> TEST_ONLY_JWT_SECRET);
     }
 
