@@ -138,6 +138,7 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 
 - **验证与审查**：按已安装在本仓 `.zcode/skills/` 的 superpowers 技能规则执行（`verification-before-completion`、`requesting-code-review`、`receiving-code-review`、`test-driven-development`、`systematic-debugging` 等，按技能描述触发；用户指令仍优先）。
 - **保留一条**：每完成一项，立即更新 `方案/01-统一任务栏.md`（当前项状态、结论与证据指针；详细读数可按原习惯写入 `方案/02-已完成项证据归档.md`）。
+- **前端视觉口径（2026-12-25 用户令）**：`mall-admin-web` 所有前端页面只应用 **GRMEB 浅色主题**（浅紫灰画布 `#eff2f9` + 近白圆角卡片 `#f9fafe` + 紫蓝主色 `#6c5ce7` + 黑色胶囊当前项）；**深色主题与主题切换暂不做**（不排进任务、不补深色样式、不按深色验收）。新页面/改版按 `mall-admin-web/plan1/02-设计系统.md` 的浅色色板执行，不再沿用旧的灰白 `#f6f7f9 / #111827` 控制台色板。
 - 本节以外的规矩照旧：§2 禁令（含 `git push`、DDL 四步硬序等）、§3 内存与中间件起停、§4 上下文预算、§5 命令模板。
 
 ## 7. 开工第一条指令（粘给新会话的模板）
