@@ -44,6 +44,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  *
  * <p>两条行为边界：可解码的真图 ⇒ 原图与变体两个对象都在，且变体解码出来就是 350×449；
  * 不可解码的伪图（只有 PNG 魔数）⇒ 原图照常上传成功、不产出变体（尽力而为，不影响主流程）。
+ *
+ * <p>MinIO 由 {@link PortalMinioMiddleware} 用 Testcontainers 自起并在容器内建桶，不依赖本机常驻实例。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -84,6 +86,7 @@ class MemberThumbnailVariantIT {
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
         PortalItMiddleware.register(registry);
+        PortalMinioMiddleware.register(registry);
         registry.add("SA_TOKEN_JWT_SECRET", () -> TEST_ONLY_JWT_SECRET);
     }
 
