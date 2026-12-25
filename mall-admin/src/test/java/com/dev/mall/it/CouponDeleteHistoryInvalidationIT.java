@@ -4,7 +4,7 @@ import com.dev.mall.model.SmsCoupon;
 import com.dev.mall.model.SmsCouponHistory;
 import com.dev.mall.mapper.SmsCouponHistoryMapper;
 import com.dev.mall.mapper.SmsCouponMapper;
-import com.dev.mall.service.SmsCouponService;
+import com.dev.mall.admin.marketing.service.SmsCouponService;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;

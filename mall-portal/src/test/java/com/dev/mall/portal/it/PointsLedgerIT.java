@@ -1,7 +1,7 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.constant.IntegrationChangeSource;
-import com.dev.mall.portal.service.UmsMemberService;
+import com.dev.mall.portal.shared.constant.IntegrationChangeSource;
+import com.dev.mall.portal.member.service.UmsMemberService;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;

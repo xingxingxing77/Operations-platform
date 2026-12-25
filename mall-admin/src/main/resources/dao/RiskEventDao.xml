@@ -5,7 +5,7 @@
     ⚠️ detail 是 json 列：用 CAST(? AS JSON) 显式转，写进非法 JSON 会当场报错而不是存个字符串。
        调用方（RiskEventRecorder）保证只放白名单字段。
 -->
-<mapper namespace="com.dev.mall.dao.RiskEventDao">
+<mapper namespace="com.dev.mall.admin.risk.dao.RiskEventDao">
 
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO ums_risk_event
@@ -20,7 +20,7 @@
 
     <!-- 审计面读口（FA4 两面板）。🔴 每列必须显式 alias：本模块没开 map-underscore-to-camel-case，
          不 alias 的驼峰属性全是 null —— 而且不报错（批76a 的 PmsCommentAiListDao 同一条教训）。 -->
-    <select id="selectList" resultType="com.dev.mall.dto.RiskEvent">
+    <select id="selectList" resultType="com.dev.mall.admin.risk.dto.RiskEvent">
         SELECT id          AS id,
                event_type  AS eventType,
                member_id   AS memberId,

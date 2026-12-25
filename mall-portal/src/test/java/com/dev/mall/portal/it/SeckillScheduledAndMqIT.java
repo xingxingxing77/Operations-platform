@@ -1,8 +1,8 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.seckill.SeckillCancelMessage;
-import com.dev.mall.portal.seckill.SeckillKeys;
-import com.dev.mall.portal.seckill.SeckillSessionService;
+import com.dev.mall.portal.marketing.component.SeckillCancelMessage;
+import com.dev.mall.portal.marketing.component.SeckillKeys;
+import com.dev.mall.portal.marketing.service.SeckillSessionService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -17,7 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import com.dev.mall.portal.seckill.SeckillCancelSender;
+import com.dev.mall.portal.marketing.component.SeckillCancelSender;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -188,8 +188,8 @@ class SeckillScheduledAndMqIT {
 
         MessageProperties props = new MessageProperties();
         props.setContentType(MessageProperties.CONTENT_TYPE_JSON);
-        amqpTemplate.send(com.dev.mall.portal.domain.QueueEnum.QUEUE_SECKILL_CANCEL.getExchange(),
-                com.dev.mall.portal.domain.QueueEnum.QUEUE_SECKILL_CANCEL.getRouteKey(),
+        amqpTemplate.send(com.dev.mall.portal.shared.constant.QueueEnum.QUEUE_SECKILL_CANCEL.getExchange(),
+                com.dev.mall.portal.shared.constant.QueueEnum.QUEUE_SECKILL_CANCEL.getRouteKey(),
                 new Message(objectMapper.writeValueAsBytes(order.message()), props));
 
         assertThat(awaitStock(stockKey, FLASH_COUNT)).as("监听容器没消费则余量停在 " + (FLASH_COUNT - 1)).isTrue();

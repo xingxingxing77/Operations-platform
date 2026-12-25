@@ -5,9 +5,9 @@
     （调用方 ProductIndexSyncServiceImpl 一律包 try/catch），所以这里的语句只追求「能记就记」，
     不追求原子性 —— 并发下同一商品极端情况可能插出两条 PENDING，重放按 DISTINCT 取，无害。
 -->
-<mapper namespace="com.dev.mall.dao.EsSyncFailLogDao">
+<mapper namespace="com.dev.mall.admin.product.dao.EsSyncFailLogDao">
 
-    <resultMap id="failRowMap" type="com.dev.mall.dto.EsSyncFailRow">
+    <resultMap id="failRowMap" type="com.dev.mall.admin.product.dto.EsSyncFailRow">
         <id column="id" property="id"/>
         <result column="product_id" property="productId"/>
         <result column="fail_reason" property="failReason"/>

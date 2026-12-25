@@ -70,9 +70,9 @@ class CommentAiListAndProxyIT {
     private ObjectMapper objectMapper;
 
     @Autowired
-    private com.dev.mall.service.PmsBrandService brandService;
+    private com.dev.mall.admin.product.service.PmsBrandService brandService;
     @Autowired
-    private com.dev.mall.service.PmsCommentService commentService;
+    private com.dev.mall.admin.comment.service.PmsCommentService commentService;
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
@@ -240,7 +240,7 @@ class CommentAiListAndProxyIT {
         update("UPDATE pms_product SET delete_status = 1 WHERE id = " + softDeleteTarget);
         try {
         // ---- 计数：与被测 SQL 不同语句的独立重算 ----
-        java.util.List<com.dev.mall.dto.PmsBrandCount> counts =
+        java.util.List<com.dev.mall.admin.product.dto.PmsBrandCount> counts =
                 brandService.countProductsAndComments(java.util.List.of(brandId));
         assertThat(counts).hasSize(1);
         assertThat(counts.get(0).getBrandId()).isEqualTo(brandId);
@@ -256,7 +256,7 @@ class CommentAiListAndProxyIT {
                 .isGreaterThanOrEqualTo(1L);
 
         // ---- 按品牌筛评价：返回行的商品归属必须都是这个品牌，且隐藏那条不出现 ----
-        com.dev.mall.common.api.CommonPage<com.dev.mall.dto.PmsCommentWithAi> mine =
+        com.dev.mall.common.api.CommonPage<com.dev.mall.admin.comment.dto.PmsCommentWithAi> mine =
                 commentService.list(null, 1, brandId, 100, 1);
         assertThat(mine.getList()).as("本品牌列表里必须有我那条可见评价")
                 .anySatisfy(row -> assertThat(row.getId()).isEqualTo(BRAND_COMMENT_SHOWN));
@@ -264,13 +264,13 @@ class CommentAiListAndProxyIT {
                 .isEqualTo(BRAND_COMMENT_HIDDEN));
         assertThat(mine.getList()).as("别品牌的那条评价不在本品牌结果里").noneSatisfy(row -> assertThat(row.getId())
                 .isEqualTo(BRAND_COMMENT_OTHER_BRAND));
-        for (com.dev.mall.dto.PmsCommentWithAi row : mine.getList()) {
+        for (com.dev.mall.admin.comment.dto.PmsCommentWithAi row : mine.getList()) {
             assertThat(scalar("SELECT brand_id FROM pms_product WHERE id = " + row.getProductId()))
                     .as("返回的每一行都要真属于这个品牌（EXISTS 没写错位的证明）").isEqualTo(brandId);
         }
 
         // ---- 反向对照：换另一个 brandId，那条就必须出现（否则"不在结果里"可以是任何条件的功劳）----
-        com.dev.mall.common.api.CommonPage<com.dev.mall.dto.PmsCommentWithAi> other =
+        com.dev.mall.common.api.CommonPage<com.dev.mall.admin.comment.dto.PmsCommentWithAi> other =
                 commentService.list(null, 1, otherBrandId, 100, 1);
         assertThat(other.getList()).as("正向对照：只换 brandId 就该看到别品牌那条")
                 .anySatisfy(row -> assertThat(row.getId()).isEqualTo(BRAND_COMMENT_OTHER_BRAND));

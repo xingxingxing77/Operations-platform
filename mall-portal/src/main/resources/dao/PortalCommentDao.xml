@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.portal.dao.PortalCommentDao">
+<mapper namespace="com.dev.mall.portal.comment.dao.PortalCommentDao">
     <!--
       🔴 批239 · P-42（G-2）：「这一行能不能评价」的唯一谓词。
       订单项必须属于当前会员，订单已支付(status 1~3)、未取消未关闭、未删除。
@@ -14,7 +14,7 @@
         AND o.delete_status = 0
     </sql>
 
-    <select id="selectOrderItemForComment" resultType="com.dev.mall.portal.domain.CommentOrderItem">
+    <select id="selectOrderItemForComment" resultType="com.dev.mall.portal.comment.dto.CommentOrderItem">
         SELECT oi.id            orderItemId,
                oi.order_id      orderId,
                oi.product_id    productId,
@@ -33,7 +33,7 @@
       排除条件用 NOT EXISTS 关联 pms_comment.order_item_id（该列上有唯一键，重复评价本来就进不来），
       ⛔ 不用 LEFT JOIN ... IS NULL（两份口径会因 NULL 处理漂移，且 PageHelper 包 COUNT 时更易出错）。
     -->
-    <select id="selectPendingOrderItems" resultType="com.dev.mall.portal.domain.PendingCommentItem">
+    <select id="selectPendingOrderItems" resultType="com.dev.mall.portal.comment.dto.PendingCommentItem">
         SELECT oi.id                orderItemId,
                oi.order_id          orderId,
                oi.order_sn          orderSn,
@@ -90,7 +90,7 @@
 
     <!-- 批30 N-2：评价聚合。🔴 只算 show_status=1；口径（avgStar 0.1 位、goodRate=star>=4 占比×100、picCount=pics 非空）
          写在 domain/CommentSummary 的类注释里，两处必须一起改。 -->
-    <select id="selectSummary" resultType="com.dev.mall.portal.domain.CommentSummary">
+    <select id="selectSummary" resultType="com.dev.mall.portal.comment.dto.CommentSummary">
         SELECT COUNT(*)                                                          AS commentCount,
                ROUND(AVG(star), 1)                                               AS avgStar,
                ROUND(SUM(CASE WHEN star >= 4 THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 1) AS goodRate,

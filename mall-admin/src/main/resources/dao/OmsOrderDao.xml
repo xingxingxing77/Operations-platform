@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.dao.OmsOrderDao">
-    <resultMap id="orderDetailResultMap" type="com.dev.mall.dto.OmsOrderDetail" extends="com.dev.mall.mapper.OmsOrderMapper.BaseResultMap">
+<mapper namespace="com.dev.mall.admin.order.dao.OmsOrderDao">
+    <resultMap id="orderDetailResultMap" type="com.dev.mall.admin.order.dto.OmsOrderDetail" extends="com.dev.mall.mapper.OmsOrderMapper.BaseResultMap">
         <collection property="orderItemList" resultMap="com.dev.mall.mapper.OmsOrderItemMapper.BaseResultMap" columnPrefix="item_"/>
         <collection property="historyList" resultMap="com.dev.mall.mapper.OmsOrderOperateHistoryMapper.BaseResultMap" columnPrefix="history_"/>
     </resultMap>
@@ -92,7 +92,7 @@
     </select>
     <!-- 订单日报：按「日」聚合。🔴 只算 delete_status=0（与 getList 同口径）；窗口是 [from, to)。
          零单的日子**不在这里补**（SQL 只返回有单的天），补零在 Service 做（见 OmsOrderServiceImpl.dailyTrend）。 -->
-    <select id="dailyTrend" resultType="com.dev.mall.dto.OmsOrderDailyTrend">
+    <select id="dailyTrend" resultType="com.dev.mall.admin.order.dto.OmsOrderDailyTrend">
         SELECT DATE_FORMAT(create_time, '%Y-%m-%d') AS `date`,
                COUNT(*)                            AS `orderCount`,
                IFNULL(SUM(pay_amount), 0)          AS `orderAmount`

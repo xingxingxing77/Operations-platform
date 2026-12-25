@@ -1,8 +1,8 @@
 package com.dev.mall.portal.it;
 
 import com.dev.mall.model.UmsMember;
-import com.dev.mall.portal.service.OmsPortalOrderService;
-import com.dev.mall.portal.service.UmsMemberService;
+import com.dev.mall.portal.order.service.OmsPortalOrderService;
+import com.dev.mall.portal.member.service.UmsMemberService;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;

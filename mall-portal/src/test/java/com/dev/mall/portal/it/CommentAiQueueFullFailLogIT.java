@@ -1,9 +1,9 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.dao.CommentAiFailLogDao;
-import com.dev.mall.portal.dto.CommentAiFailRow;
+import com.dev.mall.portal.comment.dao.CommentAiFailLogDao;
+import com.dev.mall.portal.comment.dto.CommentAiFailRow;
 import com.dev.mall.model.PmsComment;
-import com.dev.mall.portal.service.CommentAiService;
+import com.dev.mall.portal.comment.service.CommentAiService;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;

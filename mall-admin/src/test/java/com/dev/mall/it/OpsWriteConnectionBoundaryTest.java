@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class OpsWriteConnectionBoundaryTest {
 
-    private static final String OPS = "mall-admin/src/main/java/com/dev/mall/ops/";
+    private static final String ADMIN = "mall-admin/src/main/java/com/dev/mall/admin";
 
     private static final Map<String, List<String>> WRITE_METHODS = new LinkedHashMap<>();
 
@@ -49,7 +49,7 @@ class OpsWriteConnectionBoundaryTest {
         List<String> bad = new ArrayList<>();
         for (Map.Entry<String, List<String>> e : WRITE_METHODS.entrySet()) {
             String source = stripComments(Files.readString(
-                    root.resolve(OPS + e.getKey() + ".java"), StandardCharsets.UTF_8));
+                    findClass(root, e.getKey()), StandardCharsets.UTF_8));
             for (String method : e.getValue()) {
                 String body = methodBody(source, method);
                 assertThat(body).as("找不到 %s#%s 的方法体（锚点过期，先量清楚新形状）", e.getKey(), method)
@@ -78,11 +78,22 @@ class OpsWriteConnectionBoundaryTest {
         Path root = OpsApiProjectionGenerator.findRoot();
         for (String repository : REPOSITORIES) {
             String source = stripComments(Files.readString(
-                    root.resolve(OPS + repository + ".java"), StandardCharsets.UTF_8));
+                    findClass(root, repository), StandardCharsets.UTF_8));
             assertThat(source)
                     .as("%s 不得持有 DataSource：连接的开与关只能由业务类管，否则事务边界可被绕开", repository)
                     .doesNotContain("DataSource");
         }
+    }
+
+    /** 按类名在 admin 源码树里找唯一文件：目录已按业务域拆开，不写死单一路径。 */
+    private static java.nio.file.Path findClass(Path root, String className) throws Exception {
+        java.nio.file.Path base = root.resolve(ADMIN);
+        List<java.nio.file.Path> hits = new ArrayList<>();
+        try (var stream = Files.walk(base)) {
+            stream.filter(p -> p.getFileName().toString().equals(className + ".java")).forEach(hits::add);
+        }
+        assertThat(hits).as("类 %s 在 %s 下必须恰好命中 1 个源码文件", className, ADMIN).hasSize(1);
+        return hits.get(0);
     }
 
     /** 阳性对照：数连接和截方法体两把刀都必须对合成样本有牙。 */

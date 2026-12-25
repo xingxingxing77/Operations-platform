@@ -1,8 +1,8 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.seckill.SeckillCancelMessage;
-import com.dev.mall.portal.seckill.SeckillDao;
-import com.dev.mall.portal.seckill.dto.SeckillPurchase;
+import com.dev.mall.portal.marketing.component.SeckillCancelMessage;
+import com.dev.mall.portal.marketing.dao.SeckillDao;
+import com.dev.mall.portal.marketing.dto.SeckillPurchase;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;

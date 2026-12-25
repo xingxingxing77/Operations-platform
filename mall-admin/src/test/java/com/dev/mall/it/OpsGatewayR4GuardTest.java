@@ -1,6 +1,6 @@
 package com.dev.mall.it;
 
-import com.dev.mall.component.OpsRepairGateway;
+import com.dev.mall.admin.ops.repair.OpsRepairGateway;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OpsGatewayR4GuardTest {
 
     private static final String GATEWAY =
-            "mall-admin/src/main/java/com/dev/mall/component/OpsRepairGateway.java";
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairGateway.java";
 
     private static String gatewaySource() throws Exception {
         Path target = null;

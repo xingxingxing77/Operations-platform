@@ -283,9 +283,7 @@ SCG 4.3.4 的 `trusted-proxies` 只在客户端**没带** XFF 时填入真实对
 **切点形状**（决定"哪些接口有日志"，非显而易见）：
 
 ```
-execution(public * com.dev.mall.controller.*.*(..))            // mall-admin
-|| execution(public * com.dev.mall.*.controller.*.*(..))        // mall-portal / mall-search 的 controller 包
-|| execution(public * com.dev.mall.portal.seckill.*Controller.*(..))   // B6 补：秒杀没有 .controller. 这一段
+execution(public * com.dev.mall..*Controller.*(..))   // 2026-12-25 目录分类重构：所有业务域 .controller 子包统一按 *Controller 后缀收；mall-portal / mall-search / mall-admin 均生效
 ```
 
 | 事实 | 说明 |
@@ -425,8 +423,8 @@ Druid `active=0 pooling=5 max=20`；GC G1 Young 32 次 / 168 ms；`executors=[ap
 
 ## 运维业务层的 logger 名（2026-12-14 F-P3-FIX-3a）
 
-`com.dev.mall.ops` 下的 5 个业务类（可观测 / 总览 / 诊断 / 事件 / 修复计划）的 logger 名**沿用旧接口类全名**：
-`com.dev.mall.controller.OpsObservabilityController`、`OpsDashboardController`、`OpsDiagnosisController`、
+`mall-admin/.../admin/ops/` 下的 5 个业务类（可观测 / 总览 / 诊断 / 事件 / 修复计划）的 logger 名**沿用对应接口类全名**（2026-12-25 目录分类重构后为 `com.dev.mall.admin.ops.<域>.OpsXxxController`）：
+`OpsObservabilityController`、`OpsDashboardController`、`OpsDiagnosisController`、
 `OpsIncidentController`、`OpsRepairPlanController`。它们没有改用自己的类名。
 
 原因：拆三层后日志类别名若跟着改成业务类，现网按旧类名过滤/告警的配置会漏。`OpsLoggerNameTest` 用反射读回

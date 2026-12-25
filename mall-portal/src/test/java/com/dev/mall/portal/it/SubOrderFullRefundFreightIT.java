@@ -1,8 +1,8 @@
 package com.dev.mall.portal.it;
 
 import cn.hutool.crypto.digest.BCrypt;
-import com.dev.mall.portal.domain.RefundContext;
-import com.dev.mall.portal.service.AlipayRefundService;
+import com.dev.mall.portal.aftersale.dto.RefundContext;
+import com.dev.mall.portal.payment.service.AlipayRefundService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;

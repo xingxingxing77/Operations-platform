@@ -1,7 +1,7 @@
 package com.dev.mall.portal.it;
 
 import cn.hutool.crypto.digest.BCrypt;
-import com.dev.mall.portal.service.UmsMemberCacheService;
+import com.dev.mall.portal.member.service.UmsMemberCacheService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;

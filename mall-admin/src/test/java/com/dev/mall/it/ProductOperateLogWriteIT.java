@@ -1,13 +1,13 @@
 package com.dev.mall.it;
 
 import com.dev.mall.common.exception.ApiException;
-import com.dev.mall.dto.PmsProductParam;
+import com.dev.mall.admin.product.dto.PmsProductParam;
 import com.dev.mall.mapper.PmsProductMapper;
 import com.dev.mall.mapper.PmsProductOperateLogMapper;
 import com.dev.mall.model.PmsProduct;
 import com.dev.mall.model.PmsProductOperateLog;
 import com.dev.mall.model.PmsProductOperateLogExample;
-import com.dev.mall.service.PmsProductService;
+import com.dev.mall.admin.product.service.PmsProductService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;

@@ -3,7 +3,7 @@ package com.dev.mall.portal.it;
 import cn.dev33.satoken.session.SaSession;
 import cn.hutool.crypto.digest.BCrypt;
 import com.dev.mall.common.constant.AuthConstant;
-import com.dev.mall.portal.util.StpMemberUtil;
+import com.dev.mall.portal.shared.util.StpMemberUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;

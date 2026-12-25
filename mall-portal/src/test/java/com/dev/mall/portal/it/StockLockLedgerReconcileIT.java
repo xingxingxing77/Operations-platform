@@ -1,8 +1,8 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.dao.PortalOrderDao;
-import com.dev.mall.portal.service.OpsReconcileService;
-import com.dev.mall.portal.service.impl.OpsReconcileServiceImpl;
+import com.dev.mall.portal.order.dao.PortalOrderDao;
+import com.dev.mall.portal.ops.service.OpsReconcileService;
+import com.dev.mall.portal.ops.service.impl.OpsReconcileServiceImpl;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;

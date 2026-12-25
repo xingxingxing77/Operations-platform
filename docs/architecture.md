@@ -18,6 +18,7 @@
 
 ⚠️ 三个坑：
 - **包名与 groupId 是 `com.dev.mall`，不是 `com.macro.mall`**（`mall-portal/src/main/java/com/dev/mall/portal/...`）。上游 mall-swarm 的路径写法在本仓一律不成立。
+- **2026-12-25 目录分类重构**：`mall-admin` 按业务域分包（`com.dev.mall.admin.<域>.{controller,service,dto,dao}`：auth/product/order/aftersale/marketing/member/content/comment/file/risk/ai/inventory/merchant.{account,product,order,aftersale,settlement}/ops.{incident,diagnosis,repair,observability,assistant,quality,workflow,runbook,common}/shared.{config,client,observability,security,validation}）；`mall-portal` 按 `com.dev.mall.portal.<域>.{controller,service,dto,dao,channel}` 分包。`mall-common`/`mall-mbg`/`mall-search`/`mall-gateway`/`mall-auth` 小模块未改。MyBatis mapper XML 仍在 `src/main/resources/dao/*.xml`，namespace 已随接口包名更新；`@MapperScan` 改为显式列出各域 `dao` 包。
 - 根 pom 的 `<skipTests>true</skipTests>` 已删除，改为 surefire `excludedGroups=integration`（提交 `70b16ea`）。`mvn -o test` 现在**真跑**纯单测。
 - 改 `mall-common`/`mall-mbg` 并 `install` 后必须重启所有下游服务，否则网关会报 `Could not resolve type id 'com.dev.mall.common.dto.UserDto'`，表现为所有带后台 token 的请求 `code:500`。
 

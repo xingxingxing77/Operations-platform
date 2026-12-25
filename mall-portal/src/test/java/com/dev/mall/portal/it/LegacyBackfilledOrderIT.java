@@ -1,9 +1,9 @@
 package com.dev.mall.portal.it;
 
 import cn.hutool.crypto.digest.BCrypt;
-import com.dev.mall.portal.dao.PortalPaymentDao;
-import com.dev.mall.portal.domain.RefundContext;
-import com.dev.mall.portal.service.AlipayRefundService;
+import com.dev.mall.portal.payment.dao.PortalPaymentDao;
+import com.dev.mall.portal.aftersale.dto.RefundContext;
+import com.dev.mall.portal.payment.service.AlipayRefundService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;

@@ -1,7 +1,7 @@
 package com.dev.mall.common.cache;
 
 import com.dev.mall.model.UmsAdmin;
-import com.dev.mall.service.impl.UmsAdminCacheServiceImpl;
+import com.dev.mall.admin.auth.service.impl.UmsAdminCacheServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

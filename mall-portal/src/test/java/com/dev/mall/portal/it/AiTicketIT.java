@@ -74,7 +74,7 @@ class AiTicketIT {
     private MockMvc mockMvc;
 
     @Autowired
-    private com.dev.mall.portal.ai.AiTicketService aiTicketService;
+    private com.dev.mall.portal.ai.service.AiTicketService aiTicketService;
 
     private final ObjectMapper json = new ObjectMapper();
 

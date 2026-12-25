@@ -1,6 +1,6 @@
 package com.dev.mall.it;
 
-import com.dev.mall.feign.PortalOpsClient;
+import com.dev.mall.admin.shared.client.PortalOpsClient;
 
 import com.sun.net.httpserver.HttpServer;
 import feign.FeignException;

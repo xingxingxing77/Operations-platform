@@ -1,7 +1,7 @@
 package com.dev.mall.portal.it;
 
 import com.dev.mall.model.SmsCoupon;
-import com.dev.mall.portal.service.UmsMemberCouponService;
+import com.dev.mall.portal.marketing.service.UmsMemberCouponService;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

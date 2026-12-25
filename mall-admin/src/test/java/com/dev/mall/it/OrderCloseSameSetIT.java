@@ -6,7 +6,7 @@ import com.dev.mall.model.OmsOrder;
 import com.dev.mall.model.OmsOrderExample;
 import com.dev.mall.model.OmsOrderOperateHistory;
 import com.dev.mall.model.OmsOrderOperateHistoryExample;
-import com.dev.mall.service.OmsOrderService;
+import com.dev.mall.admin.order.service.OmsOrderService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;

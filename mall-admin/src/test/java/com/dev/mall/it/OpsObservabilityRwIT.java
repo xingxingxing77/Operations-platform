@@ -1,9 +1,9 @@
 package com.dev.mall.it;
 
 import com.dev.mall.common.api.CommonResult;
-import com.dev.mall.controller.OpsObservabilityController;
-import com.dev.mall.ops.OpsObservabilityRepository;
-import com.dev.mall.ops.OpsObservabilityService;
+import com.dev.mall.admin.ops.observability.OpsObservabilityController;
+import com.dev.mall.admin.ops.observability.OpsObservabilityRepository;
+import com.dev.mall.admin.ops.observability.OpsObservabilityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;

@@ -84,7 +84,7 @@ class OpsCrossServiceChainLedgerTest {
     void authorizationJudgementIsSinglePointedOnPortal() throws Exception {
         Path root = findRoot();
         String portal = Files.readString(root.resolve(
-                "mall-portal/src/main/java/com/dev/mall/portal/service/impl/OpsReconcileServiceImpl.java"),
+                "mall-portal/src/main/java/com/dev/mall/portal/ops/service/impl/OpsReconcileServiceImpl.java"),
                 StandardCharsets.UTF_8);
         assertThat(portal)
                 .as("portal 侧必须真的 CALL `ops_lock_execution_auth`（DEFINER 过程，FOR UPDATE 锁执行行 + 五项核对）")
@@ -92,7 +92,7 @@ class OpsCrossServiceChainLedgerTest {
 
         // 负向断言：admin 侧不许自己再校验一份——两套授权判定必然漂移，且 admin 那份拿不到 FOR UPDATE 的锁语义
         String admin = Files.readString(root.resolve(
-                "mall-admin/src/main/java/com/dev/mall/component/OpsRepairGateway.java"),
+                "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairGateway.java"),
                 StandardCharsets.UTF_8);
         assertThat(admin)
                 .as("admin 侧出现了授权过程的调用 ⇒ 授权判据变成两套（admin 自己校验一份 + portal 再校验一份）。"
@@ -104,10 +104,10 @@ class OpsCrossServiceChainLedgerTest {
     void bothSidesAgreeOnTheExecutionRow() throws Exception {
         Path root = findRoot();
         String admin = Files.readString(root.resolve(
-                "mall-admin/src/main/java/com/dev/mall/component/OpsRepairGateway.java"),
+                "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairGateway.java"),
                 StandardCharsets.UTF_8);
         String portal = Files.readString(root.resolve(
-                "mall-portal/src/main/java/com/dev/mall/portal/service/impl/OpsReconcileServiceImpl.java"),
+                "mall-portal/src/main/java/com/dev/mall/portal/ops/service/impl/OpsReconcileServiceImpl.java"),
                 StandardCharsets.UTF_8);
         // 夺权（admin 改 fence）与校验（portal 核 fence）必须落在同一张表上，否则"409"只是各自家的说法
         assertThat(admin).as("admin 侧要读写执行记录行").contains("ops_repair_execution");

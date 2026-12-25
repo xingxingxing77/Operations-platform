@@ -8,7 +8,7 @@
     调用方（CommentAiService.recordAnalysisFailure）捕获后降级回 bump（attempts 累加）——
     改前那句"可能插出两条 PENDING，重放按 DISTINCT 取，无害"至此不再成立。
 -->
-<mapper namespace="com.dev.mall.portal.dao.CommentAiFailLogDao">
+<mapper namespace="com.dev.mall.portal.comment.dao.CommentAiFailLogDao">
 
     <!-- 批323 乙 · 探表守卫生效在 service 侧，这里只是那条 information_schema 查询本身（⛔ 不碰业务表）。 -->
     <select id="countFailLogTable" resultType="int">
@@ -18,7 +18,7 @@
           AND TABLE_NAME = 'pms_comment_ai_fail_log'
     </select>
 
-    <resultMap id="failRowMap" type="com.dev.mall.portal.dto.CommentAiFailRow">
+    <resultMap id="failRowMap" type="com.dev.mall.portal.comment.dto.CommentAiFailRow">
         <id column="id" property="id"/>
         <result column="comment_id" property="commentId"/>
         <result column="product_id" property="productId"/>

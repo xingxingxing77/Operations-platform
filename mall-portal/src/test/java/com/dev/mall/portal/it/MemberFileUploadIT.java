@@ -1,6 +1,6 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.util.MemberMediaKeys;
+import com.dev.mall.portal.shared.util.MemberMediaKeys;
 import io.minio.MinioClient;
 import io.minio.StatObjectArgs;
 import org.junit.jupiter.api.AfterEach;

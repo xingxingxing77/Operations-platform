@@ -1,8 +1,8 @@
 package com.dev.mall.it;
 
 import com.dev.mall.common.api.CommonResult;
-import com.dev.mall.dto.AiTicketOperatorRequest;
-import com.dev.mall.feign.PortalAiTicketClient;
+import com.dev.mall.admin.ai.dto.AiTicketOperatorRequest;
+import com.dev.mall.admin.shared.client.PortalAiTicketClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

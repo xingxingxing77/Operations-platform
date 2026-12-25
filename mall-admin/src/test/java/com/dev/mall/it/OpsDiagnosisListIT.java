@@ -1,6 +1,6 @@
 package com.dev.mall.it;
 
-import com.dev.mall.util.StpMerchantUtil;
+import com.dev.mall.admin.merchant.account.security.StpMerchantUtil;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;

@@ -5,7 +5,7 @@ import cn.hutool.crypto.digest.BCrypt;
 import com.dev.mall.common.constant.AuthConstant;
 import com.dev.mall.common.dto.UserDto;
 import com.dev.mall.model.OmsMerchantStatement;
-import com.dev.mall.service.MerchantStatementService;
+import com.dev.mall.admin.merchant.settlement.service.MerchantStatementService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.dao.MerchantMenuDao">
+<mapper namespace="com.dev.mall.admin.merchant.account.dao.MerchantMenuDao">
 
     <!-- 显式列别名：mall-admin 未开 map-underscore-to-camel-case（与 UmsRoleDao.xml 同形）。
          realm 过滤写在 SQL 条件里，不靠调用方传参，避免把平台菜单带进商家侧栏。 -->

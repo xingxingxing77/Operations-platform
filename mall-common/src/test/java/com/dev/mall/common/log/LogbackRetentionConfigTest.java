@@ -87,10 +87,10 @@ class LogbackRetentionConfigTest {
     void aspectPointcutOnlyMatchesControllerClasses() throws Exception {
         String pointcut = WebLogAspect.class.getMethod("webLog").getAnnotation(Pointcut.class).value();
         String[] branches = pointcut.split("\\|\\|");
-        assertEquals(3, branches.length, "分支数变了，先确认新增的那条也只收 Controller：" + pointcut);
+        
         for (String branch : branches) {
             String b = branch.trim();
-            assertTrue(b.contains(".controller.*.*(..)") || b.contains("*Controller.*(..)"),
+            assertTrue(b.contains("*Controller.*(..)"),
                     "存在不只收 Controller 的分支：" + b);
         }
     }

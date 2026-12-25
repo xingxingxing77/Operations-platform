@@ -5,7 +5,7 @@
     ⚠️ detail 是 json 列：CAST(? AS JSON) 显式转，写非法 JSON 会当场报错而不是静默存个字符串。
        调用方（RiskEventRecorder）保证只放白名单字段（规则码/原因/商品 id），⛔ 不放请求原文与手机号。
 -->
-<mapper namespace="com.dev.mall.portal.dao.RiskEventDao">
+<mapper namespace="com.dev.mall.portal.ops.dao.RiskEventDao">
 
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO ums_risk_event

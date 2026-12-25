@@ -49,11 +49,11 @@ import java.util.Set;
 public class WebLogAspect {
     private static final Logger LOGGER = LoggerFactory.getLogger(WebLogAspect.class);
 
-    @Pointcut("execution(public * com.dev.mall.controller.*.*(..))"
-            + "||execution(public * com.dev.mall.*.controller.*.*(..))"
-            //秒杀的 Controller 在 com.dev.mall.portal.seckill 下（没有 .controller. 这一段），
-            //原切点漏掉它；只收 *Controller 是为了不把同包的 MQ 消费端与 @Scheduled 任务卷进来
-            + "||execution(public * com.dev.mall.portal.seckill.*Controller.*(..))")
+    @Pointcut("execution(public * com.dev.mall..*Controller.*(..))"
+            // 2026-12-25 目录分类重构：控制器按业务域分散到 com.dev.mall.admin.<域>.controller /
+            // com.dev.mall.portal.<域>.controller 等子包（含 merchant.<子域> 两段），不再只有一级单包；
+            // 统一按类名后缀收 Controller，避免新增业务域后切点漏人，也不卷进同包 MQ 消费端与定时任务
+            )
     public void webLog() {
     }
 

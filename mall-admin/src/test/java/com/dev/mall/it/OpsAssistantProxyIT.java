@@ -1,6 +1,6 @@
 package com.dev.mall.it;
 
-import com.dev.mall.component.MallAiOpsClient;
+import com.dev.mall.admin.shared.client.MallAiOpsClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

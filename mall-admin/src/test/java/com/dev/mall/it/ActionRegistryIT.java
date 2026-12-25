@@ -1,6 +1,6 @@
 package com.dev.mall.it;
 
-import com.dev.mall.ops.ActionRegistry;
+import com.dev.mall.admin.ops.repair.ActionRegistry;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 

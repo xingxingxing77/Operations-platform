@@ -3,7 +3,7 @@ package com.dev.mall.portal.it;
 import cn.hutool.crypto.digest.BCrypt;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.dev.mall.portal.service.OmsPortalOrderService;
+import com.dev.mall.portal.order.service.OmsPortalOrderService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;

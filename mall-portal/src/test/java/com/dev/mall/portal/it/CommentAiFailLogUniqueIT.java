@@ -1,6 +1,6 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.dao.CommentAiFailLogDao;
+import com.dev.mall.portal.comment.dao.CommentAiFailLogDao;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;

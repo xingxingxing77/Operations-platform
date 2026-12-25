@@ -60,8 +60,8 @@ final class OpsApiProjectionGenerator {
 
     /** 控制器目录：从仓库根跑时是 {@code mall-admin/src/...}，从模块目录跑时是 {@code src/...}。 */
     static Path controllerDir(Path root) {
-        for (Path candidate : List.of(root.resolve("mall-admin/src/main/java/com/dev/mall/controller"),
-                root.resolve("src/main/java/com/dev/mall/controller"))) {
+        for (Path candidate : List.of(root.resolve("mall-admin/src/main/java/com/dev/mall/admin"),
+                root.resolve("src/main/java/com/dev/mall/admin"))) {
             if (Files.isDirectory(candidate)) {
                 return candidate;
             }
@@ -69,15 +69,22 @@ final class OpsApiProjectionGenerator {
         throw new IllegalStateException("找不到控制器目录（root=" + root + "）");
     }
 
+    private static List<Path> controllerFiles(Path dir) throws IOException {
+        List<Path> out = new ArrayList<>();
+        try (var stream = Files.walk(dir)) {
+            stream.filter(p -> p.getFileName().toString().startsWith("Ops")
+                            && p.getFileName().toString().endsWith("Controller.java"))
+                    .sorted().forEach(out::add);
+        }
+        return out;
+    }
+
     /** 代码里的 {@code METHOD /path} 集合（排序后）。 */
     static List<String> mappings(Path root) throws IOException {
         List<String> out = new ArrayList<>();
         Path dir = controllerDir(root);
-        try (var stream = Files.list(dir)) {
-            for (Path file : stream.filter(p -> p.getFileName().toString().startsWith("Ops")
-                    && p.getFileName().toString().endsWith("Controller.java")).sorted().toList()) {
-                out.addAll(parse(Files.readString(file, StandardCharsets.UTF_8)));
-            }
+        for (Path file : controllerFiles(dir)) {
+            out.addAll(parse(Files.readString(file, StandardCharsets.UTF_8)));
         }
         out.sort((a, b) -> {
             String pa = a.substring(a.indexOf(' ') + 1), pb = b.substring(b.indexOf(' ') + 1);

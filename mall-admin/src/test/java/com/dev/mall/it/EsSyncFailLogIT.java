@@ -1,8 +1,8 @@
 package com.dev.mall.it;
 
 import com.dev.mall.common.security.InternalAuthInterceptor;
-import com.dev.mall.dao.EsSyncFailLogDao;
-import com.dev.mall.dto.EsSyncFailRow;
+import com.dev.mall.admin.product.dao.EsSyncFailLogDao;
+import com.dev.mall.admin.product.dto.EsSyncFailRow;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

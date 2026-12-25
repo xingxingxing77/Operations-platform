@@ -1,6 +1,6 @@
 package com.dev.mall.it;
 
-import com.dev.mall.service.PmsProductService;
+import com.dev.mall.admin.product.service.PmsProductService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;

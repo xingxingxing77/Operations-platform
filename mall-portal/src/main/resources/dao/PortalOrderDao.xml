@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.portal.dao.PortalOrderDao">
-    <resultMap id="orderDetailMap" type="com.dev.mall.portal.domain.OmsOrderDetail"
+<mapper namespace="com.dev.mall.portal.order.dao.PortalOrderDao">
+    <resultMap id="orderDetailMap" type="com.dev.mall.portal.order.dto.OmsOrderDetail"
                extends="com.dev.mall.mapper.OmsOrderMapper.BaseResultMap">
         <collection property="orderItemList" columnPrefix="ot_"
                     resultMap="com.dev.mall.mapper.OmsOrderItemMapper.BaseResultMap">
@@ -104,7 +104,7 @@
 
     <!-- 批30 N-4：订单角标一次问完。状态字典取自 oms_order.status 的建表注释
          （0待付款 1待发货 2已发货 3已完成 4已关闭 5无效订单）⇒ 5 与已删除的单一律不数。 -->
-    <select id="countByStatus" resultType="com.dev.mall.portal.domain.OrderStatusCountRow">
+    <select id="countByStatus" resultType="com.dev.mall.portal.order.dto.OrderStatusCountRow">
         SELECT status AS status, COUNT(*) AS cnt
         FROM oms_order
         WHERE member_id = #{memberId}

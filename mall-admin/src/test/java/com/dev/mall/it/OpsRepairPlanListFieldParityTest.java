@@ -86,7 +86,7 @@ class OpsRepairPlanListFieldParityTest {
     void detailShipsApprovalRequired() throws Exception {
         Path root = OpsApiProjectionGenerator.findRoot();
         String src = Files.readString(root.resolve(
-                "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairPlanService.java"),
+                "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairPlanService.java"),
                 StandardCharsets.UTF_8);
         int head = src.indexOf("public CommonResult<Map<String, Object>> repairPlanDetail(");
         assertThat(head).as("找不到详情口 repairPlanDetail（锚点过期，先量清楚新形状）").isGreaterThanOrEqualTo(0);
@@ -164,7 +164,7 @@ class OpsRepairPlanListFieldParityTest {
     private static List<String> listColumns() throws Exception {
         Path root = OpsApiProjectionGenerator.findRoot();
         String src = Files.readString(root.resolve(
-                "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairPlanRepository.java"),
+                "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairPlanRepository.java"),
                 StandardCharsets.UTF_8);
 
         // 只靠 FROM 子句定位会先撞上同一接口里位置更靠前的分页 COUNT 查询；

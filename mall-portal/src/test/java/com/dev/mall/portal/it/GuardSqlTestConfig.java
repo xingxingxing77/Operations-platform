@@ -1,9 +1,9 @@
 package com.dev.mall.portal.it;
 
 import com.dev.mall.model.UmsMember;
-import com.dev.mall.portal.service.UmsMemberCouponService;
-import com.dev.mall.portal.service.UmsMemberService;
-import com.dev.mall.portal.service.impl.UmsMemberCouponServiceImpl;
+import com.dev.mall.portal.marketing.service.UmsMemberCouponService;
+import com.dev.mall.portal.member.service.UmsMemberService;
+import com.dev.mall.portal.marketing.service.impl.UmsMemberCouponServiceImpl;
 import org.mybatis.spring.annotation.MapperScan;
 import org.mockito.Mockito;
 import org.springframework.context.annotation.Bean;
@@ -47,7 +47,7 @@ import javax.sql.DataSource;
  * 这样「注解写在实现类方法上还能不能生效」这件事本身就是被测对象之一。
  */
 @EnableTransactionManagement(proxyTargetClass = true)
-@MapperScan({"com.dev.mall.mapper", "com.dev.mall.portal.dao", "com.dev.mall.portal.seckill"})
+@MapperScan({"com.dev.mall.mapper", "com.dev.mall.portal.aftersale.dao", "com.dev.mall.portal.comment.dao", "com.dev.mall.portal.home.dao", "com.dev.mall.portal.marketing.dao", "com.dev.mall.portal.member.dao", "com.dev.mall.portal.ops.dao", "com.dev.mall.portal.order.dao", "com.dev.mall.portal.payment.dao", "com.dev.mall.portal.product.dao"})
 class GuardSqlTestConfig {
 
     /** 并发用例的连接池上限：hikari 32 连接，够 20 线程同时抢同一条 SKU */

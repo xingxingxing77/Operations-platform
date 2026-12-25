@@ -514,7 +514,7 @@ class OpsDiagnosisIT {
     @Test
     @DisplayName("门控声明在位：OpsDiagnosisController 必须挂 mall.ops.enabled=true 的 @ConditionalOnProperty")
     void controllerGateAnnotationDeclaresOpsEnabled() throws Exception {
-        Class<?> controller = Class.forName("com.dev.mall.controller.OpsDiagnosisController");
+        Class<?> controller = Class.forName("com.dev.mall.admin.ops.diagnosis.OpsDiagnosisController");
         org.springframework.boot.autoconfigure.condition.ConditionalOnProperty gate =
                 controller.getAnnotation(org.springframework.boot.autoconfigure.condition.ConditionalOnProperty.class);
         assertThat(gate).as("整类门控注解在位（门控关闭 ⇒ 路由不注册 = 404 语义）").isNotNull();

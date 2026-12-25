@@ -1,7 +1,7 @@
 package com.dev.mall.it;
 
-import com.dev.mall.ops.OpsDashboardRepository;
-import com.dev.mall.ops.OpsDashboardService;
+import com.dev.mall.admin.ops.observability.OpsDashboardRepository;
+import com.dev.mall.admin.ops.observability.OpsDashboardService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;

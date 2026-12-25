@@ -1,7 +1,7 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.domain.MemberProductCollection;
-import com.dev.mall.portal.domain.MemberReadHistory;
+import com.dev.mall.portal.member.domain.MemberProductCollection;
+import com.dev.mall.portal.member.domain.MemberReadHistory;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.AfterEach;

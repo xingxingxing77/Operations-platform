@@ -1,6 +1,6 @@
 package com.dev.mall.it;
 
-import com.dev.mall.controller.OpsWorkflowController;
+import com.dev.mall.admin.ops.workflow.OpsWorkflowController;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -31,24 +31,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OpsErrorLeakGateTest {
 
     private static final List<String> CONTROLLERS = List.of(
-            "mall-admin/src/main/java/com/dev/mall/controller/OpsRepairPlanController.java",
-            "mall-admin/src/main/java/com/dev/mall/controller/OpsIncidentController.java",
-            "mall-admin/src/main/java/com/dev/mall/controller/OpsDiagnosisController.java",
-            "mall-admin/src/main/java/com/dev/mall/controller/OpsDashboardController.java",
-            "mall-admin/src/main/java/com/dev/mall/controller/OpsRepairDryRunController.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairPlanController.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/incident/OpsIncidentController.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/diagnosis/OpsDiagnosisController.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/observability/OpsDashboardController.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairDryRunController.java",
             // F-P3-1~F-P3-4 起：方法体搬进业务层与数据库层，异常原文最可能出现在这里
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsObservabilityService.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsObservabilityRepository.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsDashboardService.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsDashboardRepository.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsDiagnosisService.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsDiagnosisRepository.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsIncidentService.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsIncidentRepository.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairDryRunService.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairDryRunRepository.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairPlanService.java",
-            "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairPlanRepository.java");
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/observability/OpsObservabilityService.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/observability/OpsObservabilityRepository.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/observability/OpsDashboardService.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/observability/OpsDashboardRepository.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/diagnosis/OpsDiagnosisService.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/diagnosis/OpsDiagnosisRepository.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/incident/OpsIncidentService.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/incident/OpsIncidentRepository.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairDryRunService.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairDryRunRepository.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairPlanService.java",
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairPlanRepository.java");
 
     /** 正向对照：这段「坏写法」必须被同一个判定函数抓到，否则后面的零命中断言等于没测。 */
     private static final String BAD_SAMPLE =

@@ -2,20 +2,20 @@ package com.dev.mall.it;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.constant.SeckillKeyUtil;
-import com.dev.mall.component.OpsRepairGateway;
-import com.dev.mall.component.OpsRepairVerifier;
-import com.dev.mall.dao.SeckillStockAdminDao;
-import com.dev.mall.dto.EsSyncFailRow;
-import com.dev.mall.dto.EsSyncReplayResult;
-import com.dev.mall.dto.SeckillStockView;
-import com.dev.mall.feign.PortalOpsClient;
-import com.dev.mall.feign.SearchIndexClient;
-import com.dev.mall.ops.ActionRegistry;
-import com.dev.mall.service.OmsOrderReturnApplyService;
-import com.dev.mall.service.OmsOrderService;
-import com.dev.mall.service.ProductIndexSyncService;
-import com.dev.mall.service.SeckillStockAdminService;
-import com.dev.mall.service.impl.SeckillStockAdminServiceImpl;
+import com.dev.mall.admin.ops.repair.OpsRepairGateway;
+import com.dev.mall.admin.ops.repair.OpsRepairVerifier;
+import com.dev.mall.admin.marketing.dao.SeckillStockAdminDao;
+import com.dev.mall.admin.product.dto.EsSyncFailRow;
+import com.dev.mall.admin.product.dto.EsSyncReplayResult;
+import com.dev.mall.admin.marketing.dto.SeckillStockView;
+import com.dev.mall.admin.shared.client.PortalOpsClient;
+import com.dev.mall.admin.shared.client.SearchIndexClient;
+import com.dev.mall.admin.ops.repair.ActionRegistry;
+import com.dev.mall.admin.aftersale.service.OmsOrderReturnApplyService;
+import com.dev.mall.admin.order.service.OmsOrderService;
+import com.dev.mall.admin.product.service.ProductIndexSyncService;
+import com.dev.mall.admin.marketing.service.SeckillStockAdminService;
+import com.dev.mall.admin.marketing.service.impl.SeckillStockAdminServiceImpl;
 
 import feign.Response;
 import org.apache.ibatis.session.SqlSessionFactory;
@@ -2233,7 +2233,7 @@ class OpsRepairGatewayIT {
         }
 
         @Override
-        public java.util.List<com.dev.mall.dto.SeckillStockMismatchRow> mismatches(int limit) {
+        public java.util.List<com.dev.mall.admin.marketing.dto.SeckillStockMismatchRow> mismatches(int limit) {
             return java.util.List.of();  // 接口新增方法：审计-only 桩不承载偏差检测面
         }
 

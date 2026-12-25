@@ -1,10 +1,10 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.seckill.SeckillKeys;
-import com.dev.mall.portal.seckill.SeckillProperties;
-import com.dev.mall.portal.seckill.SeckillSessionService;
-import com.dev.mall.portal.seckill.SeckillTradeService;
-import com.dev.mall.portal.seckill.dto.SeckillGrabResult;
+import com.dev.mall.portal.marketing.component.SeckillKeys;
+import com.dev.mall.portal.marketing.component.SeckillProperties;
+import com.dev.mall.portal.marketing.service.SeckillSessionService;
+import com.dev.mall.portal.marketing.service.SeckillTradeService;
+import com.dev.mall.portal.marketing.dto.SeckillGrabResult;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;

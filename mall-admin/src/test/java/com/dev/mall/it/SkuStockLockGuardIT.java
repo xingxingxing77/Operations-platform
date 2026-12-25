@@ -1,8 +1,8 @@
 package com.dev.mall.it;
 
-import com.dev.mall.dao.PmsSkuStockDao;
+import com.dev.mall.admin.product.dao.PmsSkuStockDao;
 import com.dev.mall.model.PmsSkuStock;
-import com.dev.mall.service.PmsSkuStockService;
+import com.dev.mall.admin.product.service.PmsSkuStockService;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

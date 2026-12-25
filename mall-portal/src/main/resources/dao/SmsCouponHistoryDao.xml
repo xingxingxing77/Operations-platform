@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.portal.dao.SmsCouponHistoryDao">
-    <resultMap id="couponHistoryDetailMap" type="com.dev.mall.portal.domain.SmsCouponHistoryDetail"
+<mapper namespace="com.dev.mall.portal.marketing.dao.SmsCouponHistoryDao">
+    <resultMap id="couponHistoryDetailMap" type="com.dev.mall.portal.marketing.dto.SmsCouponHistoryDetail"
                extends="com.dev.mall.mapper.SmsCouponHistoryMapper.BaseResultMap">
         <association property="coupon" resultMap="com.dev.mall.mapper.SmsCouponMapper.BaseResultMap" columnPrefix="c_">
         </association>

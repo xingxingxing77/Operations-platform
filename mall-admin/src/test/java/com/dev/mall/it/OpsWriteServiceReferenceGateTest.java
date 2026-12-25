@@ -30,9 +30,16 @@ class OpsWriteServiceReferenceGateTest {
 
     /** 写业务类 → 唯一允许引用它的接口类（相对仓库根的路径）。 */
     private static final Map<String, String> ALLOWED = Map.of(
-            "OpsDiagnosisService", "mall-admin/src/main/java/com/dev/mall/controller/OpsDiagnosisController.java",
-            "OpsIncidentService", "mall-admin/src/main/java/com/dev/mall/controller/OpsIncidentController.java",
-            "OpsRepairPlanService", "mall-admin/src/main/java/com/dev/mall/controller/OpsRepairPlanController.java");
+            "OpsDiagnosisService", "mall-admin/src/main/java/com/dev/mall/admin/ops/diagnosis/OpsDiagnosisController.java",
+            "OpsIncidentService", "mall-admin/src/main/java/com/dev/mall/admin/ops/incident/OpsIncidentController.java",
+            "OpsRepairPlanService", "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairPlanController.java");
+
+    private static final Map<String, String> SERVICE_FILES = Map.of(
+            "OpsDiagnosisService", "mall-admin/src/main/java/com/dev/mall/admin/ops/diagnosis/OpsDiagnosisService.java",
+            "OpsIncidentService", "mall-admin/src/main/java/com/dev/mall/admin/ops/incident/OpsIncidentService.java",
+            "OpsRepairPlanService", "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairPlanService.java");
+
+
 
     /** 去掉块注释与行注释；注释里的类名不算调用。 */
     private static final Pattern COMMENTS = Pattern.compile("/\\*.*?\\*/|//[^\\n]*", Pattern.DOTALL);
@@ -49,7 +56,7 @@ class OpsWriteServiceReferenceGateTest {
         List<String> bad = new ArrayList<>();
         for (Map.Entry<String, String> e : ALLOWED.entrySet()) {
             String service = e.getKey();
-            Path serviceFile = root.resolve(MAIN).resolve("com/dev/mall/ops/" + service + ".java");
+            Path serviceFile = root.resolve(SERVICE_FILES.get(service));
             assertThat(serviceFile).as("业务类文件不存在：%s", service).exists();
             for (Path p : sources) {
                 if (p.equals(serviceFile)) {

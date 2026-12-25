@@ -1,7 +1,7 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.component.MessageAttemptRecorder;
-import com.dev.mall.portal.component.TradeFactRecorder;
+import com.dev.mall.portal.ops.component.MessageAttemptRecorder;
+import com.dev.mall.portal.ops.component.TradeFactRecorder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;

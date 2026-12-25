@@ -1,6 +1,6 @@
 package com.dev.mall.it;
 
-import com.dev.mall.service.OmsOrderService;
+import com.dev.mall.admin.order.service.OmsOrderService;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;

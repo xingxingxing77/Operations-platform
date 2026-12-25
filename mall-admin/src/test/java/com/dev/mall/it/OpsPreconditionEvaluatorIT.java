@@ -1,6 +1,6 @@
 package com.dev.mall.it;
 
-import com.dev.mall.component.OpsPreconditionEvaluator;
+import com.dev.mall.admin.ops.repair.OpsPreconditionEvaluator;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;

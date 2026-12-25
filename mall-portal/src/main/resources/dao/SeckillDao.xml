@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.portal.seckill.SeckillDao">
+<mapper namespace="com.dev.mall.portal.marketing.dao.SeckillDao">
     <sql id="goodsColumns">
         SELECT r.id seckillGoodsId,
                r.flash_promotion_id promotionId,
@@ -22,12 +22,12 @@
                  JOIN pms_sku_stock s ON s.id = (SELECT MIN(id) FROM pms_sku_stock WHERE product_id = r.product_id)
     </sql>
 
-    <select id="selectGoods" resultType="com.dev.mall.portal.seckill.dto.SeckillGoods">
+    <select id="selectGoods" resultType="com.dev.mall.portal.marketing.dto.SeckillGoods">
         <include refid="goodsColumns"/>
         WHERE r.id = #{seckillGoodsId}
     </select>
 
-    <select id="selectGoodsBySession" resultType="com.dev.mall.portal.seckill.dto.SeckillGoods">
+    <select id="selectGoodsBySession" resultType="com.dev.mall.portal.marketing.dto.SeckillGoods">
         <include refid="goodsColumns"/>
         WHERE r.flash_promotion_id = #{promotionId}
           AND r.flash_promotion_session_id = #{sessionId}
@@ -66,7 +66,7 @@
     <!--T-19 甲档：只认「仍占位」的那一行（cancelled=0）。超时取消过的行 active_flag 为 NULL，
         不再算占位 ⇒ 取消后重买时这里查不到旧行，抢购入口据此放行；多行时取最新一条（同状态在库里唯一，
         加 LIMIT 1 是为了历史脏数据不把 MyBatis 打成 TooManyResults）-->
-    <select id="selectPurchase" resultType="com.dev.mall.portal.seckill.dto.SeckillPurchase">
+    <select id="selectPurchase" resultType="com.dev.mall.portal.marketing.dto.SeckillPurchase">
         SELECT id,
                member_id memberId,
                session_id sessionId,
@@ -87,7 +87,7 @@
         LIMIT 1
     </select>
 
-    <select id="selectPurchaseByOrder" resultType="com.dev.mall.portal.seckill.dto.SeckillPurchase">
+    <select id="selectPurchaseByOrder" resultType="com.dev.mall.portal.marketing.dto.SeckillPurchase">
         SELECT id,
                member_id memberId,
                session_id sessionId,
@@ -127,7 +127,7 @@
           AND delete_status = 0
     </update>
 
-    <select id="selectUnpaidExpired" resultType="com.dev.mall.portal.seckill.SeckillCancelMessage">
+    <select id="selectUnpaidExpired" resultType="com.dev.mall.portal.marketing.component.SeckillCancelMessage">
         SELECT p.order_id       orderId,
                p.order_sn       orderSn,
                p.member_id      memberId,

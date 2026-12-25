@@ -1,9 +1,9 @@
 package com.dev.mall.it;
 
-import com.dev.mall.component.TraceStore;
-import com.dev.mall.component.TraceWindowStore;
-import com.dev.mall.component.ZipkinTraceStore;
-import com.dev.mall.util.StpMerchantUtil;
+import com.dev.mall.admin.shared.observability.TraceStore;
+import com.dev.mall.admin.shared.observability.TraceWindowStore;
+import com.dev.mall.admin.shared.observability.ZipkinTraceStore;
+import com.dev.mall.admin.merchant.account.security.StpMerchantUtil;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;

@@ -30,7 +30,7 @@ class OpsAuditPhaseGrammarTest {
             Set.of("attempt", "success", "failure", "recovery", "pending");
 
     private static final String GATEWAY =
-            "mall-admin/src/main/java/com/dev/mall/component/OpsRepairGateway.java";
+            "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairGateway.java";
     private static final String SCHEMA_SCRIPT = "document/sql/upgrade-ops-tables.sql";
 
     private static Path require(String relative) {

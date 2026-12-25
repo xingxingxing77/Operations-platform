@@ -1,11 +1,11 @@
 package com.dev.mall.portal.it;
 
 import com.dev.mall.model.OmsRefundSideEffectFailLog;
-import com.dev.mall.portal.dao.PortalCouponDao;
-import com.dev.mall.portal.domain.RefundContext;
-import com.dev.mall.portal.service.AlipayRefundService;
-import com.dev.mall.portal.service.RefundSideEffectService;
-import com.dev.mall.portal.service.UmsMemberService;
+import com.dev.mall.portal.marketing.dao.PortalCouponDao;
+import com.dev.mall.portal.aftersale.dto.RefundContext;
+import com.dev.mall.portal.payment.service.AlipayRefundService;
+import com.dev.mall.portal.aftersale.service.RefundSideEffectService;
+import com.dev.mall.portal.member.service.UmsMemberService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -182,7 +182,7 @@ class RefundSideEffectFailIT {
         assertThat(ok).isEqualTo(1);
         // 整单全退：抵扣积分 100 一次退完
         verify(umsMemberService).addIntegrationAndGrowth(eq(MEMBER_ID), eq(100), eq(0),
-                eq(com.dev.mall.portal.constant.IntegrationChangeSource.REFUND_POINTS_RETURN), anyString());
+                eq(com.dev.mall.portal.shared.constant.IntegrationChangeSource.REFUND_POINTS_RETURN), anyString());
         assertThat(sideEffectService.listByStatus(0, 100).stream()
                 .filter(l -> l.getId().equals(row.getId())).findFirst().orElse(null)).isNull();
     }

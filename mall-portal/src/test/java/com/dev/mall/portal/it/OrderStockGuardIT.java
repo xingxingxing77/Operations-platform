@@ -1,6 +1,6 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.dao.PortalOrderDao;
+import com.dev.mall.portal.order.dao.PortalOrderDao;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;

@@ -1,7 +1,7 @@
 package com.dev.mall.common.cache;
 
 import com.dev.mall.model.UmsMember;
-import com.dev.mall.portal.service.impl.UmsMemberCacheServiceImpl;
+import com.dev.mall.portal.member.service.impl.UmsMemberCacheServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

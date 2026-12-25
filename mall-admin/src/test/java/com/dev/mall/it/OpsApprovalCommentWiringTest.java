@@ -25,7 +25,7 @@ class OpsApprovalCommentWiringTest {
     void approvedPathCallsPersistApprovalComment() throws Exception {
         Path root = OpsApiProjectionGenerator.findRoot();
         String src = Files.readString(root.resolve(
-                "mall-admin/src/main/java/com/dev/mall/ops/OpsRepairPlanService.java"),
+                "mall-admin/src/main/java/com/dev/mall/admin/ops/repair/OpsRepairPlanService.java"),
                 StandardCharsets.UTF_8);
         int approved = src.indexOf("if (\"APPROVED\".equals(rc)) {");
         if (approved < 0) {

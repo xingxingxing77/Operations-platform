@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.dao.PmsCommentAiListDao">
+<mapper namespace="com.dev.mall.admin.comment.dao.PmsCommentAiListDao">
 
     <!--
       后台评价列表 = MBG 那条 selectByExampleWithBLOBs 的等价查询 + A5 的六列。
@@ -9,7 +9,7 @@
       过滤/排序与 MBG 那条**逐字一致**（product_id / show_status / create_time desc）——
       本批只多带列。
     -->
-    <select id="selectListWithAi" resultType="com.dev.mall.dto.PmsCommentWithAi">
+    <select id="selectListWithAi" resultType="com.dev.mall.admin.comment.dto.PmsCommentWithAi">
         SELECT c.id                AS id,
                c.product_id        AS productId,
                c.member_id         AS memberId,

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.dao.PmsCommentStatusDao">
+<mapper namespace="com.dev.mall.admin.comment.dao.PmsCommentStatusDao">
 
     <!--
       评价显示状态的带守卫写入（04 §H-4；Dao 注释有完整缘由，⛔ 别删守卫图省事）。

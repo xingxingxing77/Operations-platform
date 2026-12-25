@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>缺陷原形（台账 F3-R07）：拆三层时把接口类的静态纯函数留下，业务类跨包调用，
  * 形成 {@code ops → controller} 的包依赖；接口类改名/搬包会牵动业务类。
- * F-P3-FIX-3 已把函数本体搬到 {@link com.dev.mall.ops.OpsViewNormals}，接口类只保留同名委托。
+ * F-P3-FIX-3 已把函数本体搬到 {@link com.dev.mall.admin.ops.common.OpsViewNormals}，接口类只保留同名委托。
  *
  * <p>本闸扫描 {@code mall-admin/src/main/java/com/dev/mall/ops} 下全部 Java 文件：
  * 代码里不得出现 {@code import com.dev.mall.controller.*} 或 {@code OpsXxxController} 类型引用；
@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OpsLayerDependencyGateTest {
 
     private static final Pattern CONTROLLER_IMPORT =
-            Pattern.compile("import\\s+com\\.dev\\.mall\\.controller\\.");
+            Pattern.compile("import\\s+com\\.dev\\.mall\\.[\\w.]*Ops[A-Za-z0-9]+Controller;");
     private static final Pattern CONTROLLER_TYPE =
             Pattern.compile("\\bOps[A-Za-z0-9]+Controller\\b");
     private static final Pattern COMMENTS = Pattern.compile("/\\*.*?\\*/|//[^\\n]*", Pattern.DOTALL);
@@ -35,10 +35,10 @@ class OpsLayerDependencyGateTest {
     @Test
     void opsPackageDoesNotReferenceControllers() throws Exception {
         Path root = OpsApiProjectionGenerator.findRoot();
-        Path dir = root.resolve("mall-admin/src/main/java/com/dev/mall/ops");
+        Path dir = root.resolve("mall-admin/src/main/java/com/dev/mall/admin/ops");
         List<Path> files;
         try (var stream = Files.walk(dir)) {
-            files = stream.filter(p -> p.toString().endsWith(".java")).sorted().toList();
+            files = stream.filter(p -> p.toString().endsWith(".java") && !p.getFileName().toString().endsWith("Controller.java")).sorted().toList();
         }
         assertThat(files.size()).as("扫描面太小 ⇒ 路径解析不对，这条绿不算证据").isGreaterThan(10);
 
@@ -57,7 +57,7 @@ class OpsLayerDependencyGateTest {
     /** 阳性对照：代码里的 import/类型引用必须报出，注释里的类名不算。 */
     @Test
     void detectorHasTeethOnSyntheticFixture() {
-        assertThat(violations("import com.dev.mall.controller.OpsIncidentController;"))
+        assertThat(violations("import com.dev.mall.admin.ops.incident.OpsIncidentController;"))
                 .as("import 必须被抓到").isNotEmpty();
         assertThat(violations("class Probe { OpsRepairPlanController controller; }"))
                 .as("类型引用必须被抓到").isNotEmpty();

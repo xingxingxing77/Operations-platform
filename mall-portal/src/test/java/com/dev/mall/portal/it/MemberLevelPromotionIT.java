@@ -2,10 +2,10 @@ package com.dev.mall.portal.it;
 
 import com.dev.mall.mapper.UmsMemberLevelMapper;
 import com.dev.mall.mapper.UmsMemberMapper;
-import com.dev.mall.portal.constant.IntegrationChangeSource;
-import com.dev.mall.portal.dao.UmsMemberDao;
-import com.dev.mall.portal.service.UmsMemberCacheService;
-import com.dev.mall.portal.service.impl.UmsMemberServiceImpl;
+import com.dev.mall.portal.shared.constant.IntegrationChangeSource;
+import com.dev.mall.portal.member.dao.UmsMemberDao;
+import com.dev.mall.portal.member.service.UmsMemberCacheService;
+import com.dev.mall.portal.member.service.impl.UmsMemberServiceImpl;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

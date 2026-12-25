@@ -1,8 +1,8 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.dao.SmsCouponHistoryDao;
-import com.dev.mall.portal.domain.SmsCouponHistoryDetail;
-import com.dev.mall.portal.service.UmsMemberCouponService;
+import com.dev.mall.portal.marketing.dao.SmsCouponHistoryDao;
+import com.dev.mall.portal.marketing.dto.SmsCouponHistoryDetail;
+import com.dev.mall.portal.marketing.service.UmsMemberCouponService;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

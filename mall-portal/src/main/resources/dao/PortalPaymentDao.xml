@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.portal.dao.PortalPaymentDao">
+<mapper namespace="com.dev.mall.portal.payment.dao.PortalPaymentDao">
     <update id="markPaidByOrderSn">
         UPDATE oms_order
         SET status        = 1,
@@ -46,7 +46,7 @@
     </update>
 
     <!-- B-MT8：存量回填后 legacy=1 子单也有 sub_order_id；旧退款路径必须以 subOrderId=null 分流（D122） -->
-    <select id="selectRefundContext" resultType="com.dev.mall.portal.domain.RefundContext">
+    <select id="selectRefundContext" resultType="com.dev.mall.portal.aftersale.dto.RefundContext">
         SELECT a.id              applyId,
                a.order_id        orderId,
                a.order_sn        orderSn,

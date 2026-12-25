@@ -1,7 +1,7 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.domain.RefundContext;
-import com.dev.mall.portal.service.refund.LocalStubRefundChannel;
+import com.dev.mall.portal.aftersale.dto.RefundContext;
+import com.dev.mall.portal.aftersale.channel.LocalStubRefundChannel;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;

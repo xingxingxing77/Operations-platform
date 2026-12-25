@@ -1,8 +1,8 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.constant.TradeEventType;
-import com.dev.mall.portal.service.AlipayService;
-import com.dev.mall.portal.service.OmsPortalOrderService;
+import com.dev.mall.portal.shared.constant.TradeEventType;
+import com.dev.mall.portal.payment.service.AlipayService;
+import com.dev.mall.portal.order.service.OmsPortalOrderService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -213,7 +213,7 @@ class TradeEventReadApiIT {
     @DisplayName("R4 双门之二（mall.ops.enabled）：门控声明在位 ⇒ 关档时整类不注册路由")
     void opsGateAnnotationIsDeclaredOnTheController() {
         org.springframework.boot.autoconfigure.condition.ConditionalOnProperty gate =
-                com.dev.mall.portal.controller.InternalOpsTradeEventController.class
+                com.dev.mall.portal.ops.controller.InternalOpsTradeEventController.class
                         .getAnnotation(org.springframework.boot.autoconfigure.condition.ConditionalOnProperty.class);
         assertThat(gate).as("只读口必须挂 mall.ops.enabled 的 @ConditionalOnProperty（形制照 InternalOpsPayQueryController）")
                 .isNotNull();

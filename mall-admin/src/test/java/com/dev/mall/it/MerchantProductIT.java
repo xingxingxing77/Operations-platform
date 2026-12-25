@@ -2,7 +2,7 @@ package com.dev.mall.it;
 
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.crypto.digest.BCrypt;
-import com.dev.mall.util.StpMerchantUtil;
+import com.dev.mall.admin.merchant.account.security.StpMerchantUtil;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;

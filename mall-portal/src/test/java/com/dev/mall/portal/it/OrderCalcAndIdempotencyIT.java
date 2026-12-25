@@ -3,7 +3,7 @@ package com.dev.mall.portal.it;
 import cn.hutool.crypto.digest.BCrypt;
 import com.dev.mall.mapper.OmsOrderMapper;
 import com.dev.mall.model.OmsOrder;
-import com.dev.mall.portal.service.OrderSubmitIdempotentGuard;
+import com.dev.mall.portal.order.service.OrderSubmitIdempotentGuard;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -87,7 +87,7 @@ class OrderCalcAndIdempotencyIT {
     private OmsOrderMapper orderMapper;
     /** 会员缓存可能在别的用例里留下旧实体（缓存读优先于 DB），新用例起手先删掉，确保读到本用例铺的数据 */
     @Autowired
-    private com.dev.mall.portal.service.UmsMemberCacheService memberCacheService;
+    private com.dev.mall.portal.member.service.UmsMemberCacheService memberCacheService;
     @Value("${redis.database}")
     private String redisDatabase;
 

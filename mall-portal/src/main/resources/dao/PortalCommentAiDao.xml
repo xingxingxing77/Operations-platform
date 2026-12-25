@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.portal.dao.PortalCommentAiDao">
+<mapper namespace="com.dev.mall.portal.comment.dao.PortalCommentAiDao">
 
     <!--
       A5：分析结果的六列回写（T-54）。`ai_analyze_time` 取库时间 —— 采集端与应用端时钟不一致时，

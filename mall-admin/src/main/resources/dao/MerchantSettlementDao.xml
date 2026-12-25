@@ -4,7 +4,7 @@
     B-MT9 结算引擎持久层（mall-admin；显式列别名，admin 未开 map-underscore-to-camel-case）。
     锁顺序统一：先 oms_sub_order 行锁，再结算行/余额行，避免结算与冲减交叉死锁。
 -->
-<mapper namespace="com.dev.mall.dao.MerchantSettlementDao">
+<mapper namespace="com.dev.mall.admin.merchant.settlement.dao.MerchantSettlementDao">
 
     <select id="selectSettleCandidates" resultType="java.lang.Long">
         SELECT s.id
@@ -427,7 +427,7 @@
         update_time AS updateTime
     </sql>
 
-    <select id="aggregateStatement" resultType="com.dev.mall.dto.StatementAggregate">
+    <select id="aggregateStatement" resultType="com.dev.mall.admin.merchant.settlement.dto.StatementAggregate">
         SELECT
             COALESCE(SUM(CASE WHEN create_time &lt; #{start,jdbcType=VARCHAR} THEN amount ELSE 0 END), 0)
                 AS openingAvailable,

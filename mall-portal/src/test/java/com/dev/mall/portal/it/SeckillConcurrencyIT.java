@@ -1,13 +1,13 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.seckill.SeckillCancelMessage;
-import com.dev.mall.portal.seckill.SeckillKeys;
-import com.dev.mall.portal.seckill.SeckillProperties;
-import com.dev.mall.portal.seckill.SeckillQuotaCas;
-import com.dev.mall.portal.seckill.SeckillSessionService;
-import com.dev.mall.portal.seckill.SeckillTradeService;
-import com.dev.mall.portal.seckill.dto.SeckillGrabResult;
-import com.dev.mall.portal.seckill.dto.SeckillPassResult;
+import com.dev.mall.portal.marketing.component.SeckillCancelMessage;
+import com.dev.mall.portal.marketing.component.SeckillKeys;
+import com.dev.mall.portal.marketing.component.SeckillProperties;
+import com.dev.mall.portal.marketing.component.SeckillQuotaCas;
+import com.dev.mall.portal.marketing.service.SeckillSessionService;
+import com.dev.mall.portal.marketing.service.SeckillTradeService;
+import com.dev.mall.portal.marketing.dto.SeckillGrabResult;
+import com.dev.mall.portal.marketing.dto.SeckillPassResult;
 
 import cn.dev33.satoken.exception.SaTokenContextException;
 import org.junit.jupiter.api.AfterEach;
@@ -292,7 +292,7 @@ class SeckillConcurrencyIT {
         // 上面三条验证的是「被拦」；「拦在 CAS 之前」只能靠源码顺序确认——因为 CAS 在地址查询之后，
         // 而地址那步在直调 Service 的测试线程里到不了（拿不到会话）。所以这里读源码比行号。
         List<String> lines = Files.readAllLines(Paths.get(
-                "src/main/java/com/dev/mall/portal/seckill/SeckillTradeService.java"), StandardCharsets.UTF_8);
+                "src/main/java/com/dev/mall/portal/marketing/service/SeckillTradeService.java"), StandardCharsets.UTF_8);
         // 锚点必须是整道闸门的最后一处，不能只看 `evaluate(` 那一行：
         // 若只取求值点，把留痕与拦截挪到 CAS 之后这条断言仍会通过（求值点还在前面），等于没约束；
         // 因此取求值 / 留痕 / 拦截三处行号的最大值。

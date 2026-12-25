@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.dao.PmsSkuStockDao">
+<mapper namespace="com.dev.mall.admin.product.dao.PmsSkuStockDao">
     <insert id="insertList">
         INSERT INTO pms_sku_stock (product_id, sku_code, price, stock, low_stock, pic, sale, sp_data) VALUES
         <foreach collection="list" item="item" index="index" separator=",">
@@ -55,7 +55,7 @@
          两条口径边界（刻意）：① 负值行**不**叠加 `lock_drift`（`lock_stock >= 0` 守在前）⇒ 既有 `negative_lock`/
          `negative_sellable` 读数逐字不变；② 可售已为负的行也不叠加（`sellable >= 0` 守在前）。
          🔴 本口仍**只读**：`lock_drift` 让人看见账实不符，清洗归受控写口（M11-6 写半）与用户处置。 -->
-    <select id="selectStockAnomalies" resultType="com.dev.mall.dto.StockAnomalyRow">
+    <select id="selectStockAnomalies" resultType="com.dev.mall.admin.inventory.dto.StockAnomalyRow">
         SELECT s.id                                          AS skuId,
                s.product_id                                  AS productId,
                s.sku_code                                    AS skuCode,

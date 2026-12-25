@@ -1,6 +1,6 @@
 package com.dev.mall.it;
 
-import com.dev.mall.component.OpsRepairGateway;
+import com.dev.mall.admin.ops.repair.OpsRepairGateway;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;

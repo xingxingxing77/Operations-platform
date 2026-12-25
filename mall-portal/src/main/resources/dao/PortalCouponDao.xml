@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.dev.mall.portal.dao.PortalCouponDao">
+<mapper namespace="com.dev.mall.portal.marketing.dao.PortalCouponDao">
     <!-- 相对更新 + 剩余名额守卫：并发领券时由 InnoDB 行锁串行化，
          避免「查出来 count=1 → 两个人各自写回 0」把券超发出去 -->
     <update id="decreaseCount">

@@ -5,7 +5,7 @@ import com.dev.mall.model.PmsProductCategory;
 import com.dev.mall.model.PmsProductCategoryExample;
 import com.dev.mall.mapper.PmsProductCategoryMapper;
 import com.dev.mall.mapper.PmsProductMapper;
-import com.dev.mall.service.PmsProductService;
+import com.dev.mall.admin.product.service.PmsProductService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;

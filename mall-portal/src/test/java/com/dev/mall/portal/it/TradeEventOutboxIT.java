@@ -1,9 +1,9 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.component.TradeEventRecorder;
-import com.dev.mall.portal.constant.TradeEventType;
-import com.dev.mall.portal.service.AlipayService;
-import com.dev.mall.portal.service.OmsPortalOrderService;
+import com.dev.mall.portal.ops.component.TradeEventRecorder;
+import com.dev.mall.portal.shared.constant.TradeEventType;
+import com.dev.mall.portal.payment.service.AlipayService;
+import com.dev.mall.portal.order.service.OmsPortalOrderService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;

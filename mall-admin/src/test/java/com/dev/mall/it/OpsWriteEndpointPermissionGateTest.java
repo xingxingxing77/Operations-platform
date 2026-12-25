@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>缺陷账（2026-10-26，前端仓深度检查轮 → 本仓 K 批闭合）：`/ops/**` 的写口此前分成两半——
  * 审批家族（precheck / approval-challenge / approve / reject / execute）带
- * {@link com.dev.mall.component.AiOperationsPermission} 资源位校验，而
+ * {@link com.dev.mall.admin.shared.security.AiOperationsPermission} 资源位校验，而
  * 触发诊断 / 取消运行 / 签发票据 / 人工报障 / 加备注 / 关闭事件 / 建工作流 / tick
  * 这 8 个**只要求登录**。⇒ 任何拿到后台会话的账号都能触发模型运行与推进工作流。
  * 本闸钉的是「下一处新增写口别再漏」，⛔ 只算旧账。
@@ -64,12 +64,12 @@ class OpsWriteEndpointPermissionGateTest {
     @Test
     void everyOpsWriteEndpointCarriesResourcePermissionGuard() throws IOException {
         Path dir = OpsApiProjectionGenerator.findRoot()
-                .resolve("mall-admin/src/main/java/com/dev/mall/controller");
-        assertThat(dir).as("控制器目录没找到 ⇒ 路径解析不对，这条绿不算证据").isDirectory();
+                .resolve("mall-admin/src/main/java/com/dev/mall/admin");
+        assertThat(dir).as("控制器根目录没找到 ⇒ 路径解析不对，这条绿不算证据").isDirectory();
 
         List<Write> writes = new ArrayList<>();
-        try (var stream = Files.list(dir)) {
-            for (Path p : stream.filter(f -> f.toString().endsWith(".java")).sorted().toList()) {
+        try (var stream = Files.walk(dir)) {
+            for (Path p : stream.filter(f -> f.getFileName().toString().endsWith("Controller.java")).sorted().toList()) {
                 writes.addAll(scan(p.getFileName().toString(), Files.readString(p, StandardCharsets.UTF_8)));
             }
         }

@@ -1,7 +1,7 @@
 package com.dev.mall.it;
 
-import com.dev.mall.dto.OmsUpdateStatusParam;
-import com.dev.mall.service.OmsOrderReturnApplyService;
+import com.dev.mall.admin.order.dto.OmsUpdateStatusParam;
+import com.dev.mall.admin.aftersale.service.OmsOrderReturnApplyService;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;

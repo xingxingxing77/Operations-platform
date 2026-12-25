@@ -1,10 +1,10 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.portal.constant.AuthCodeScene;
-import com.dev.mall.portal.service.UmsMemberCacheService;
-import com.dev.mall.portal.service.UmsMemberService;
-import com.dev.mall.portal.service.sms.LoggingSmsChannel;
-import com.dev.mall.portal.util.AuthCodeDigest;
+import com.dev.mall.portal.shared.constant.AuthCodeScene;
+import com.dev.mall.portal.member.service.UmsMemberCacheService;
+import com.dev.mall.portal.member.service.UmsMemberService;
+import com.dev.mall.portal.shared.sms.LoggingSmsChannel;
+import com.dev.mall.portal.shared.util.AuthCodeDigest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;

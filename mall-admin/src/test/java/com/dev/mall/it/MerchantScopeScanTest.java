@@ -2,8 +2,8 @@ package com.dev.mall.it;
 
 import com.dev.mall.common.annotation.MerchantScoped;
 import com.dev.mall.common.annotation.PlatformOnly;
-import com.dev.mall.component.MerchantAuthInterceptor;
-import com.dev.mall.component.MerchantScopeContract;
+import com.dev.mall.admin.merchant.account.security.MerchantAuthInterceptor;
+import com.dev.mall.admin.merchant.account.security.MerchantScopeContract;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -98,7 +98,7 @@ class MerchantScopeScanTest {
     void everyMerchantEndpointIsScopedAndRegisteredInInventory() throws IOException {
         Path root = OpsApiProjectionGenerator.findRoot();
         List<InventoryRow> inventory = parseInventory(root.resolve(INVENTORY_FILE));
-        List<ParsedController> controllers = parseControllers(root.resolve("mall-admin/src/main/java/com/dev/mall/controller"));
+        List<ParsedController> controllers = parseControllers(root.resolve("mall-admin/src/main/java/com/dev/mall/admin"));
 
         List<Handler> handlers = new ArrayList<>();
         List<Handler> platformHandlers = new ArrayList<>();
@@ -320,8 +320,9 @@ class MerchantScopeScanTest {
     private static List<ParsedController> parseControllers(Path dir) throws IOException {
         assertThat(dir).as("控制器目录没找到 ⇒ 路径解析不对，这条绿不算证据").isDirectory();
         List<ParsedController> out = new ArrayList<>();
-        try (var stream = Files.list(dir)) {
-            for (Path p : stream.filter(f -> f.toString().endsWith(".java")).sorted().toList()) {
+        try (var stream = Files.walk(dir)) {
+            for (Path p : stream.filter(f -> f.getFileName().toString().endsWith("Controller.java")
+                    && f.toString().replace('\\', '/').contains("/controller/")).sorted().toList()) {
                 out.add(parse(p.getFileName().toString(), Files.readString(p, StandardCharsets.UTF_8)));
             }
         }

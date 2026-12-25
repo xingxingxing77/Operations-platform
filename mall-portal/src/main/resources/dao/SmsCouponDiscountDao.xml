@@ -6,7 +6,7 @@
        未迁移库（还没执行 §2 那条 DDL 的库）上不许有任何路径引用它。
     🔴 countDiscountColumn 查 information_schema，**不引用 discount 列本身** ⇒ 它自己就是未迁移形态安全的。
 -->
-<mapper namespace="com.dev.mall.portal.dao.SmsCouponDiscountDao">
+<mapper namespace="com.dev.mall.portal.marketing.dao.SmsCouponDiscountDao">
 
     <select id="countDiscountColumn" resultType="int">
         SELECT COUNT(*)
@@ -16,7 +16,7 @@
           AND COLUMN_NAME = 'discount'
     </select>
 
-    <select id="selectDiscounts" resultType="com.dev.mall.portal.domain.SmsCouponDiscountRow">
+    <select id="selectDiscounts" resultType="com.dev.mall.portal.marketing.dto.SmsCouponDiscountRow">
         SELECT id AS couponId, discount AS discount
         FROM sms_coupon
         WHERE id IN
