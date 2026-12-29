@@ -48,6 +48,12 @@
 
 ## 说明
 
-- 本目录只服务本轮讨论的展示审阅；确认后由正式设计文档接管，**不是生产页面**。开发落地时本目录即前端页面的原型底稿（层级/分区/组件形态/文案色板），后端字段以 `08` 为准。
-- 示例数据形状沿用现有读口字段（`GET /ops/observability/service-map`、`service-metrics`、`service-traces`、`orders/resolve`、`orders/{orderId}/timeline`、`messages`、`observations`、`orders/{orderId}/traces`、`traces/{traceId}`、`GET /ops/orders/{orderSn}/timeline`），文案口径沿用 [08-接口与数据契约.md](../../08-接口与数据契约.md) §10 与 [10-诊断平台与修复中心能力归属边界.md](../../10-诊断平台与修复中心能力归属边界.md) §2.4。
-- 截图由本机无头 Chrome 对原型 HTML 截取，1440×900 浅色主题（全页图高 1640）；逐张自己读图确认，未出现深色画面。
+- 本目录只服务本轮讨论的展示审阅；确认后由正式设计文档接管，**不是生产页面**。开发落地时本目录即前端页面的原型底稿（层级/分区/组件形态/文案色板），后端字段以 `08` 及实际控制器为准。
+- **读口来源区分（2026-12-29 核验纠偏）**：
+  - `GET /ops/observability/orders/{orderId}/timeline`（`OpsObservabilityController`）仅返回 `{order_id, flow_kind, stages, partial}`，**不含** `order`/`incidents`/`executions`/`returns`；
+  - `order`、`history`、`returns`、`incidents`、`executions` 来自 `GET /ops/orders/{orderSn}/timeline`（`OpsTraceController`；`order_sn` 歧义返回 `409 ORDER_SN_AMBIGUOUS`）；
+  - `incidents[]` 实测仅返回 `{incident_no, type, severity, status, detected_at, last_seen_at, detect_count}`，**不含 `title` 字段**（原型示例里展示标题仅作示意，生产接线若要展示标题须按 `incident_no` 另查事件读口）。
+  - 其余读口：`GET /ops/observability/service-map`、`service-metrics`、`service-traces`、`orders/resolve`、`messages`、`observations`、`orders/{orderId}/traces`、`traces/{traceId}`。
+- **跨页跳转与 AG-P6d 槽位**：跳诊断平台须带只读参数 `/ops/diagnosis?incident=<no>&caseNo=<caseNo>`（无 `caseNo` 不伪造）；生产页顶部预留 `OpsPlatformStatusBar` 只读状态条槽位（正常隐藏）。
+- **字号修正（2026-12-29）**：原型中原有 40 处 `<11px` 的 `font-size` 已全部抬升至 `11px`（对齐 `02-设计系统.md` §3 硬规则）。
+- 截图由本机无头 Chrome 对原型 HTML 截取，1440×900 浅色主题（全页图高 1640）；逐张自己读图确认，未出现深色画面（注：截图早于 2026-12-29 的接口标签/字号微调，布局与浅色视觉口径不变）。
