@@ -317,15 +317,16 @@ public class OpsIncidentRepository {
     }
 
     /** 写标记误报审计（action=FALSE_POSITIVE，before_state 来源态、after_state=FALSE_POSITIVE）。 */
-    public void insertFalsePositiveAudit(Connection c, long incidentId, String actor, String detailJson,
-                                         String eventKey) throws SQLException {
+    public void insertFalsePositiveAudit(Connection c, long incidentId, String actor, String beforeState,
+                                         String detailJson, String eventKey) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_audit_event (incident_id, actor,"
                 + " action, before_state, after_state, detail, event_key)"
-                + " VALUES (?, ?, 'FALSE_POSITIVE', NULL, 'FALSE_POSITIVE', ?, ?)")) {
+                + " VALUES (?, ?, 'FALSE_POSITIVE', ?, 'FALSE_POSITIVE', ?, ?)")) {
             ps.setLong(1, incidentId);
             ps.setString(2, actor);
-            ps.setString(3, detailJson);
-            ps.setString(4, eventKey);
+            ps.setString(3, beforeState);
+            ps.setString(4, detailJson);
+            ps.setString(5, eventKey);
             ps.executeUpdate();
         }
     }

@@ -6,7 +6,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -67,6 +70,20 @@ class OpsIncidentFalsePositiveTest {
                 "Duplicate entry 'probe' for key '" + key + "'");
     }
 
+    /** 与 OpsIncidentService 的 event_key 拼法对齐：incident:{id}:FALSE_POSITIVE:{actor}:{sha16(reason|note)}。 */
+    private static String repeatEventKey() throws Exception {
+        byte[] hash = MessageDigest.getInstance("SHA-256")
+                .digest("threshold_sensitive|阈值过敏感，非真实故障".getBytes(StandardCharsets.UTF_8));
+        StringBuilder hex = new StringBuilder();
+        for (byte b : hash) {
+            if (hex.length() == 16) {
+                break;
+            }
+            hex.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+        }
+        return "incident:9:FALSE_POSITIVE:admin:3:" + hex;
+    }
+
     @Test
     @DisplayName("活动态标误报 ⇒ status=7、写审计 1 条、回读行 status_label=误报")
     void activeIncidentCanBeMarkedFalsePositive() throws Exception {
@@ -82,16 +99,17 @@ class OpsIncidentFalsePositiveTest {
         assertThat(r.getData()).containsEntry("status_label", "误报");
         verify(repository, times(1)).markFalsePositive(connection, "INC-FP-1");
         verify(repository, times(1)).insertFalsePositiveAudit(eq(connection), eq(9L), eq("admin:3"),
-                anyString(), anyString());
+                eq("OPEN"), anyString(), anyString());
+        verify(connection, times(1)).commit();
     }
 
     @Test
-    @DisplayName("同 actor + reason + note 重复提交 ⇒ 审计撞唯一键幂等返回当前行")
+    @DisplayName("已收敛到误报（status=7）重放同原因同说明 ⇒ 同 key 审计已存在则幂等返回当前行，不重复更新")
     void repeatSubmitIsIdempotent() throws Exception {
-        when(repository.incidentIdAndStatus(connection, "INC-FP-1")).thenReturn(activeIncident());
-        when(repository.markFalsePositive(connection, "INC-FP-1")).thenReturn(1);
-        doThrow(dup("uk_ops_audit_event_key")).when(repository)
-                .insertFalsePositiveAudit(any(), anyLong(), anyString(), anyString(), anyString());
+        String eventKey = repeatEventKey();
+        when(repository.incidentIdAndStatus(connection, "INC-FP-1"))
+                .thenReturn(Map.of("id", 9L, "status", 7));
+        when(repository.auditByEventKey(connection, eventKey)).thenReturn(Map.of("id", 88L, "event_key", eventKey));
         when(repository.incidentRow(connection, "INC-FP-1")).thenReturn(incidentRowAfterFp());
 
         CommonResult<Map<String, Object>> r = service.markFalsePositive("INC-FP-1",
@@ -99,6 +117,65 @@ class OpsIncidentFalsePositiveTest {
 
         assertThat(r.getCode()).isEqualTo(200);
         assertThat(r.getData()).containsEntry("status", 7);
+        assertThat(r.getData()).containsEntry("status_label", "误报");
+        verify(repository, never()).markFalsePositive(any(), anyString());
+        verify(repository, never()).insertFalsePositiveAudit(any(), anyLong(), anyString(), anyString(),
+                anyString(), anyString());
+        verify(connection, times(1)).commit();
+    }
+
+    @Test
+    @DisplayName("status=7 但同 key 审计不存在（不是同一次提交）⇒ 409 INCIDENT_NOT_MARKABLE_FP")
+    void falsePositiveStatusWithoutMatchingAuditIsRejectedWith409() throws Exception {
+        when(repository.incidentIdAndStatus(connection, "INC-FP-1"))
+                .thenReturn(Map.of("id", 9L, "status", 7));
+        when(repository.auditByEventKey(connection, repeatEventKey())).thenReturn(null);
+
+        CommonResult<Map<String, Object>> r = service.markFalsePositive("INC-FP-1",
+                Map.of("reason_code", "threshold_sensitive", "note", "阈值过敏感，非真实故障"), "admin:3");
+
+        assertThat(r.getCode()).isEqualTo(409);
+        assertThat(r.getMessage()).contains("INCIDENT_NOT_MARKABLE_FP");
+        verify(repository, never()).markFalsePositive(any(), anyString());
+        verify(repository, never()).insertFalsePositiveAudit(any(), anyLong(), anyString(), anyString(),
+                anyString(), anyString());
+        verify(connection, never()).commit();
+    }
+
+    @Test
+    @DisplayName("活动态写审计撞唯一键且同 key 审计确实存在 ⇒ 吞掉重复键并照常提交")
+    void auditUniqueViolationWithExistingAuditIsTolerated() throws Exception {
+        when(repository.incidentIdAndStatus(connection, "INC-FP-1")).thenReturn(activeIncident());
+        when(repository.markFalsePositive(connection, "INC-FP-1")).thenReturn(1);
+        doThrow(dup("uk_ops_audit_event_key")).when(repository)
+                .insertFalsePositiveAudit(any(), anyLong(), anyString(), anyString(), anyString(), anyString());
+        when(repository.auditByEventKey(connection, repeatEventKey())).thenReturn(Map.of("id", 88L));
+        when(repository.incidentRow(connection, "INC-FP-1")).thenReturn(incidentRowAfterFp());
+
+        CommonResult<Map<String, Object>> r = service.markFalsePositive("INC-FP-1",
+                Map.of("reason_code", "threshold_sensitive", "note", "阈值过敏感，非真实故障"), "admin:3");
+
+        assertThat(r.getCode()).isEqualTo(200);
+        assertThat(r.getData()).containsEntry("status", 7);
+        verify(connection, times(1)).commit();
+    }
+
+    @Test
+    @DisplayName("写审计撞唯一键但同 key 审计不存在 ⇒ 不吞，走 WRITE_FAILED 并回滚")
+    void auditUniqueViolationWithoutExistingAuditIsWriteFailed() throws Exception {
+        when(repository.incidentIdAndStatus(connection, "INC-FP-1")).thenReturn(activeIncident());
+        when(repository.markFalsePositive(connection, "INC-FP-1")).thenReturn(1);
+        doThrow(dup("uk_ops_audit_event_key")).when(repository)
+                .insertFalsePositiveAudit(any(), anyLong(), anyString(), anyString(), anyString(), anyString());
+        when(repository.auditByEventKey(connection, repeatEventKey())).thenReturn(null);
+
+        CommonResult<Map<String, Object>> r = service.markFalsePositive("INC-FP-1",
+                Map.of("reason_code", "threshold_sensitive", "note", "阈值过敏感，非真实故障"), "admin:3");
+
+        assertThat(r.getCode()).isEqualTo(500);
+        assertThat(r.getMessage()).contains("WRITE_FAILED");
+        verify(connection, never()).commit();
+        verify(connection, times(1)).rollback();
     }
 
     @Test
@@ -113,7 +190,8 @@ class OpsIncidentFalsePositiveTest {
         assertThat(r.getCode()).isEqualTo(409);
         assertThat(r.getMessage()).contains("INCIDENT_NOT_MARKABLE_FP");
         verify(repository, never()).markFalsePositive(any(), anyString());
-        verify(repository, never()).insertFalsePositiveAudit(any(), anyLong(), anyString(), anyString(), anyString());
+        verify(repository, never()).insertFalsePositiveAudit(any(), anyLong(), anyString(), anyString(),
+                anyString(), anyString());
     }
 
     @Test
@@ -182,11 +260,35 @@ class OpsIncidentFalsePositiveTest {
         assertThat(history).containsEntry("count", 1L);
         // 只读聚合：详情读口不触发任何写
         verify(repository, never()).markFalsePositive(any(), anyString());
-        verify(repository, never()).insertFalsePositiveAudit(any(), anyLong(), anyString(), anyString(), anyString());
+        verify(repository, never()).insertFalsePositiveAudit(any(), anyLong(), anyString(), anyString(), anyString(), anyString());
     }
 
     private void verifyNoDatabase() throws Exception {
         verify(repository, never()).incidentIdAndStatus(any(), anyString());
         verify(repository, never()).markFalsePositive(any(), anyString());
+    }
+
+    @Test
+    @DisplayName("详情读口：同指纹历史查询失败只省略该字段，主数据仍 200")
+    void fingerprintHistoryFailureDoesNotBreakDetail() throws Exception {
+        Map<String, Object> detailIncident = new LinkedHashMap<>();
+        detailIncident.put("id", 21L);
+        detailIncident.put("incident_no", "INC-FP-3");
+        detailIncident.put("status", 1);
+        detailIncident.put("plan_status", null);
+        detailIncident.put("latest_run_status", null);
+        when(repository.incidentWithDomain(connection, "INC-FP-3")).thenReturn(detailIncident);
+        when(repository.latestPlan(connection, 21L)).thenReturn(null);
+        when(repository.latestDiagnosis(connection, 21L)).thenReturn(null);
+        when(repository.fingerprintFalsePositiveHistory(connection, "INC-FP-3"))
+                .thenThrow(new SQLException("query failed"));
+
+        CommonResult<Map<String, Object>> r = service.detail("INC-FP-3");
+
+        assertThat(r.getCode()).isEqualTo(200);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> incident = (Map<String, Object>) r.getData().get("incident");
+        assertThat(incident).doesNotContainKey("fingerprint_false_positive_history");
+        assertThat(incident).containsEntry("incident_no", "INC-FP-3");
     }
 }

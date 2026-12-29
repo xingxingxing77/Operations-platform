@@ -32,11 +32,11 @@ import java.util.Objects;
 /**
  * 异常事件接口的业务层（F-P3-4 从 {@code OpsIncidentController} 原样搬出）。
  *
- * <p>负责参数校验、报障归并/重试、备注与关单的幂等和并发判断、四个写口的事务编排、
+ * <p>负责参数校验、报障归并/重试、备注与关单的幂等和并发判断、六个写口的事务编排、
  * 五个读口的查询编排与结果整形。SQL 在 {@link OpsIncidentRepository}；接口类只留取登录人、
  * 查权限与转交。操作人由接口类拼好传入，本类不调用 {@code StpUtil}/{@code getCurrentUserDto()}。
  *
- * <p>⚠️ 本类不做权限检查，也**只允许 {@code OpsIncidentController} 调用**：它含四个写方法，
+ * <p>⚠️ 本类不做权限检查，也**只允许 {@code OpsIncidentController} 调用**：它含六个写方法，
  * 调用方必须先过 {@code OpsPermissionChecker.Kind.EXECUTE} 资源位。
  *
  * <p>事务边界与拆分前一致：报障的「事件 + 证据 + 审计」、关单的「条件更新 + 审计」落在同一个
@@ -598,8 +598,9 @@ public class OpsIncidentService {
      * 仅活动态（1/2/3/5）→ 7 FALSE_POSITIVE，写一条 action=FALSE_POSITIVE 审计（event_key 幂等），
      * 不可撤销。非活动态 409、非法原因/空说明/超长 400、未知事件 404。
      *
-     * <p>参数校验在打开连接之前完成；并发判定依赖原子条件更新（影响行数 0 即 409），
-     * 审计撞唯一键按幂等吞掉并返回当前行。
+     * <p>参数校验在打开连接之前完成；并发判定依赖原子条件更新（影响行数 0 即 409）。
+     * 同 actor + 原因 + 说明的重放（状态已是 7 且同 event_key 审计命中）幂等返回当前行；
+     * 活动态写审计撞唯一键时按同 key 审计回读确认存在才吞，否则走 WRITE_FAILED。
      */
     public CommonResult<Map<String, Object>> markFalsePositive(String incidentNo, Map<String, Object> body, String actor) {
         String reasonCode = trimToNull(body == null ? null : body.get("reason_code"));
@@ -621,6 +622,25 @@ public class OpsIncidentService {
                 }
                 long incidentId = ((Number) incident.get("id")).longValue();
                 int current = ((Number) incident.get("status")).intValue();
+                String eventKey = "incident:" + incidentId + ":FALSE_POSITIVE:" + actor + ":"
+                        + textDigest(reasonCode + "|" + note);
+                // 终态 7 先认幂等：同一 actor + 原因 + 说明重放时，首轮已把状态收敛到 7，
+                // 这里必须先按同 key 查审计命中再返回当前行，否则重放会被状态门挡成 409（幂等分支永远到不了）。
+                if (current == 7) {
+                    if (repository.auditByEventKey(c, eventKey) == null) {
+                        c.rollback();
+                        return CommonResult.failed(NOT_MARKABLE_FP,
+                                NOT_MARKABLE_FP.getMessage() + "（当前状态 " + stateName(current) + "）");
+                    }
+                    Map<String, Object> row = repository.incidentRow(c, incidentNo);
+                    if (row == null) {
+                        throw new SQLException("标记误报幂等回读失败：" + incidentNo);
+                    }
+                    OpsIncidentDisplay.decorate(row);
+                    c.commit();
+                    committed = true;
+                    return CommonResult.success(row);
+                }
                 if (!activeStatus(current)) {
                     c.rollback();
                     return CommonResult.failed(NOT_MARKABLE_FP,
@@ -632,17 +652,18 @@ public class OpsIncidentService {
                     return CommonResult.failed(NOT_MARKABLE_FP,
                             NOT_MARKABLE_FP.getMessage() + "（并发：读取后事件状态已改变）");
                 }
-                String eventKey = "incident:" + incidentId + ":FALSE_POSITIVE:" + actor + ":"
-                        + textDigest(reasonCode + "|" + note);
                 try {
-                    repository.insertFalsePositiveAudit(c, incidentId, actor,
+                    repository.insertFalsePositiveAudit(c, incidentId, actor, stateName(current),
                             json(falsePositiveDetail(incidentNo, reasonCode, note)), eventKey);
                 } catch (SQLIntegrityConstraintViolationException dup) {
                     String message = dup.getMessage() == null ? "" : dup.getMessage();
                     if (!message.contains("uk_ops_audit_event_key")) {
                         throw dup;
                     }
-                    // 同一操作人、同一原因与说明的重放：审计只保留一行（事件已在本事务内收敛到 FALSE_POSITIVE）
+                    // 对齐 assign：只有同 key 审计确实存在才是重放，否则不能把别的唯一键冲突吞成成功
+                    if (repository.auditByEventKey(c, eventKey) == null) {
+                        throw new SQLException("标记误报审计回读失败：" + eventKey);
+                    }
                 }
                 Map<String, Object> row = repository.incidentRow(c, incidentNo);
                 if (row == null) {
@@ -893,12 +914,17 @@ public class OpsIncidentService {
             if (incident.get("latest_run_status") == null && latestDiagnosis != null) {
                 incident.put("latest_run_status", latestDiagnosis.get("status"));
             }
-            Map<String, Object> fpHistory;
-            try (Connection c = dataSource.getConnection()) {
-                fpHistory = repository.fingerprintFalsePositiveHistory(c, incidentNo);
-            }
-            if (fpHistory != null && !fpHistory.isEmpty()) {
-                incident.put("fingerprint_false_positive_history", fpHistory);
+            // 同指纹历史只是只读提示：查询失败不应拖垮事件主数据，失败只记日志并省略该字段
+            try {
+                Map<String, Object> fpHistory;
+                try (Connection c = dataSource.getConnection()) {
+                    fpHistory = repository.fingerprintFalsePositiveHistory(c, incidentNo);
+                }
+                if (fpHistory != null && !fpHistory.isEmpty()) {
+                    incident.put("fingerprint_false_positive_history", fpHistory);
+                }
+            } catch (SQLException historyError) {
+                LOGGER.warn("同指纹历史误报聚合读取失败，已省略该字段", historyError);
             }
             OpsIncidentDisplay.decorate(incident);
             Map<String, Object> data = new LinkedHashMap<>();
