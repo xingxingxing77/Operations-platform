@@ -820,6 +820,40 @@ paths:
             读后写窗口内状态被并发改变（CAS 0 行）⇒ code=409 + INCIDENT_NOT_CLOSABLE（message 标「并发」）；
             全部拒绝路径均零行入库、零行审计。
 
+  /ops/incidents/{incidentNo}/false-positive:
+    x-mallops-service: mall-admin
+    post:
+      tags: [incidents]
+      summary: 标记误报（仅活动态 ⇒ FALSE_POSITIVE，写 ops_audit_event action=FALSE_POSITIVE）
+      description: >-
+        AG-P1 人工治理（方案 MallOps-Agent架构重构/09 §3.1、08 §5.1）。body {reason_code, note}：
+        reason_code 五枚举 threshold_sensitive/data_source_anomaly/rule_outdated/duplicate_event/other；
+        note 去首尾空白后非空且 ≤500 字。权限与 notes/close 同档（登录 + EXECUTE）。
+        仅活动态 status IN (1,2,3,5) → 7 FALSE_POSITIVE，resolved_at=COALESCE(resolved_at,NOW())；
+        原子条件更新（CAS 0 行 ⇒ 409）。审计 action='FALSE_POSITIVE'，
+        event_key=incident:{id}:FALSE_POSITIVE:{actor}:{sha16(reason_code|note)}，重复提交幂等（撞唯一键吞掉并回读当前行）。
+        终态不可撤销；不新增表/列；不自动改规则/屏蔽同指纹新事件。
+      x-mallops-batch: AG-P1
+      x-mallops-status: implemented
+      parameters:
+        - { name: incidentNo, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason_code, note]
+              properties:
+                reason_code: { type: string, enum: [threshold_sensitive, data_source_anomaly, rule_outdated, duplicate_event, other], description: "误报原因分类（非法 ⇒ 400 FALSE_POSITIVE_REASON_INVALID）" }
+                note: { type: string, description: "误报说明（必填，≤500 字；空/超长 ⇒ 400 FALSE_POSITIVE_NOTE_REQUIRED）" }
+      responses:
+        '200':
+          description: >-
+            data = 标记误报后的事件行（与 list 的 IncidentVo 同形 + status=7、status_label=误报）。
+            错误体：非法 reason_code/空说明 ⇒ code=400 + FALSE_POSITIVE_REASON_INVALID / FALSE_POSITIVE_NOTE_REQUIRED；
+            未知事件 ⇒ code=404 + INCIDENT_NOT_FOUND；非活动态或并发已改 ⇒ code=409 + INCIDENT_NOT_MARKABLE_FP。
+
   /ops/incidents/{incidentNo}/assign:
     x-mallops-service: mall-admin
     post:

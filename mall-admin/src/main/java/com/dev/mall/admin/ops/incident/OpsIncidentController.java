@@ -155,6 +155,31 @@ public class OpsIncidentController {
     }
 
     /**
+     * 标记误报：请求体 {@code {reason_code, note}}，仅活动态 → 7 FALSE_POSITIVE，写 action=FALSE_POSITIVE 审计，
+     * 不可撤销（AG-P1 人工治理，细则见 09 §3）。
+     */
+    @Operation(summary = "标记误报（仅活动态 ⇒ FALSE_POSITIVE，终态不可撤销）")
+    @RequestMapping(value = "/{incidentNo}/false-positive", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> falsePositive(@PathVariable("incidentNo") String incidentNo,
+                                                           @RequestBody(required = false) Map<String, Object> body) {
+        // 与 notes/close 同档：登录后台账号 + EXECUTE 资源位，失败关闭；actor 只从会话取，⛔ 采信请求体自报身份
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
+        }
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
+        }
+        Long adminId = opsUser.getId();
+        if (adminId == null) {
+            // 会话里有用户对象却缺 id：按未登录处理，避免写出 admin:null
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
+        }
+        return incidentService.markFalsePositive(incidentNo, body, actor(adminId));
+    }
+
+    /**
      * 定向调查：请求体 {@code {domain:"A".."E"}}，只对指定业务域发起单域调查员补查。
      * 返回 202 表示已受理（run 已排队，不代表已完成）；同一事件有进行中诊断/调查运行时返回 409 冲突。
      */

@@ -61,4 +61,12 @@ class OpsLifecycleDisplayTest {
         assertThat(OpsLifecycleDisplay.stage(1, null, null, false))
                 .containsEntry("lifecycle_stage", "PENDING_DIAGNOSIS");
     }
+
+    @Test
+    @DisplayName("事件状态 7 误报：阶段走 RESOLVED，但标签显式区分「误报」（09 §3.4）")
+    void falsePositiveStatusGetsFalsePositiveLabel() {
+        assertThat(OpsLifecycleDisplay.stage(7, null, null, false))
+                .containsEntry("lifecycle_stage", "RESOLVED")
+                .containsEntry("lifecycle_stage_label", "误报");
+    }
 }

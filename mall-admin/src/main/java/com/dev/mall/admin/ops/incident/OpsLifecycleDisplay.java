@@ -33,7 +33,8 @@ public final class OpsLifecycleDisplay {
         } else if ((status != null && (status == 4 || status == 7))
                 || (planStatus != null && planStatus == 7)) {
             code = "RESOLVED";
-            label = "已解决";
+            // 误报是终态但不是「已解决」：按 09 §3.4 在标签里显式区分
+            label = status != null && status == 7 ? "误报" : "已解决";
         } else if (planStatus != null && planStatus == 6) {
             code = "VERIFYING";
             label = "验证中";

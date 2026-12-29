@@ -87,6 +87,8 @@ public class OpsIncidentRepository {
     /** 关单的合法来源状态：4 RESOLVED、7 FALSE_POSITIVE，目标状态固定为 6 CLOSED。 */
     private static final String CLOSE_SOURCE_STATUSES = "4, 7";
     private static final int CLOSED_STATUS = 6;
+    /** 标记误报的目标状态：7 FALSE_POSITIVE（终态，不可撤销；09 §3.1）。 */
+    private static final int FALSE_POSITIVE_STATUS = 7;
 
     public Long countIncidents(Connection c, String where, List<Object> args) throws SQLException {
         List<Map<String, Object>> rows = query(c, "SELECT COUNT(*) FROM ops_incident i" + where, args);
@@ -299,6 +301,49 @@ public class OpsIncidentRepository {
             ps.setString(1, incidentNo);
             return ps.executeUpdate();
         }
+    }
+
+    /**
+     * 标记误报：仅活动态（ACTIVE_SET）→ 7 FALSE_POSITIVE，resolved_at 用 COALESCE 保留既有值；
+     * 返回影响行数（0 = 非活动态或并发已改，由业务层转 409）。
+     */
+    public int markFalsePositive(Connection c, String incidentNo) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("UPDATE ops_incident SET status = "
+                + FALSE_POSITIVE_STATUS + ", resolved_at = COALESCE(resolved_at, NOW())"
+                + " WHERE incident_no = ? AND status IN " + ACTIVE_SET)) {
+            ps.setString(1, incidentNo);
+            return ps.executeUpdate();
+        }
+    }
+
+    /** 写标记误报审计（action=FALSE_POSITIVE，before_state 来源态、after_state=FALSE_POSITIVE）。 */
+    public void insertFalsePositiveAudit(Connection c, long incidentId, String actor, String detailJson,
+                                         String eventKey) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_audit_event (incident_id, actor,"
+                + " action, before_state, after_state, detail, event_key)"
+                + " VALUES (?, ?, 'FALSE_POSITIVE', NULL, 'FALSE_POSITIVE', ?, ?)")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, actor);
+            ps.setString(3, detailJson);
+            ps.setString(4, eventKey);
+            ps.executeUpdate();
+        }
+    }
+
+    /**
+     * 同指纹历史误报只读聚合：按事件指纹统计 action='FALSE_POSITIVE' 的审计条数与最近时间。
+     * 无历史返回 count=0 / last_at=null；不写库、不屏蔽新事件（09 §3.3）。
+     */
+    public Map<String, Object> fingerprintFalsePositiveHistory(Connection c, String incidentNo) throws SQLException {
+        Map<String, Object> row = queryOne(c, "SELECT COUNT(*) AS cnt, MAX(a.create_time) AS last_at"
+                + " FROM ops_audit_event a JOIN ops_incident i ON i.id = a.incident_id"
+                + " WHERE a.action = 'FALSE_POSITIVE' AND i.fingerprint ="
+                + " (SELECT i2.fingerprint FROM ops_incident i2 WHERE i2.incident_no = ?)", incidentNo);
+        Map<String, Object> out = new LinkedHashMap<>();
+        long count = row == null || row.get("cnt") == null ? 0L : ((Number) row.get("cnt")).longValue();
+        out.put("count", count);
+        out.put("last_at", row == null ? null : row.get("last_at"));
+        return out;
     }
 
     public Map<String, Object> latestPlan(Connection c, long incidentId) throws SQLException {
