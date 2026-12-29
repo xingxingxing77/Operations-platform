@@ -232,6 +232,10 @@ components:
         treatment_stage_label: { type: string, description: "当前经手环节中文名（替代原负责人列的展示语义）" }
         needs_my_action: { type: boolean, description: "是否「待我处理」（待审批/待确认关闭/待人工处理）" }
         next_suggestion: { type: string, description: "下一步建议一句（按当前经手环节推导）" }
+        # AG-P1 生命周期九态（只读派生；单一真值表见方案 MallOps-Agent架构重构/08 §2.2）
+        lifecycle_stage: { type: string, description: "生命周期阶段码：PENDING_DIAGNOSIS/DIAGNOSING/AWAITING_HUMAN/AWAITING_APPROVAL/REPAIRING/VERIFYING/RESOLVED/CLOSED/ARCHIVED" }
+        lifecycle_stage_label: { type: string, description: "生命周期阶段中文名（待诊断/诊断中/待人工处理/结论待审批/修复执行中/验证中/已解决/已关闭/已归档）" }
+        active_run_id: { type: integer, nullable: true, description: "最新活动普通诊断运行 id（status 1/2/6，排除定向调查）；无活动运行 null" }
 
     Evidence:
       type: object

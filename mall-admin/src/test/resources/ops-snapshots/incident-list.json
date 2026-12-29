@@ -7,6 +7,8 @@
       "domain_label" : null,
       "id" : 5,
       "incident_no" : "INC-1",
+      "lifecycle_stage" : "DIAGNOSING",
+      "lifecycle_stage_label" : "诊断中",
       "needs_my_action" : false,
       "next_suggestion" : "等待诊断完成；如需补查某一侧证据，可发起定向调查",
       "owner_admin_id" : 7,

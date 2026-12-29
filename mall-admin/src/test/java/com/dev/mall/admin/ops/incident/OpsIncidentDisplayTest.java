@@ -96,6 +96,24 @@ class OpsIncidentDisplayTest {
     }
 
     @Test
+    @DisplayName("decorate 追加生命周期展示字段（旧字段保留；active_run_id 透传；latest_run_status 仍移除）")
+    void decorateAddsLifecycleFields() {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("status", 1);
+        row.put("plan_status", null);
+        row.put("latest_run_status", 4);
+        row.put("active_run_id", 126);
+
+        OpsIncidentDisplay.decorate(row);
+
+        assertThat(row).containsEntry("lifecycle_stage", "AWAITING_HUMAN")
+                .containsEntry("lifecycle_stage_label", "待人工处理")
+                .containsEntry("treatment_stage", "MANUAL");
+        assertThat(row).containsEntry("active_run_id", 126);
+        assertThat(row).doesNotContainKey("latest_run_status");
+    }
+
+    @Test
     @DisplayName("证据摘要：payload.summary 优先；system-health 旧键保守翻译；未知结构返回 null")
     void evidenceSummaryHandlesOldAndNewPayloads() {
         assertThat(OpsEvidenceDisplay.summaryFromPayload("{\"summary\":\"订单待支付\"}"))

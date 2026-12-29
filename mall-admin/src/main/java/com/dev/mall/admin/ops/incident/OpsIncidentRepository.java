@@ -57,12 +57,17 @@ public class OpsIncidentRepository {
             + " WHERE r.incident_id = i.id AND " + RUN_NOT_DIRECTED_SQL
             + " ORDER BY r.id DESC LIMIT 1) AS latest_run_status";
 
+    /** 最新活动普通诊断运行 id（status 1/2/6，排除定向调查）；无活动运行返回 NULL。 */
+    private static final String ACTIVE_RUN_ID_SUBQUERY = " (SELECT r.id FROM ops_diagnosis_run r"
+            + " WHERE r.incident_id = i.id AND " + RUN_NOT_DIRECTED_SQL + " AND r.status IN (1, 2, 6)"
+            + " ORDER BY r.id DESC LIMIT 1) AS active_run_id";
+
     /** 写入接口回读用的列，与列表接口的行字段一致；负责人展示名走 ums_admin 左连接；不把表的全部列直接返回给前端。 */
     private static final String INCIDENT_SELECT = "SELECT i.incident_no, i.type, i.severity, i.status, i.title, i.order_sn,"
             + " i.detected_at, i.last_seen_at, i.detect_count, "
             + domainExpr("i") + " AS domain, i.resolved_at, i.owner_admin_id,"
             + " u.username AS owner_username, u.nick_name AS owner_nick_name,"
-            + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY;
+            + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY + "," + ACTIVE_RUN_ID_SUBQUERY;
 
     /** 五个事件读口共用的表源：负责人展示名 LEFT JOIN ums_admin，不改变事件行数。 */
     private static final String INCIDENT_FROM = " FROM ops_incident i LEFT JOIN ums_admin u ON u.id = i.owner_admin_id";
@@ -72,7 +77,8 @@ public class OpsIncidentRepository {
             + " i.fingerprint, i.type, i.severity, i.status, i.order_id, i.order_sn, i.trace_id, i.title,"
             + " i.detected_at, i.last_seen_at, i.detect_count, i.fingerprint_active, i.resolved_at, i.source,"
             + " i.owner_admin_id, u.username AS owner_username, u.nick_name AS owner_nick_name, "
-            + domainExpr("i") + " AS domain," + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY;
+            + domainExpr("i") + " AS domain," + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY
+            + "," + ACTIVE_RUN_ID_SUBQUERY;
 
     /** 备注接口回读用的列，与审计接口返回的七个字段一致。 */
     private static final String NOTE_SELECT = "SELECT id, actor, action, before_state, after_state, detail,"
@@ -100,7 +106,7 @@ public class OpsIncidentRepository {
                 + " i.detected_at, i.last_seen_at, i.detect_count, "
                 + domainExpr("i") + " AS domain, i.resolved_at,"
                 + " i.owner_admin_id, u.username AS owner_username, u.nick_name AS owner_nick_name,"
-                + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY
+                + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY + "," + ACTIVE_RUN_ID_SUBQUERY
                 + INCIDENT_FROM + where + " ORDER BY i.id DESC LIMIT ? OFFSET ?", pageArgs);
     }
 
