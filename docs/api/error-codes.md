@@ -28,6 +28,9 @@
 | `INCIDENT_REASON_REQUIRED` | 关单理由空 | 关闭事件必须填写理由 | `message` 前缀（close 口） |
 | `INCIDENT_NOT_FOUND` | 事件号不存在 | 这个事件不存在（可能已被清理） | `message` 前缀（incident 全族） |
 | `INCIDENT_NOT_CLOSABLE` | 当前态不可关（只许 RESOLVED/FALSE_POSITIVE） | 只有「已解决 / 误报」的事件才能关闭（当前状态：…） | `message` 前缀（close 口） |
+| `INCIDENT_NOT_MARKABLE_FP` | 非活动态不可标误报（仅 status 1/2/3/5 可标） | 只有活动状态的事件才能标记误报（当前状态：…） | `message` 前缀（false-positive 口，409） |
+| `FALSE_POSITIVE_REASON_INVALID` | 标记误报 reason_code 不在五枚举内 | 请先选择误报原因分类 | `message` 前缀（false-positive 口，400） |
+| `FALSE_POSITIVE_NOTE_REQUIRED` | 标记误报说明为空或超过 500 字 | 请填写误报说明（500 字以内） | `message` 前缀（false-positive 口，400） |
 | `INVESTIGATE_DOMAIN_INVALID` | 定向调查 domain 缺失/非法/非大写 | 定向调查必须选择 A~E 中的一个业务域 | `message` 前缀（investigate 口，400） |
 | `INVESTIGATE_RUN_IN_PROGRESS` | 该事件已有进行中的诊断或调查运行（status 1/2/6） | 这个事件正在诊断或调查中，请等当前运行结束后再发起 | `message` 前缀（investigate 口，409） |
 | `ACTION_NOT_FOUND` | 动作不在注册表 | 这个动作不在动作注册表里 | `message` 前缀（schema 口） |

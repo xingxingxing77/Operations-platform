@@ -96,6 +96,8 @@ public final class OpsIncidentDisplay {
         row.put("treatment_stage_label", stage.get("treatment_stage_label"));
         row.put("needs_my_action", stage.get("needs_my_action"));
         row.put("next_suggestion", nextSuggestion(code));
+        // 生命周期推导读 latest_run_status，必须在移除之前调用
+        OpsLifecycleDisplay.decorate(row);
         row.remove("latest_run_status");
     }
 

@@ -32,11 +32,11 @@ import java.util.Objects;
 /**
  * 异常事件接口的业务层（F-P3-4 从 {@code OpsIncidentController} 原样搬出）。
  *
- * <p>负责参数校验、报障归并/重试、备注与关单的幂等和并发判断、四个写口的事务编排、
+ * <p>负责参数校验、报障归并/重试、备注与关单的幂等和并发判断、六个写口的事务编排、
  * 五个读口的查询编排与结果整形。SQL 在 {@link OpsIncidentRepository}；接口类只留取登录人、
  * 查权限与转交。操作人由接口类拼好传入，本类不调用 {@code StpUtil}/{@code getCurrentUserDto()}。
  *
- * <p>⚠️ 本类不做权限检查，也**只允许 {@code OpsIncidentController} 调用**：它含四个写方法，
+ * <p>⚠️ 本类不做权限检查，也**只允许 {@code OpsIncidentController} 调用**：它含六个写方法，
  * 调用方必须先过 {@code OpsPermissionChecker.Kind.EXECUTE} 资源位。
  *
  * <p>事务边界与拆分前一致：报障的「事件 + 证据 + 审计」、关单的「条件更新 + 审计」落在同一个
@@ -96,6 +96,51 @@ public class OpsIncidentService {
             return "INCIDENT_REASON_REQUIRED: reason 不能为空";
         }
     };
+
+    /** 标记误报的非法原因码：400（09 §3.1）。 */
+    private static final IErrorCode FALSE_POSITIVE_REASON_INVALID = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "FALSE_POSITIVE_REASON_INVALID: reason_code 不在允许枚举内";
+        }
+    };
+
+    /** 标记误报的说明缺失/超长：400（09 §3.1；去首尾空白后非空且 ≤500 字）。 */
+    private static final IErrorCode FALSE_POSITIVE_NOTE_REQUIRED = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "FALSE_POSITIVE_NOTE_REQUIRED: note 必填且不超过 500 字";
+        }
+    };
+
+    /** 非活动态不可标误报：409（09 §3.1）。 */
+    private static final IErrorCode NOT_MARKABLE_FP = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 409;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_NOT_MARKABLE_FP: 仅活动状态的事件可标记误报";
+        }
+    };
+
+    /** 标记误报的允许原因码（09 §3.1 五枚举）。 */
+    private static final List<String> FALSE_POSITIVE_REASONS = List.of(
+            "threshold_sensitive", "data_source_anomaly", "rule_outdated", "duplicate_event", "other");
+    /** 说明长度上限（字符数，按去首尾空白后计）。 */
+    private static final int FALSE_POSITIVE_NOTE_MAX = 500;
 
     /** 关单的不可关状态拒绝码：409；不要复用已经表示其他含义的错误码。 */
     private static final IErrorCode NOT_CLOSABLE = new IErrorCode() {
@@ -549,6 +594,117 @@ public class OpsIncidentService {
     }
 
     /**
+     * 标记误报（AG-P1 人工治理，细则见 09 §3）：
+     * 仅活动态（1/2/3/5）→ 7 FALSE_POSITIVE，写一条 action=FALSE_POSITIVE 审计（event_key 幂等），
+     * 不可撤销。非活动态 409、非法原因/空说明/超长 400、未知事件 404。
+     *
+     * <p>参数校验在打开连接之前完成；并发判定依赖原子条件更新（影响行数 0 即 409）。
+     * 同 actor + 原因 + 说明的重放（状态已是 7 且同 event_key 审计命中）幂等返回当前行；
+     * 活动态写审计撞唯一键时按同 key 审计回读确认存在才吞，否则走 WRITE_FAILED。
+     */
+    public CommonResult<Map<String, Object>> markFalsePositive(String incidentNo, Map<String, Object> body, String actor) {
+        String reasonCode = trimToNull(body == null ? null : body.get("reason_code"));
+        String note = trimToNull(body == null ? null : body.get("note"));
+        if (reasonCode == null || !FALSE_POSITIVE_REASONS.contains(reasonCode)) {
+            return CommonResult.failed(FALSE_POSITIVE_REASON_INVALID);
+        }
+        if (note == null || note.length() > FALSE_POSITIVE_NOTE_MAX) {
+            return CommonResult.failed(FALSE_POSITIVE_NOTE_REQUIRED);
+        }
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            boolean committed = false;
+            try {
+                Map<String, Object> incident = repository.incidentIdAndStatus(c, incidentNo);
+                if (incident == null) {
+                    c.rollback();
+                    return CommonResult.failed(INCIDENT_NOT_FOUND);
+                }
+                long incidentId = ((Number) incident.get("id")).longValue();
+                int current = ((Number) incident.get("status")).intValue();
+                String eventKey = "incident:" + incidentId + ":FALSE_POSITIVE:" + actor + ":"
+                        + textDigest(reasonCode + "|" + note);
+                // 终态 7 先认幂等：同一 actor + 原因 + 说明重放时，首轮已把状态收敛到 7，
+                // 这里必须先按同 key 查审计命中再返回当前行，否则重放会被状态门挡成 409（幂等分支永远到不了）。
+                if (current == 7) {
+                    if (repository.auditByEventKey(c, eventKey) == null) {
+                        c.rollback();
+                        return CommonResult.failed(NOT_MARKABLE_FP,
+                                NOT_MARKABLE_FP.getMessage() + "（当前状态 " + stateName(current) + "）");
+                    }
+                    Map<String, Object> row = repository.incidentRow(c, incidentNo);
+                    if (row == null) {
+                        throw new SQLException("标记误报幂等回读失败：" + incidentNo);
+                    }
+                    OpsIncidentDisplay.decorate(row);
+                    c.commit();
+                    committed = true;
+                    return CommonResult.success(row);
+                }
+                if (!activeStatus(current)) {
+                    c.rollback();
+                    return CommonResult.failed(NOT_MARKABLE_FP,
+                            NOT_MARKABLE_FP.getMessage() + "（当前状态 " + stateName(current) + "）");
+                }
+                int updated = repository.markFalsePositive(c, incidentNo);
+                if (updated == 0) {
+                    c.rollback();
+                    return CommonResult.failed(NOT_MARKABLE_FP,
+                            NOT_MARKABLE_FP.getMessage() + "（并发：读取后事件状态已改变）");
+                }
+                try {
+                    repository.insertFalsePositiveAudit(c, incidentId, actor, stateName(current),
+                            json(falsePositiveDetail(incidentNo, reasonCode, note)), eventKey);
+                } catch (SQLIntegrityConstraintViolationException dup) {
+                    String message = dup.getMessage() == null ? "" : dup.getMessage();
+                    if (!message.contains("uk_ops_audit_event_key")) {
+                        throw dup;
+                    }
+                    // 对齐 assign：只有同 key 审计确实存在才是重放，否则不能把别的唯一键冲突吞成成功
+                    if (repository.auditByEventKey(c, eventKey) == null) {
+                        throw new SQLException("标记误报审计回读失败：" + eventKey);
+                    }
+                }
+                Map<String, Object> row = repository.incidentRow(c, incidentNo);
+                if (row == null) {
+                    throw new SQLException("标记误报回读失败：" + incidentNo);
+                }
+                OpsIncidentDisplay.decorate(row);
+                c.commit();
+                committed = true;
+                return CommonResult.success(row);
+            } finally {
+                // 没有成功提交过就先撤销：否则 setAutoCommit(true) 会把半截写入当成提交
+                if (!committed) {
+                    try {
+                        c.rollback();
+                    } catch (SQLException rollbackError) {
+                        LOGGER.error("ROLLBACK_FAILED（ops 事件面，详见服务端日志）", rollbackError);
+                    }
+                }
+                c.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            LOGGER.error("WRITE_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("WRITE_FAILED");
+        }
+    }
+
+    private static Map<String, Object> falsePositiveDetail(String incidentNo, String reasonCode, String note) {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("incident_no", incidentNo);
+        detail.put("reason_code", reasonCode);
+        detail.put("note", note);
+        detail.put("trigger", "POST /ops/incidents/" + incidentNo + "/false-positive");
+        return detail;
+    }
+
+    /** 标记误报的合法来源状态：与仓库 ACTIVE_SET 一致（1 OPEN / 2 IN_PROGRESS / 3 WAITING_REPAIR / 5 ESCALATED）。 */
+    private static boolean activeStatus(int status) {
+        return status == 1 || status == 2 || status == 3 || status == 5;
+    }
+
+    /**
      * 指派事件负责人：请求体只认 {@code owner_admin_id}（整数或 null，null 取消指派）。
      *
      * <p>同一连接开事务先锁事件行（{@code FOR UPDATE}），目标与当前相同则 no-op（不 UPDATE、不写审计）；
@@ -757,6 +913,18 @@ public class OpsIncidentService {
             }
             if (incident.get("latest_run_status") == null && latestDiagnosis != null) {
                 incident.put("latest_run_status", latestDiagnosis.get("status"));
+            }
+            // 同指纹历史只是只读提示：查询失败不应拖垮事件主数据，失败只记日志并省略该字段
+            try {
+                Map<String, Object> fpHistory;
+                try (Connection c = dataSource.getConnection()) {
+                    fpHistory = repository.fingerprintFalsePositiveHistory(c, incidentNo);
+                }
+                if (fpHistory != null && !fpHistory.isEmpty()) {
+                    incident.put("fingerprint_false_positive_history", fpHistory);
+                }
+            } catch (SQLException historyError) {
+                LOGGER.warn("同指纹历史误报聚合读取失败，已省略该字段", historyError);
             }
             OpsIncidentDisplay.decorate(incident);
             Map<String, Object> data = new LinkedHashMap<>();

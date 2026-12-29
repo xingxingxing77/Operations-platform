@@ -148,6 +148,8 @@ class OpsWriteEndpointGuardTest {
         assertEquals(FORBIDDEN, c.close("INC-20261026-NOPE", body("reason", "x")).getCode(), "关闭事件必须 403");
         assertEquals(FORBIDDEN, c.investigate("INC-20261026-NOPE", body("domain", "A")).getBody().getCode(),
                 "定向调查必须 403");
+        assertEquals(FORBIDDEN, c.falsePositive("INC-20261026-NOPE", body("reason_code", "other")).getCode(),
+                "标记误报必须 403");
         assertNeverConnected();
     }
 

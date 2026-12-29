@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 异常事件接口：列表、详情、证据、诊断、审计五个只读入口，加上人工报障、处理备注、指派、关单四个写入入口。
+ * 异常事件接口：列表、详情、证据、诊断、审计五个只读入口，加上人工报障、处理备注、指派、关单、标记误报、定向调查六个写入入口。
  *
  * <p>F-P3-4 起本类只做三件事：取登录人、查 EXECUTE 资源位、把请求转交
  * {@link OpsIncidentService}。事务编排、报障归并/重试、备注与关单的幂等、五个读口的查询编排都在
@@ -152,6 +152,31 @@ public class OpsIncidentController {
             return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         return incidentService.close(incidentNo, body, actor(adminId));
+    }
+
+    /**
+     * 标记误报：请求体 {@code {reason_code, note}}，仅活动态 → 7 FALSE_POSITIVE，写 action=FALSE_POSITIVE 审计，
+     * 不可撤销（AG-P1 人工治理，细则见 09 §3）。
+     */
+    @Operation(summary = "标记误报（仅活动态 ⇒ FALSE_POSITIVE，终态不可撤销）")
+    @RequestMapping(value = "/{incidentNo}/false-positive", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> falsePositive(@PathVariable("incidentNo") String incidentNo,
+                                                           @RequestBody(required = false) Map<String, Object> body) {
+        // 与 notes/close 同档：登录后台账号 + EXECUTE 资源位，失败关闭；actor 只从会话取，⛔ 采信请求体自报身份
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
+        }
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
+        }
+        Long adminId = opsUser.getId();
+        if (adminId == null) {
+            // 会话里有用户对象却缺 id：按未登录处理，避免写出 admin:null
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
+        }
+        return incidentService.markFalsePositive(incidentNo, body, actor(adminId));
     }
 
     /**

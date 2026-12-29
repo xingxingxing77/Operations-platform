@@ -57,12 +57,17 @@ public class OpsIncidentRepository {
             + " WHERE r.incident_id = i.id AND " + RUN_NOT_DIRECTED_SQL
             + " ORDER BY r.id DESC LIMIT 1) AS latest_run_status";
 
+    /** 最新活动普通诊断运行 id（status 1/2/6，排除定向调查）；无活动运行返回 NULL。 */
+    private static final String ACTIVE_RUN_ID_SUBQUERY = " (SELECT r.id FROM ops_diagnosis_run r"
+            + " WHERE r.incident_id = i.id AND " + RUN_NOT_DIRECTED_SQL + " AND r.status IN (1, 2, 6)"
+            + " ORDER BY r.id DESC LIMIT 1) AS active_run_id";
+
     /** 写入接口回读用的列，与列表接口的行字段一致；负责人展示名走 ums_admin 左连接；不把表的全部列直接返回给前端。 */
     private static final String INCIDENT_SELECT = "SELECT i.incident_no, i.type, i.severity, i.status, i.title, i.order_sn,"
             + " i.detected_at, i.last_seen_at, i.detect_count, "
             + domainExpr("i") + " AS domain, i.resolved_at, i.owner_admin_id,"
             + " u.username AS owner_username, u.nick_name AS owner_nick_name,"
-            + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY;
+            + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY + "," + ACTIVE_RUN_ID_SUBQUERY;
 
     /** 五个事件读口共用的表源：负责人展示名 LEFT JOIN ums_admin，不改变事件行数。 */
     private static final String INCIDENT_FROM = " FROM ops_incident i LEFT JOIN ums_admin u ON u.id = i.owner_admin_id";
@@ -72,7 +77,8 @@ public class OpsIncidentRepository {
             + " i.fingerprint, i.type, i.severity, i.status, i.order_id, i.order_sn, i.trace_id, i.title,"
             + " i.detected_at, i.last_seen_at, i.detect_count, i.fingerprint_active, i.resolved_at, i.source,"
             + " i.owner_admin_id, u.username AS owner_username, u.nick_name AS owner_nick_name, "
-            + domainExpr("i") + " AS domain," + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY;
+            + domainExpr("i") + " AS domain," + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY
+            + "," + ACTIVE_RUN_ID_SUBQUERY;
 
     /** 备注接口回读用的列，与审计接口返回的七个字段一致。 */
     private static final String NOTE_SELECT = "SELECT id, actor, action, before_state, after_state, detail,"
@@ -81,6 +87,8 @@ public class OpsIncidentRepository {
     /** 关单的合法来源状态：4 RESOLVED、7 FALSE_POSITIVE，目标状态固定为 6 CLOSED。 */
     private static final String CLOSE_SOURCE_STATUSES = "4, 7";
     private static final int CLOSED_STATUS = 6;
+    /** 标记误报的目标状态：7 FALSE_POSITIVE（终态，不可撤销；09 §3.1）。 */
+    private static final int FALSE_POSITIVE_STATUS = 7;
 
     public Long countIncidents(Connection c, String where, List<Object> args) throws SQLException {
         List<Map<String, Object>> rows = query(c, "SELECT COUNT(*) FROM ops_incident i" + where, args);
@@ -100,7 +108,7 @@ public class OpsIncidentRepository {
                 + " i.detected_at, i.last_seen_at, i.detect_count, "
                 + domainExpr("i") + " AS domain, i.resolved_at,"
                 + " i.owner_admin_id, u.username AS owner_username, u.nick_name AS owner_nick_name,"
-                + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY
+                + PLAN_STATUS_SUBQUERY + "," + LATEST_RUN_STATUS_SUBQUERY + "," + ACTIVE_RUN_ID_SUBQUERY
                 + INCIDENT_FROM + where + " ORDER BY i.id DESC LIMIT ? OFFSET ?", pageArgs);
     }
 
@@ -293,6 +301,50 @@ public class OpsIncidentRepository {
             ps.setString(1, incidentNo);
             return ps.executeUpdate();
         }
+    }
+
+    /**
+     * 标记误报：仅活动态（ACTIVE_SET）→ 7 FALSE_POSITIVE，resolved_at 用 COALESCE 保留既有值；
+     * 返回影响行数（0 = 非活动态或并发已改，由业务层转 409）。
+     */
+    public int markFalsePositive(Connection c, String incidentNo) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("UPDATE ops_incident SET status = "
+                + FALSE_POSITIVE_STATUS + ", resolved_at = COALESCE(resolved_at, NOW())"
+                + " WHERE incident_no = ? AND status IN " + ACTIVE_SET)) {
+            ps.setString(1, incidentNo);
+            return ps.executeUpdate();
+        }
+    }
+
+    /** 写标记误报审计（action=FALSE_POSITIVE，before_state 来源态、after_state=FALSE_POSITIVE）。 */
+    public void insertFalsePositiveAudit(Connection c, long incidentId, String actor, String beforeState,
+                                         String detailJson, String eventKey) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_audit_event (incident_id, actor,"
+                + " action, before_state, after_state, detail, event_key)"
+                + " VALUES (?, ?, 'FALSE_POSITIVE', ?, 'FALSE_POSITIVE', ?, ?)")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, actor);
+            ps.setString(3, beforeState);
+            ps.setString(4, detailJson);
+            ps.setString(5, eventKey);
+            ps.executeUpdate();
+        }
+    }
+
+    /**
+     * 同指纹历史误报只读聚合：按事件指纹统计 action='FALSE_POSITIVE' 的审计条数与最近时间。
+     * 无历史返回 count=0 / last_at=null；不写库、不屏蔽新事件（09 §3.3）。
+     */
+    public Map<String, Object> fingerprintFalsePositiveHistory(Connection c, String incidentNo) throws SQLException {
+        Map<String, Object> row = queryOne(c, "SELECT COUNT(*) AS cnt, MAX(a.create_time) AS last_at"
+                + " FROM ops_audit_event a JOIN ops_incident i ON i.id = a.incident_id"
+                + " WHERE a.action = 'FALSE_POSITIVE' AND i.fingerprint ="
+                + " (SELECT i2.fingerprint FROM ops_incident i2 WHERE i2.incident_no = ?)", incidentNo);
+        Map<String, Object> out = new LinkedHashMap<>();
+        long count = row == null || row.get("cnt") == null ? 0L : ((Number) row.get("cnt")).longValue();
+        out.put("count", count);
+        out.put("last_at", row == null ? null : row.get("last_at"));
+        return out;
     }
 
     public Map<String, Object> latestPlan(Connection c, long incidentId) throws SQLException {

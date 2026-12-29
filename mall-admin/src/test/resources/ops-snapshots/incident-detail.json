@@ -8,6 +8,8 @@
       "domain_label" : null,
       "id" : 5,
       "incident_no" : "INC-1",
+      "lifecycle_stage" : "AWAITING_APPROVAL",
+      "lifecycle_stage_label" : "结论待审批",
       "needs_my_action" : true,
       "next_suggestion" : "到修复审批队列查看并审批这份修复计划",
       "order_sn" : "SN-1",
