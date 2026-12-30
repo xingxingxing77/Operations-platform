@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Collection, Iterable, Mapping
 
 #: `ops_incident.status` 的七个取值（见 `document/sql/upgrade-ops-tables.sql:29`）
@@ -57,6 +57,10 @@ class RuleQuality:
     confirm_rate: float | None = None
     mttr_minutes: int | None = None
     mttr_samples: int = 0
+    #: AG-P2 · 09 §4.1：检测作业上报的 unknown 次数（按 rule_id；无上报记 0）
+    unknown_count: int = 0
+    #: AG-P2 · 09 §4.1：ops_audit_event 中 FALSE_POSITIVE 按 reason_code 分组计数（只读聚合）
+    false_positive_by_reason: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -137,7 +141,8 @@ def _add(acc: _Acc, row: Mapping[str, Any]) -> None:
                 acc.mttr_samples += 1
 
 
-def _finalize(rule_id: str, acc: _Acc) -> RuleQuality:
+def _finalize(rule_id: str, acc: _Acc, *, unknown_count: int = 0,
+              fp_by_reason: Mapping[str, int] | None = None) -> RuleQuality:
     denominator = acc.resolved + acc.closed + acc.false_positives
     confirm_rate = (acc.resolved + acc.closed) / denominator if denominator else None
     mttr_minutes = (int(round(acc.mttr_seconds / acc.mttr_samples / 60))
@@ -155,12 +160,26 @@ def _finalize(rule_id: str, acc: _Acc) -> RuleQuality:
         confirm_rate=confirm_rate,
         mttr_minutes=mttr_minutes,
         mttr_samples=acc.mttr_samples,
+        unknown_count=int(unknown_count or 0),
+        false_positive_by_reason=dict(fp_by_reason or {}),
     )
 
 
+def _merge_counts(target: dict[str, int], source: Mapping[str, int] | None) -> None:
+    for reason, count in (source or {}).items():
+        target[reason] = target.get(reason, 0) + int(count or 0)
+
+
 def build_ledger(rows: Iterable[Mapping[str, Any]], *,
-                 known_rule_ids: Collection[str]) -> QualityLedger:
-    """按规则聚合；已知规则即使零命中也会出现一行（否则"这条规则从没跑过"看不出来）。"""
+                 known_rule_ids: Collection[str],
+                 unknown_counts: Mapping[str, int] | None = None,
+                 false_positive_reasons: Mapping[str, Mapping[str, int]] | None = None) -> QualityLedger:
+    """按规则聚合；已知规则即使零命中也会出现一行（否则"这条规则从没跑过"看不出来）。
+
+    AG-P2（09 §4.1）：`unknown_counts` 为检测作业按规则上报的 unknown 次数；
+    `false_positive_reasons` 为 ops_audit_event 中 FALSE_POSITIVE 按 rule_id → reason_code 的
+    分组计数。两者均可选、缺省不改变旧字段与确认率公式；total 行按规则前缀累加。
+    """
     known = sorted(set(known_rule_ids))
     known_accs: dict[str, _Acc] = {rule_id: _Acc() for rule_id in known}
     unknown_accs: dict[str, _Acc] = {}
@@ -174,10 +193,30 @@ def build_ledger(rows: Iterable[Mapping[str, Any]], *,
         _add(bucket, row)
         _add(total, row)
 
+    unknown_counts = dict(unknown_counts or {})
+    fp_reasons = dict(false_positive_reasons or {})
+    for rule_id in fp_reasons:
+        if rule_id not in known_accs and rule_id not in unknown_accs:
+            unknown_accs[rule_id] = _Acc()
+    for rule_id in unknown_counts:
+        if rule_id not in known_accs and rule_id not in unknown_accs:
+            unknown_accs[rule_id] = _Acc()
+
+    total_unknown = sum(int(v or 0) for v in unknown_counts.values())
+    total_fp: dict[str, int] = {}
+    for reason_map in fp_reasons.values():
+        _merge_counts(total_fp, reason_map)
+
+    def _row(rule_id: str, acc: _Acc) -> RuleQuality:
+        return _finalize(rule_id, acc,
+                         unknown_count=unknown_counts.get(rule_id, 0),
+                         fp_by_reason=fp_reasons.get(rule_id) or {})
+
     return QualityLedger(
-        rules=tuple(_finalize(rule_id, known_accs[rule_id]) for rule_id in known),
-        unknown=tuple(_finalize(rule_id, unknown_accs[rule_id]) for rule_id in sorted(unknown_accs)),
-        total=_finalize(TOTAL_RULE_ID, total),
+        rules=tuple(_row(rule_id, known_accs[rule_id]) for rule_id in known),
+        unknown=tuple(_row(rule_id, unknown_accs[rule_id]) for rule_id in sorted(unknown_accs)),
+        total=_finalize(TOTAL_RULE_ID, total, unknown_count=total_unknown,
+                        fp_by_reason=total_fp),
     )
 
 
@@ -238,6 +277,8 @@ def ledger_as_dict(ledger: QualityLedger) -> dict:
             "confirm_rate": item.confirm_rate,
             "mttr_minutes": item.mttr_minutes,
             "mttr_samples": item.mttr_samples,
+            "unknown_count": item.unknown_count,
+            "false_positive_by_reason": dict(item.false_positive_by_reason),
         }
 
     return {

@@ -1211,7 +1211,36 @@ async def ops_quality_ledger(request: Request, days: int = QUALITY_DEFAULT_DAYS)
 
     from app import ops_quality, ops_rules
 
-    ledger = ops_quality.build_ledger(rows, known_rule_ids=ops_rules.RULES_BY_ID.keys())
+    # AG-P2 · 09 §4.1：FALSE_POSITIVE 按原因聚合（只读）；读取失败/未注入时降级为空（不编造）
+    fp_loader = getattr(request.app.state, "ops_quality_fp_reason_loader", None)
+    if fp_loader is None:
+        def _default_fp_loader(days_arg: int) -> dict:
+            from jobs import ops_quality_ledger as _qledger
+
+            cfg = _quality_reader_config(settings)
+            conn = db_ops.open_reader(cfg)
+            try:
+                return _qledger.load_false_positive_reasons_by_rule(
+                    lambda sql, params: db_ops.scan(conn, sql, params), days_arg)
+            finally:
+                conn.close()
+        fp_loader = _default_fp_loader
+    try:
+        fp_reasons = fp_loader(days) or {}
+    except Exception:  # noqa: BLE001 —— 原因聚合失败不拖垮主账本（new 字段退化为空）
+        LOGGER.warning("trace_id=%s quality fp reason aggregation failed", trace_id, exc_info=True)
+        fp_reasons = {}
+    # unknown_count：首版无检测作业持久化上报源 ⇒ 读可选注入/读取器，缺省为 0（不编造）
+    unknown_loader = getattr(request.app.state, "ops_quality_unknown_loader", None)
+    try:
+        unknown_counts = (unknown_loader(days) if unknown_loader is not None else {}) or {}
+    except Exception:  # noqa: BLE001
+        LOGGER.warning("trace_id=%s quality unknown_count loader failed", trace_id, exc_info=True)
+        unknown_counts = {}
+
+    ledger = ops_quality.build_ledger(rows, known_rule_ids=ops_rules.RULES_BY_ID.keys(),
+                                      unknown_counts=unknown_counts,
+                                      false_positive_reasons=fp_reasons)
     payload = ops_quality.ledger_as_dict(ledger)
     payload["generated_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     payload["window"] = {"days": days}

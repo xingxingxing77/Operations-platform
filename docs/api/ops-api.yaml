@@ -587,7 +587,7 @@ paths:
         - { name: days, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 365, default: 30 } }
       responses:
         '200':
-          description: "data = {generated_at, window:{days}, source, rules[], unknown[], total}；规则含事件/检出/归并/误报/已解决/已关闭/活动/其它/确认率/平均修复耗时/耗时样本数"
+          description: "data = {generated_at, window:{days}, source, rules[], unknown[], total}；规则含事件/检出/归并/误报/已解决/已关闭/活动/其它/确认率/平均修复耗时/耗时样本数；AG-P2 追加 unknown_count（检测作业上报的 unknown 次数，无上报源为 0）与 false_positive_by_reason（ops_audit_event 中 FALSE_POSITIVE 按 reason_code 分组计数）"
         '400': { description: "QUALITY_WINDOW_INVALID（days 必须是 1~365 的整数）" }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { description: "QUALITY_LEDGER_UNAVAILABLE（账本库或聚合口不可用，不折叠成空账本）" }
@@ -1791,11 +1791,19 @@ paths:
     get:
       tags: [diagnosis]
       summary: 诊断场景与假设注册表
-      x-mallops-batch: A-P3
+      description: |
+        数据真源自 AG-P2 起为 `document/ops/registry/`（YAML 七类）；加载走三级兜底链
+        （主目录 → 随包基线 → 无注册表降级态）。返回体保留旧键（scenario_count / registry_version /
+        digest / scenarios / legacy_type_aliases / unknown_evidence_requirements），AG-P2 增
+        taxonomy_nodes（节点 id/name/default_scenarios/aliases_event_types）、evidence_kinds
+        （id/name/family）、registry_digest、registry_source（primary|baseline|none）、
+        registry_degraded（bool）、registry_degraded_reason（string|null）与场景项可选 name。
+      x-mallops-batch: AG-P2
       x-mallops-status: implemented
       responses:
-        '200': { description: "场景、假设、证据要求和注册表摘要" }
+        '200': { description: "场景、假设、证据要求、taxonomy 节点、证据种类与注册表摘要" }
         '401': { description: "缺少内部标识或标识错误" }
+        '503': { description: "OPS_REGISTRY_UNAVAILABLE（无注册表降级态或注册表不可用）" }
 
   /ops/stages:
     x-mallops-service: mall-ai
