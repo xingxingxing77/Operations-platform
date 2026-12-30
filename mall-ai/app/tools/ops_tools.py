@@ -465,6 +465,21 @@ def _build_tool_whitelist() -> dict[str, frozenset[str]]:
 TOOL_WHITELIST: dict[str, frozenset[str]] = _build_tool_whitelist()
 
 
+def _refresh_tool_constants() -> None:
+    """`set_current_registry` 后重建模块级兼容常量（白名单 + 查询目录）。"""
+    global TOOL_WHITELIST, QUERY_CATALOG, QUERY_CATALOG_BY_ID
+    TOOL_WHITELIST = _build_tool_whitelist()
+    QUERY_CATALOG = _build_query_catalog()
+    QUERY_CATALOG_BY_ID = {spec.query_id: spec for spec in QUERY_CATALOG}
+
+
+try:
+    from app.ops_registry import register_refresh_hook as _register_refresh_hook
+    _register_refresh_hook(_refresh_tool_constants)
+except Exception:  # noqa: BLE001
+    pass
+
+
 def tool_param_names(name: str) -> tuple[str, ...]:
     """返回工具要求的参数名（精确键集；渲染进模型话术的唯一来源，与各工具校验器同源）。
 

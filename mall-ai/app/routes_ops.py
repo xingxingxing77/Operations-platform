@@ -168,24 +168,27 @@ async def ops_scenario_registry(request: Request) -> JSONResponse:
     if loaded is None or loaded.registry is None:
         return JSONResponse(
             status_code=503, headers={"X-Trace-Id": trace_id},
-            content={"code": 50301, "message": "注册表不可用",
+            content={"code": 50301, "message": "OPS_REGISTRY_UNAVAILABLE: 注册表不可用",
                      "data": {"reason": "OPS_REGISTRY_UNAVAILABLE",
                               "registry_source": "none",
                               "registry_degraded": True,
                               "registry_degraded_reason": (loaded.degraded_reason
                                                           if loaded is not None else None)}})
+    # 场景列表按「本次加载结果 loaded.registry」现算（与上面 meta 同源，不依赖模块级冻结常量）
+    registry = loaded.registry
+    hyp_by_id = {h.hypothesis_id: h for h in registry.hypotheses}
     scenarios = []
-    for spec in ops_scenarios.SCENARIOS:
+    for row in registry.scenarios:
+        spec = ops_scenarios._to_legacy_scenario(row)
         doc = dataclasses.asdict(spec)
-        doc["name"] = next((row.title for row in
-                            (loaded.registry.scenarios if loaded and loaded.registry else [])
-                            if row.scenario_id == spec.scenario_id and row.title), None)
-        doc["hypotheses"] = [dataclasses.asdict(h)
-                             for h in ops_scenarios.hypotheses_for(spec.scenario_id)]
+        doc["name"] = row.title
+        doc["hypotheses"] = [dataclasses.asdict(ops_scenarios._to_legacy_hypothesis(hyp_by_id[h]))
+                             for h in row.hypothesis_ids if h in hyp_by_id]
         scenarios.append(doc)
     summary = dict(ops_scenarios.registry_summary())
-    summary.setdefault("registry_digest", loaded.registry.digest())
-    summary.setdefault("registry_version", loaded.registry.registry_version)
+    summary["digest"] = registry.digest()
+    summary["registry_digest"] = registry.digest()
+    summary["registry_version"] = registry.registry_version
     taxonomy_nodes = [
         {"id": node.id, "name": node.name, "default_scenarios": list(node.default_scenarios),
          "aliases_event_types": list(node.aliases_event_types)}

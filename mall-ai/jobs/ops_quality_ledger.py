@@ -138,16 +138,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"连接失败：{type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
 
+    days_arg = None if args.all else args.days
+    fp_reasons: dict[str, dict[str, int]] = {}
     try:
         rows = load_rows(lambda sql, params: db_ops.scan(connection, sql, params),
-                         days=None if args.all else args.days)
+                         days=days_arg)
+        # AG-P2 · 09 §4.1：FALSE_POSITIVE 按原因聚合（只读；失败降级为空并告警，不拖垮主账本）
+        try:
+            fp_reasons = load_false_positive_reasons_by_rule(
+                lambda sql, params: db_ops.scan(connection, sql, params), days_arg)
+        except Exception as exc:  # noqa: BLE001
+            print(f"误报原因聚合失败（该字段置空）：{type(exc).__name__}: {exc}", file=sys.stderr)
+            fp_reasons = {}
     except Exception as exc:
         print(f"查询失败：{type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     finally:
         connection.close()
 
-    ledger = ops_quality.build_ledger(rows, known_rule_ids=ops_rules.RULES_BY_ID.keys())
+    # unknown_count：首版无检测作业持久化上报源，CLI 同样缺省为 0（与路由一致，不编造）
+    ledger = ops_quality.build_ledger(rows, known_rule_ids=ops_rules.RULES_BY_ID.keys(),
+                                      false_positive_reasons=fp_reasons)
     if args.format == "json":
         print(json.dumps(ops_quality.ledger_as_dict(ledger), ensure_ascii=False,
                          indent=2, default=str))

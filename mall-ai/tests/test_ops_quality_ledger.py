@@ -320,3 +320,27 @@ async def test_quality_ledger_route_includes_new_fields(build_app):
     assert a1["false_positive_by_reason"] == {"rule_mistrigger": 1}
     assert data["total"]["unknown_count"] == 2
     assert data["total"]["false_positive_by_reason"] == {"rule_mistrigger": 1}
+
+
+def test_false_positive_reason_loader_shapes_rows_and_skips_bad():
+    from jobs import ops_quality_ledger as ql
+
+    rows = [
+        {"rule_id": "A1", "reason_code": "rule_mistrigger", "cnt": 2},
+        {"rule_id": "A1", "reason_code": "data_delay", "cnt": 1},
+        {"rule_id": "A2", "reason_code": "", "cnt": 5},        # 坏行跳过
+        {"rule_id": "", "reason_code": "x", "cnt": 1},         # 坏行跳过
+        {"rule_id": "A3", "reason_code": "y", "cnt": 0},       # 0 次跳过
+    ]
+    out = ql.load_false_positive_reasons_by_rule(lambda sql, params: rows, 30)
+    assert out == {"A1": {"rule_mistrigger": 2, "data_delay": 1}}
+    # --all 走无窗 SQL
+    seen = {}
+
+    def spy(sql, params):
+        seen["sql"] = sql
+        seen["params"] = params
+        return []
+
+    ql.load_false_positive_reasons_by_rule(spy, None)
+    assert "%(days)s" not in seen["sql"]

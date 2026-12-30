@@ -416,3 +416,128 @@ async def test_scenario_node_writes_registry_digest():
     })
     final = await h.run()
     assert final["scenario"]["registry_digest"] == digest
+
+
+# ---------------------------------------------------------------------------
+# 审查修复（2026-12-30）：Critical #1 校验异常不得绕过三级兜底；Important #2 门面随注册表切换刷新；
+# Important #4 actions.yaml 保持 fail-loud 不参与兜底
+# ---------------------------------------------------------------------------
+
+def test_schema_invalid_primary_falls_back_not_raises(tmp_path):
+    """主目录 schema 校验错（多余键/类型错/playbook version 非整数）必须走兜底而不是抛异常。"""
+    # 多余键（extra=forbid → pydantic ValidationError）
+    primary = copy_repo_registry(tmp_path, "p1")
+    scenarios = yaml.safe_load((primary / "scenarios.yaml").read_text(encoding="utf-8"))
+    scenarios["scenarios"][0]["unexpected_extra_key"] = "x"
+    (primary / "scenarios.yaml").write_text(
+        yaml.safe_dump(scenarios, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    loaded = load_registry(primary_dir=primary, baseline_dir=DEFAULT_BASELINE_DIR)
+    assert loaded.source == "baseline" and loaded.degraded is True and loaded.registry is not None
+
+    # playbook version 非整数（裸 ValueError）
+    primary2 = copy_repo_registry(tmp_path, "p2")
+    book = primary2 / "playbooks" / "order_payment_consistency.md"
+    book.write_text(book.read_text(encoding="utf-8").replace("version: 1", "version: abc", 1),
+                    encoding="utf-8")
+    loaded2 = load_registry(primary_dir=primary2, baseline_dir=DEFAULT_BASELINE_DIR)
+    assert loaded2.source == "baseline" and loaded2.registry is not None
+
+    # queries 形状错（顶层 queries 不是 list）
+    primary3 = copy_repo_registry(tmp_path, "p3")
+    q = yaml.safe_load((primary3 / "queries.yaml").read_text(encoding="utf-8"))
+    q["queries"] = "not-a-list"
+    (primary3 / "queries.yaml").write_text(
+        yaml.safe_dump(q, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    loaded3 = load_registry(primary_dir=primary3, baseline_dir=DEFAULT_BASELINE_DIR)
+    assert loaded3.source == "baseline" and loaded3.registry is not None
+    # 主目录与基线都坏 → none，不抛异常
+    loaded4 = load_registry(primary_dir=primary, baseline_dir=primary2)
+    assert loaded4.source == "none" and loaded4.registry is None
+
+
+def test_facade_constants_refresh_when_current_registry_changes(tmp_path):
+    """set_current_registry 后旧常量（SCENARIOS 等）必须反映新注册表；none 态退化为空并让自检报错。"""
+    from app import ops_registry, ops_scenarios
+    from app.tools import ops_tools
+
+    original = ops_registry.current_registry()
+    try:
+        mini = load_registry(primary_dir=write_minimal_registry(tmp_path / "mini"),
+                             baseline_dir=DEFAULT_BASELINE_DIR)
+        ops_registry.set_current_registry(mini)
+        assert len(ops_scenarios.SCENARIOS) == 1
+        assert len(ops_scenarios.HYPOTHESES) == 1
+        assert ops_scenarios.SCENARIO_BY_ID.get("demo_scenario") is not None
+        # 旧 24 场景之一不复存在（迷你注册表只有 demo_scenario）
+        assert "payment_not_posted" not in ops_scenarios.SCENARIO_BY_ID
+        assert "db_readonly:demo_evidence" in ops_tools.TOOL_WHITELIST["A"]
+        assert ops_tools.TOOL_WHITELIST["B"] == frozenset()
+
+        none_loaded = LoadedRegistry(None, "none", True, "broken")
+        ops_registry.set_current_registry(none_loaded)
+        assert ops_scenarios.SCENARIOS == ()
+        assert ops_scenarios.HYPOTHESES == ()
+        assert ops_tools.TOOL_WHITELIST["A"] == frozenset()
+        assert ops_tools.QUERY_CATALOG == ()
+        import pytest as _pytest
+        with _pytest.raises(ops_scenarios.ScenarioRegistryError):
+            ops_scenarios.validate_registry()
+    finally:
+        ops_registry.set_current_registry(original)
+
+
+def test_actions_yaml_missing_fails_loud_not_fallback(tmp_path, monkeypatch):
+    """actions.yaml 缺失必须抛 ActionsFileError（fail-loud），不得折成 registry baseline/none。"""
+    import pytest as _pytest
+    from app import ops_actions
+
+    monkeypatch.setenv("MALL_OPS_ACTIONS_PATH", str(tmp_path / "missing-actions.yaml"))
+    with _pytest.raises(ops_actions.ActionsFileError):
+        load_registry(primary_dir=copy_repo_registry(tmp_path),
+                      baseline_dir=DEFAULT_BASELINE_DIR)
+
+
+async def test_scenarios_route_returns_503_in_source_none(build_app):
+    """无注册表降级态：GET /ops/scenarios 返回 503 OPS_REGISTRY_UNAVAILABLE（不伪造选项）。"""
+    import httpx
+    from conftest import INTERNAL_TOKEN
+
+    app = build_app()
+    app.state.ops_registry = LoadedRegistry(None, "none", True, "both broken")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ai.invalid") as client:
+        resp = await client.get("/ops/scenarios",
+                                headers={"X-Mall-Internal-Token": INTERNAL_TOKEN})
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["data"]["reason"] == "OPS_REGISTRY_UNAVAILABLE"
+    assert body["data"]["registry_source"] == "none"
+    assert body["data"]["registry_degraded"] is True
+    assert "scenarios" not in body["data"]
+    assert "OPS_REGISTRY_UNAVAILABLE" in body["message"]
+
+
+def test_loaded_registry_meta_and_equivalence_lengths():
+    """A 段夹具与仓库注册表条目数严格相等（防 zip 静默截断）。"""
+    import json
+
+    legacy = json.loads((Path(__file__).resolve().parent / "fixtures" /
+                         "ops_registry_legacy.json").read_text(encoding="utf-8"))
+    registry = load_registry_from_dir(REPO_REGISTRY)
+    by_id = {s.scenario_id: s for s in registry.scenarios}
+    assert len(legacy["scenarios"]) == len(registry.scenarios) == 24
+    assert {row["scenario_id"] for row in legacy["scenarios"]} == set(by_id)
+    assert len(legacy["hypotheses"]) == len(registry.hypotheses) == 29
+    for row in legacy["scenarios"]:
+        assert row["scenario_id"] in by_id
+
+
+def test_env_var_takes_precedence_over_settings_dir(tmp_path, monkeypatch):
+    """01 §1 口径：MALL_OPS_REGISTRY_DIR 优先于 mall.ops.registry.dir 配置。"""
+    env_dir = write_minimal_registry(tmp_path / "env-reg")
+    settings = type("S", (), {"ops_registry_dir": str(tmp_path / "missing-settings-dir")})()
+    monkeypatch.setenv("MALL_OPS_REGISTRY_DIR", str(env_dir))
+    loaded = load_registry(settings, baseline_dir=DEFAULT_BASELINE_DIR)
+    assert loaded.source == "primary"
+    assert loaded.registry is not None
+    assert len(loaded.registry.scenarios) == 1

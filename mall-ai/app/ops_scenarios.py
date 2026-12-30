@@ -263,13 +263,17 @@ def _to_legacy_scenario(row) -> ScenarioSpec:
 
 
 def _build_legacy_constants():
-    """按当前已加载注册表构造模块级兼容常量；无注册表降级态返回空集合（不编造）。"""
-    from app.ops_registry import current_registry
+    """按当前已加载注册表构造兼容常量；无注册表降级态/加载异常返回空集合（不编造、不炸 import）。"""
+    empty = (), {}, (), {}, {}, {}, ()
+    try:
+        from app.ops_registry import current_registry
 
-    loaded = current_registry()
-    registry = loaded.registry
+        loaded = current_registry()
+        registry = loaded.registry
+    except Exception:  # noqa: BLE001 —— 导入安全：注册表异常不得阻断 import
+        return empty
     if registry is None:
-        return (), {}, (), {}, {}, {}, ()
+        return empty
     hyps = tuple(_to_legacy_hypothesis(h) for h in registry.hypotheses)
     hyp_by_id = {h.hypothesis_id: h for h in hyps}
     scenarios = tuple(_to_legacy_scenario(s) for s in registry.scenarios)
@@ -286,18 +290,30 @@ def _build_legacy_constants():
 (HYPOTHESES, HYPOTHESIS_BY_ID, SCENARIOS, SCENARIO_BY_ID, _TYPE_INDEX,
  LEGACY_TYPE_ALIASES, UNKNOWN_EVIDENCE_REQUIREMENTS) = _build_legacy_constants()
 
-#: 补判规则算子（封闭集合，与注册表校验共用）
-_AUTO_RULE_OPS = ("lt", "le", "gt", "ge", "eq", "ne")
 
-ALL_DOMAINS: tuple[str, ...] = ("A", "B", "C", "D", "E")
+def _refresh_legacy_constants() -> None:
+    """`set_current_registry` 后重建模块级兼容常量（旧调用方与测试都读这些名字）。"""
+    global HYPOTHESES, HYPOTHESIS_BY_ID, SCENARIOS, SCENARIO_BY_ID, _TYPE_INDEX
+    global LEGACY_TYPE_ALIASES, UNKNOWN_EVIDENCE_REQUIREMENTS, REGISTRY_VERSION
+    (HYPOTHESES, HYPOTHESIS_BY_ID, SCENARIOS, SCENARIO_BY_ID, _TYPE_INDEX,
+     LEGACY_TYPE_ALIASES, UNKNOWN_EVIDENCE_REQUIREMENTS) = _build_legacy_constants()
+    REGISTRY_VERSION = _current_registry_version()
 
+
+try:
+    from app.ops_registry import register_refresh_hook as _register_refresh_hook
+    _register_refresh_hook(_refresh_legacy_constants)
+except Exception:  # noqa: BLE001
+    pass
 
 class ScenarioRegistryError(ValueError):
     """注册表自检失败（类型冲突、别名指向不存在、假设引用缺失、必派域非法）。"""
 
 
-def validate_registry(registry: Iterable[ScenarioSpec] = SCENARIOS) -> None:
-    scenarios = list(registry)
+def validate_registry(registry: Iterable[ScenarioSpec] | None = None) -> None:
+    scenarios = list(SCENARIOS if registry is None else registry)
+    if not scenarios:
+        raise ScenarioRegistryError("注册表不可用（无场景可校验）")
     ids = [s.scenario_id for s in scenarios]
     if len(ids) != len(set(ids)):
         raise ScenarioRegistryError("场景 ID 重复")
@@ -369,7 +385,8 @@ def validate_registry(registry: Iterable[ScenarioSpec] = SCENARIOS) -> None:
             raise ScenarioRegistryError(f"别名 {alias} 指向未注册类型 {canonical}")
 
 
-def _registry_digest(scenarios: Iterable[ScenarioSpec] = SCENARIOS) -> str:
+def _registry_digest(scenarios: Iterable[ScenarioSpec] | None = None) -> str:
+    scenarios = SCENARIOS if scenarios is None else scenarios
     payload = [
         {
             "scenario_id": s.scenario_id, "types": s.emitted_types, "aliases": s.aliases,
@@ -384,13 +401,14 @@ def _registry_digest(scenarios: Iterable[ScenarioSpec] = SCENARIOS) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def registry_digest(scenarios: Iterable[ScenarioSpec] = SCENARIOS) -> str:
+def registry_digest(scenarios: Iterable[ScenarioSpec] | None = None) -> str:
     """注册表摘要（读面/run 绑版用）。
 
-    默认参数 = 当前已加载注册表的 canonical digest（覆盖全部七类文件内容，`01` §5.6）；
-    显式传入场景集合时退回旧口径摘要（仅兼容旧测试对给定集合算摘要）。
+    不传参数或传的就是当前 `SCENARIOS` ⇒ 当前已加载注册表的 canonical digest（覆盖七类文件内容，
+    `01` §5.6）；显式传入别的场景集合时退回旧口径摘要（兼容旧测试对给定集合算摘要）。
+    ⚠️ 默认值必须用 None：`_refresh_legacy_constants()` 会重绑 `SCENARIOS`，def 期默认参数是旧 tuple。
     """
-    if scenarios is SCENARIOS:
+    if scenarios is None or scenarios is SCENARIOS:
         try:
             from app.ops_registry import current_registry
             loaded = current_registry()

@@ -158,15 +158,16 @@ def _load_playbooks(directory: Path) -> list[tuple[str, dict[str, Any], str]]:
 # ---------------------------------------------------------------------------
 
 def _validate_actions_refs(refs: set[str], *, source: str) -> None:
-    """场景引用的动作名必须真实存在于 `document/ops/actions.yaml`（不改动作注册表兜底）。"""
+    """场景引用的动作名必须真实存在于 `document/ops/actions.yaml`。
+
+    `actions.yaml` 本身不可读（`ActionsFileError`）**不折进注册表兜底**，原样向上抛（fail-loud，`01` §5.7）。
+    """
     if not refs:
         return
     from app import ops_actions
 
-    try:
-        rows = ops_actions.load_actions()
-    except ops_actions.ActionsFileError as exc:
-        raise RegistryLoadError(f"动作注册表不可读：{exc}") from exc
+    # ⛔ 不捕获 ActionsFileError：动作注册表坏 = 启动失败，不是注册表降级
+    rows = ops_actions.load_actions()
     known = {str(row.get("action_id")) for row in rows if row.get("action_id")}
     missing = sorted(refs - known)
     if missing:
@@ -277,6 +278,9 @@ def _validate_registry(reg: Registry, *, taxonomy: TaxonomyDoc, hypotheses: Hypo
             if cap.output.evidence_kind not in kind_ids:
                 raise RegistryLoadError(
                     f"能力 {cap.id} 引用不存在证据种类：{cap.output.evidence_kind}")
+        if not cap.writes_evidence and cap.output.evidence_kind is not None:
+            raise RegistryLoadError(
+                f"能力 {cap.id} 声明 writes_evidence=false 却带 evidence_kind={cap.output.evidence_kind}")
         if cap.kind == "db_query":
             query = queries_by_id.get(cap.provider_ref)
             if query is None:
@@ -287,9 +291,6 @@ def _validate_registry(reg: Registry, *, taxonomy: TaxonomyDoc, hypotheses: Hypo
         elif cap.provider_ref not in NAMED_PROVIDERS:
             raise RegistryLoadError(
                 f"能力 {cap.id} 的提供者未登记：{cap.provider_ref}（允许：{sorted(NAMED_PROVIDERS)}）")
-    for cap_id in sorted(cap_ids):
-        del cap_id
-
     # ---- 证据种类 providers 校验 ----
     for kind in evidence_kinds.evidence_kinds:
         for provider in kind.providers:
@@ -441,29 +442,64 @@ def _digest_of(raw_objects: Mapping[str, Any],
 # ---------------------------------------------------------------------------
 
 def load_registry_from_dir(directory: Path | str) -> Registry:
-    """严格加载一个注册表目录；任何缺文件/语法错/校验错都抛 `RegistryLoadError`。"""
+    """严格加载一个注册表目录；任何缺文件/语法错/schema 校验错都抛 `RegistryLoadError`。
+
+    例外：`actions.yaml` 不可读抛 `ops_actions.ActionsFileError`（fail-loud，不折进兜底）。
+    """
     path = Path(directory)
     if not path.is_dir():
         raise RegistryLoadError(f"注册表目录不存在：{path}")
+    try:
+        return _load_registry_from_dir_inner(path)
+    except RegistryLoadError:
+        raise
+    except Exception as exc:  # noqa: BLE001 —— pydantic ValidationError / ValueError / OSError 统一分类
+        # 动作注册表不可读是 fail-loud（不折进注册表兜底），原样向上抛
+        from app import ops_actions
+        if isinstance(exc, ops_actions.ActionsFileError):
+            raise
+        raise RegistryLoadError(f"{path.name or path} 校验失败：{type(exc).__name__}: {exc}") from exc
 
-    registry_doc = RegistryDoc.model_validate(_read_yaml(path / "registry.yaml"))
-    taxonomy = TaxonomyDoc.model_validate(_read_yaml(path / "taxonomy.yaml"))
-    hypotheses = HypothesesDoc.model_validate(_read_yaml(path / "hypotheses.yaml"))
-    scenarios = ScenariosDoc.model_validate(_read_yaml(path / "scenarios.yaml"))
-    evidence_kinds = EvidenceKindsDoc.model_validate(_read_yaml(path / "evidence_kinds.yaml"))
-    capabilities = CapabilitiesDoc.model_validate(_read_yaml(path / "capabilities.yaml"))
-    queries = QueriesDoc.model_validate(_read_yaml(path / "queries.yaml"))
+
+def _load_registry_from_dir_inner(path: Path) -> Registry:
+    raw_docs = {name: _read_yaml(path / name) for name in _REQUIRED_FILES}
+    registry_doc = RegistryDoc.model_validate(raw_docs["registry.yaml"])
+    taxonomy = TaxonomyDoc.model_validate(raw_docs["taxonomy.yaml"])
+    hypotheses = HypothesesDoc.model_validate(raw_docs["hypotheses.yaml"])
+    scenarios = ScenariosDoc.model_validate(raw_docs["scenarios.yaml"])
+    evidence_kinds = EvidenceKindsDoc.model_validate(raw_docs["evidence_kinds.yaml"])
+    capabilities = CapabilitiesDoc.model_validate(raw_docs["capabilities.yaml"])
+    queries = QueriesDoc.model_validate(raw_docs["queries.yaml"])
     playbooks_raw = _load_playbooks(path)
 
     # SQL 校验（原始 dict 层）
-    raw_queries = _read_yaml(path / "queries.yaml").get("queries") or []
+    raw_queries = raw_docs["queries.yaml"].get("queries") or []
+    if not isinstance(raw_queries, list):
+        raise RegistryLoadError("queries.yaml 的 queries 必须是列表")
     for entry in raw_queries:
+        if not isinstance(entry, Mapping):
+            raise RegistryLoadError("queries.yaml 的条目必须是对象")
         _validate_sql(entry)
 
     # 场景里的注册表版本补位（若 YAML 未显式写）
     for scenario in scenarios.scenarios:
         if not scenario.registry_version:
             scenario.registry_version = registry_doc.registry_version
+
+    playbook_specs: list[PlaybookSpec] = []
+    for pid, meta, body in playbooks_raw:
+        raw_version = meta.get("version")
+        try:
+            version = int(raw_version)
+        except (TypeError, ValueError) as exc:
+            raise RegistryLoadError(f"playbook {pid} 的 version 必须是整数：{raw_version!r}") from exc
+        if isinstance(raw_version, bool) or version <= 0:
+            raise RegistryLoadError(f"playbook {pid} 的 version 必须是正整数：{raw_version!r}")
+        playbook_specs.append(PlaybookSpec(
+            id=pid, version=version, title=meta.get("title"),
+            taxonomy_nodes=list(meta.get("taxonomy_nodes") or []),
+            evidence_kinds=list(meta.get("evidence_kinds") or []),
+            body=body))
 
     registry = Registry(
         schema_version="v1",
@@ -474,27 +510,10 @@ def load_registry_from_dir(directory: Path | str) -> Registry:
         evidence_kinds=evidence_kinds.evidence_kinds,
         capabilities=capabilities.capabilities,
         queries=queries.queries,
-        playbooks=[
-            PlaybookSpec(id=pid, version=int(meta.get("version") or 0),
-                         title=meta.get("title"),
-                         taxonomy_nodes=list(meta.get("taxonomy_nodes") or []),
-                         evidence_kinds=list(meta.get("evidence_kinds") or []),
-                         body=body)
-            for pid, meta, body in playbooks_raw
-        ],
+        playbooks=playbook_specs,
         legacy_type_aliases=dict(scenarios.legacy_type_aliases),
         unknown_evidence_requirements=list(scenarios.unknown_evidence_requirements),
     )
-
-    raw_docs = {
-        "registry.yaml": _read_yaml(path / "registry.yaml"),
-        "taxonomy.yaml": _read_yaml(path / "taxonomy.yaml"),
-        "hypotheses.yaml": _read_yaml(path / "hypotheses.yaml"),
-        "scenarios.yaml": _read_yaml(path / "scenarios.yaml"),
-        "evidence_kinds.yaml": _read_yaml(path / "evidence_kinds.yaml"),
-        "capabilities.yaml": _read_yaml(path / "capabilities.yaml"),
-        "queries.yaml": _read_yaml(path / "queries.yaml"),
-    }
     _validate_registry(registry, taxonomy=taxonomy, hypotheses=hypotheses,
                        scenarios=scenarios, evidence_kinds=evidence_kinds,
                        capabilities=capabilities, queries=queries,
@@ -504,8 +523,11 @@ def load_registry_from_dir(directory: Path | str) -> Registry:
 
 
 def resolve_registry_dir(configured: str | None = None) -> Path:
-    """主目录解析：显式参数 → 环境变量 → 两个候选路径（与 `ops_actions` 同规则）。"""
-    explicit = (configured or os.environ.get("MALL_OPS_REGISTRY_DIR") or "").strip()
+    """主目录解析：环境变量 `MALL_OPS_REGISTRY_DIR` → 显式/配置参数 → 两个候选路径。
+
+    环境变量优先是设计口径（`01` §1）；显式参数只作为未设环境变量时的来源。
+    """
+    explicit = (os.environ.get("MALL_OPS_REGISTRY_DIR") or configured or "").strip()
     if explicit:
         path = Path(explicit)
         if not path.is_dir():
@@ -533,6 +555,7 @@ def load_registry(settings: Any = None, *, primary_dir: Path | str | None = None
         return LoadedRegistry(load_registry_from_dir(directory), "primary", False, None)
     except RegistryLoadError as exc:
         primary_reason = str(exc)
+    # 注：ops_actions.ActionsFileError 不是 RegistryLoadError，会原样向上抛（fail-loud）
 
     baseline_path = Path(baseline_dir) if baseline_dir is not None else DEFAULT_BASELINE_DIR
     baseline_reason: str | None = None
@@ -553,6 +576,22 @@ def load_registry(settings: Any = None, *, primary_dir: Path | str | None = None
 _LOCK = threading.Lock()
 _CURRENT: LoadedRegistry | None = None
 _CURRENT_SET = False
+_REFRESH_HOOKS: list = []
+
+
+def register_refresh_hook(hook) -> None:
+    """注册「当前注册表切换后重建兼容快照」的回调（ops_scenarios / ops_tools 用）。"""
+    with _LOCK:
+        if hook not in _REFRESH_HOOKS:
+            _REFRESH_HOOKS.append(hook)
+
+
+def _notify_refresh_hooks() -> None:
+    for hook in list(_REFRESH_HOOKS):
+        try:
+            hook()
+        except Exception:  # noqa: BLE001 —— 单个门面刷新失败不影响注册表切换
+            pass
 
 
 def current_registry() -> LoadedRegistry:
@@ -562,7 +601,8 @@ def current_registry() -> LoadedRegistry:
         if not _CURRENT_SET:
             _CURRENT = load_registry()
             _CURRENT_SET = True
-        return _CURRENT
+        loaded = _CURRENT
+    return loaded
 
 
 def set_current_registry(loaded: LoadedRegistry) -> None:
@@ -570,6 +610,7 @@ def set_current_registry(loaded: LoadedRegistry) -> None:
     with _LOCK:
         _CURRENT = loaded
         _CURRENT_SET = True
+    _notify_refresh_hooks()
 
 
 def reset_current_registry() -> None:
@@ -577,3 +618,4 @@ def reset_current_registry() -> None:
     with _LOCK:
         _CURRENT = None
         _CURRENT_SET = False
+    _notify_refresh_hooks()
