@@ -1,0 +1,208 @@
+schema_version: 1
+evidence_kinds:
+- id: active_pay_query
+  name: 支付通道查单
+  family: payment
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - active_pay_query
+  redaction: default
+- id: coupon_state
+  name: 优惠券使用状态
+  family: coupon
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:coupon_state
+  redaction: default
+- id: es_sync_fail_list
+  name: ES 同步失败账
+  family: es
+  entities:
+  - product
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:es_sync_fail_list
+  redaction: default
+- id: message_attempt
+  name: 消息投递尝试
+  family: message
+  entities:
+  - order
+  authority: corroborating
+  freshness_seconds: null
+  shape: {}
+  providers: []
+  redaction: default
+- id: metric_snapshot
+  name: 指标快照
+  family: metric
+  entities:
+  - service
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers: []
+  redaction: default
+- id: order_history
+  name: 订单操作历史
+  family: order
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:order_history
+  redaction: default
+- id: order_snapshot
+  name: 订单快照
+  family: order
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:order_snapshot
+  redaction: default
+- id: order_stock_items
+  name: 订单商品项
+  family: order
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:order_stock_items
+  redaction: default
+- id: payment_facts
+  name: 本地支付事实
+  family: payment
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:payment_facts
+  redaction: default
+- id: points_history
+  name: 会员积分流水
+  family: points
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:points_history
+  redaction: default
+- id: points_snapshot
+  name: 会员积分快照
+  family: points
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:points_snapshot
+  redaction: default
+- id: rabbitmq_queue
+  name: RabbitMQ 队列统计
+  family: message
+  entities:
+  - queue
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers: []
+  redaction: default
+- id: redis_stock_mismatch
+  name: 秒杀 Redis 余量对账
+  family: inventory
+  entities:
+  - seckill_goods
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - redis_stock_mismatch
+  redaction: default
+- id: refund_state
+  name: 退款状态
+  family: payment
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:refund_state
+  redaction: default
+- id: return_apply_state
+  name: 售后单状态
+  family: aftersale
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:return_apply_state
+  redaction: default
+- id: stock_snapshot
+  name: 库存快照
+  family: inventory
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:stock_snapshot
+  redaction: default
+- id: trade_events
+  name: 订单交易事件
+  family: trade_events
+  entities:
+  - order
+  authority: authoritative
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - trade_events
+  redaction: default
+- id: order_timeline
+  name: 订单链路时间线
+  family: order
+  entities:
+  - order
+  authority: corroborating
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - order_timeline
+  redaction: default
+- id: comment_ai_fail_list
+  name: AI 评论分析失败账
+  family: comment
+  entities:
+  - comment
+  authority: corroborating
+  freshness_seconds: null
+  shape: {}
+  providers:
+  - db_readonly:comment_ai_fail_list
+  redaction: default

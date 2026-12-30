@@ -1,0 +1,461 @@
+schema_version: 1
+hypotheses:
+- hypothesis_id: H1
+  domain: E
+  statement: 支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。
+  supporting_evidence:
+  - 通道查单 SUCCESS + 本地仍待支付且无支付痕迹
+  refuting_evidence:
+  - 本地已有 pay.callback.received 事实
+  required_evidence:
+  - payment_facts
+  - trade_events
+  - active_pay_query
+  applicable_conditions:
+  - 订单待付款且已超支付窗口
+  confounders:
+  - 通道延迟到账
+  source_refs:
+  - 原动作矩阵 08 A-1
+- hypothesis_id: H2
+  domain: E
+  statement: 回调到达但被验签/字段核对拒绝。
+  supporting_evidence:
+  - trade_events 有 pay.callback.rejected（stage=sign/verdict）
+  refuting_evidence:
+  - 回调事实为 received 且已入账
+  required_evidence:
+  - trade_events
+  - ops_message_attempt
+  applicable_conditions:
+  - 存在回调记录
+  confounders:
+  - 通知重放导致末条为拒绝
+  source_refs:
+  - 原动作矩阵 08 A-1
+  - 原接口契约 04 §A5
+- hypothesis_id: H3
+  domain: A
+  statement: 回调处理事务回滚（库存守卫等异常）。
+  supporting_evidence:
+  - 订单仍待付 + 库存锁定仍在 + 有失败尝试证据
+  refuting_evidence:
+  - 订单已支付且库存实扣完成
+  required_evidence:
+  - stock_snapshot
+  - payment_facts
+  applicable_conditions:
+  - 曾进入入账流程
+  confounders:
+  - 人工改过库存
+  source_refs:
+  - OmsPortalOrderServiceImpl.deductSkuStockForPayment
+- hypothesis_id: H4
+  domain: B
+  statement: 金额不一致被拒更新。
+  supporting_evidence:
+  - 通道查单金额 ≠ 订单应付金额
+  refuting_evidence:
+  - 通道金额与订单金额逐分相等
+  required_evidence:
+  - payment_facts
+  - active_pay_query
+  applicable_conditions:
+  - 通道有成功回执
+  confounders:
+  - 币种/精度差异
+  source_refs:
+  - AlipayServiceImpl.query
+- hypothesis_id: H5
+  domain: A
+  statement: 订单状态被并发流程覆盖/回拨。
+  supporting_evidence:
+  - operate_history 出现异常状态轨迹
+  refuting_evidence:
+  - 操作历史与本单状态一致
+  required_evidence:
+  - order_history
+  applicable_conditions:
+  - 同一订单有并发取消/支付
+  confounders:
+  - 后台人工操作
+  source_refs:
+  - 原动作矩阵 08 A-2/A-4/A-5
+- hypothesis_id: H6
+  domain: C
+  statement: 库存锁定账与订单不一致。
+  supporting_evidence:
+  - lock_stock 与在途订单占用不相等
+  refuting_evidence:
+  - 锁定账与订单占用逐 SKU 相等
+  required_evidence:
+  - stock_snapshot
+  - order_stock_items
+  applicable_conditions:
+  - 订单曾锁库存
+  confounders:
+  - 人工盘库
+  source_refs:
+  - 原动作矩阵 08 C-1
+- hypothesis_id: H7
+  domain: C
+  statement: 可售库存偏低（阈值告警，不是坏账）。
+  supporting_evidence:
+  - stock <= 阈值
+  refuting_evidence:
+  - 可售量充足
+  required_evidence:
+  - stock_snapshot
+  applicable_conditions:
+  - SKU 在上架状态
+  confounders:
+  - 大促临时低库存
+  source_refs:
+  - 原动作矩阵 08 C-4
+- hypothesis_id: H9
+  domain: D
+  statement: 退款金额与退货商品不匹配。
+  supporting_evidence:
+  - 退款金额 ≠ 退货项应退金额
+  refuting_evidence:
+  - 逐项相等
+  required_evidence:
+  - return_apply_state
+  - order_stock_items
+  applicable_conditions:
+  - 存在退货退款
+  confounders:
+  - 运费/优惠分摊口径
+  source_refs:
+  - 原动作矩阵 08 D-6
+- hypothesis_id: H10
+  domain: D
+  statement: 退货审核处理超时（停留在待处理/退货中）。
+  supporting_evidence:
+  - 售后单停留处理中超过时限
+  refuting_evidence:
+  - 已处理/关闭
+  required_evidence:
+  - return_apply_state
+  applicable_conditions:
+  - 存在退货申请
+  confounders:
+  - 节假日顺延
+  source_refs:
+  - 原动作矩阵 08 D-1
+- hypothesis_id: H11
+  domain: A
+  statement: 超时未付订单未被关闭（取消任务/延迟消息未生效）。
+  supporting_evidence:
+  - 超时订单集合长期不减 + 无取消尝试证据
+  refuting_evidence:
+  - 每单都有 cancel/rollback 尝试证据
+  required_evidence:
+  - message_attempt
+  - order_history
+  applicable_conditions:
+  - 订单超过取消阈值
+  confounders:
+  - 调度器停摆
+  source_refs:
+  - 原动作矩阵 08 A-3/A-6
+- hypothesis_id: H12
+  domain: D
+  statement: 取消/退款后优惠券未归还。
+  supporting_evidence:
+  - 券仍占用在原订单上
+  refuting_evidence:
+  - 券已按订单归还
+  required_evidence:
+  - order_history
+  - coupon_state
+  applicable_conditions:
+  - 订单曾用券
+  confounders:
+  - 券已过期
+  source_refs:
+  - 原动作矩阵 08 D-3
+- hypothesis_id: H13
+  domain: C
+  statement: 秒杀 Redis 余量与 DB 目标不一致。
+  supporting_evidence:
+  - Redis 余量缺失或 ≠ DB 目标余量
+  refuting_evidence:
+  - 两侧余量相等
+  required_evidence:
+  - redis_stock_mismatch
+  applicable_conditions:
+  - 场次进行中
+  confounders:
+  - 键过期
+  source_refs:
+  - 原动作矩阵 08 C-2
+- hypothesis_id: H14
+  domain: A
+  statement: 已付款订单被关闭。
+  supporting_evidence:
+  - payment_time 非空 + status 关闭
+  refuting_evidence:
+  - 状态与支付事实一致
+  required_evidence:
+  - order_snapshot
+  - order_history
+  applicable_conditions:
+  - 存在支付事实
+  confounders:
+  - 历史数据迁移
+  source_refs:
+  - 原动作矩阵 08 A-2
+- hypothesis_id: H15
+  domain: A
+  statement: 收货状态矛盾（已完成但收货确认缺失）。
+  supporting_evidence:
+  - status=3 且 confirm_status≠1/receive_time 为空
+  refuting_evidence:
+  - 收货确认完整
+  required_evidence:
+  - order_snapshot
+  - order_history
+  applicable_conditions:
+  - 订单已完成
+  confounders:
+  - 整行覆盖导致字段丢失
+  source_refs:
+  - 原动作矩阵 08 A-4
+- hypothesis_id: H16
+  domain: A
+  statement: 进行中订单被软删。
+  supporting_evidence:
+  - delete_status=1 且 status 非终态
+  refuting_evidence:
+  - 软删只作用于终态订单
+  required_evidence:
+  - order_snapshot
+  - order_history
+  applicable_conditions:
+  - 订单被软删
+  confounders:
+  - 历史数据迁移
+  source_refs:
+  - 原动作矩阵 08 A-5
+- hypothesis_id: H17
+  domain: B
+  statement: 退款请求未发起（售后已受理但无通道请求）。
+  supporting_evidence:
+  - 售后单已受理 + 无退款请求号/通道回执
+  refuting_evidence:
+  - 存在退款请求与通道回执
+  required_evidence:
+  - return_apply_state
+  - refund_state
+  applicable_conditions:
+  - 售后申请状态为处理中
+  confounders:
+  - 通道请求在途
+  source_refs:
+  - 原动作矩阵 08 B-1
+- hypothesis_id: H18
+  domain: B
+  statement: 退款状态未知（通道不可用或回执缺失）。
+  supporting_evidence:
+  - 退款请求存在但查不到最终状态
+  refuting_evidence:
+  - 通道明确返回退款成功/失败
+  required_evidence:
+  - refund_state
+  - active_pay_query
+  applicable_conditions:
+  - 退款已发起
+  confounders:
+  - 通道超时
+  source_refs:
+  - 原动作矩阵 08 B-2
+- hypothesis_id: H19
+  domain: B
+  statement: 退款已到账但本地状态未推进。
+  supporting_evidence:
+  - 渠道 refund_status=1 + 售后单仍处理中
+  refuting_evidence:
+  - 本地退款状态已与渠道一致
+  required_evidence:
+  - refund_state
+  - return_apply_state
+  applicable_conditions:
+  - 退款成功回执可查
+  confounders:
+  - 渠道异步回执延迟
+  source_refs:
+  - PortalPaymentDao.xml
+- hypothesis_id: H20
+  domain: D
+  statement: 退货物流/收货环节超时（与 H10 的审核超时分开）。
+  supporting_evidence:
+  - 退货单已寄回但长时间未确认收货
+  refuting_evidence:
+  - 退货物流已签收并完成
+  required_evidence:
+  - return_apply_state
+  applicable_conditions:
+  - 存在退货物流信息
+  confounders:
+  - 物流内部不可见
+  source_refs:
+  - 原动作矩阵 08 D-1
+- hypothesis_id: H21
+  domain: D
+  statement: 积分变更流水缺失。
+  supporting_evidence:
+  - 会员积分变动无对应流水
+  refuting_evidence:
+  - 流水与余额一致
+  required_evidence:
+  - points_snapshot
+  - points_history
+  applicable_conditions:
+  - 订单/售后涉及积分
+  confounders:
+  - 历史数据未补流水
+  source_refs:
+  - 原动作矩阵 08 D-5
+- hypothesis_id: H22
+  domain: E
+  statement: ES 同步失败积压。
+  supporting_evidence:
+  - pms_es_sync_fail_log 有 PENDING 积压
+  refuting_evidence:
+  - 无待重放失败项
+  required_evidence:
+  - es_sync_fail_list
+  applicable_conditions:
+  - 商品索引曾同步失败
+  confounders:
+  - 重放正在进行
+  source_refs:
+  - 原动作矩阵 08 E-1
+- hypothesis_id: H23
+  domain: E
+  statement: 取消消息未消费（消息在队列/死信中）。
+  supporting_evidence:
+  - 订单超时未关 + 取消队列积压或无消费者
+  refuting_evidence:
+  - 取消消息已被消费且订单已关
+  required_evidence:
+  - message_attempt
+  - rabbitmq_queue
+  applicable_conditions:
+  - 曾投递超时取消消息
+  confounders:
+  - 消费者重启窗口
+  source_refs:
+  - 原动作矩阵 08 E-2
+- hypothesis_id: H24
+  domain: A
+  statement: 下单幂等守卫失效：同会员同一商品在幂等 TTL 窗口内出现第二笔实付订单（重复提交未被 SETNX 拦住）。
+  supporting_evidence:
+  - 同会员同商品在 120s 窗口内出现第二笔实付订单
+  refuting_evidence:
+  - 两单商品不同或下单间隔超窗（合法复购）
+  required_evidence:
+  - order_snapshot
+  - order_history
+  applicable_conditions:
+  - 查不到第二笔订单
+  confounders:
+  - 家人共用账号的重复购买
+  source_refs:
+  - docs/api/member-order.md §8.2
+  - P4-1
+- hypothesis_id: H25
+  domain: A
+  statement: 发货超期：已付款订单长期停在待发货（status=1）超过发货 SLA，商家履约延迟或漏发。
+  supporting_evidence:
+  - status=1 且 create_time 超过发货 SLA
+  refuting_evidence:
+  - 已有发货/物流推进事实
+  required_evidence:
+  - order_snapshot
+  applicable_conditions:
+  - 订单状态早已推进（已发货/已完成）
+  confounders:
+  - 预售/定制单的长履约周期
+  source_refs:
+  - 原动作矩阵 08 A-6
+- hypothesis_id: H26
+  domain: E
+  statement: 死信积压：取消/秒杀消息重试耗尽进死信队列且刻意无消费者，兜底扫描窗口外的订单可能长期不闭环。
+  supporting_evidence:
+  - 死信队列 messages>0
+  refuting_evidence:
+  - 死信队列深度为 0
+  required_evidence:
+  - rabbitmq_queue
+  applicable_conditions:
+  - 管理口读不到队列统计
+  confounders:
+  - 消息批量重放期间的瞬时深度
+  source_refs:
+  - 原动作矩阵 08 C-3/E-2
+- hypothesis_id: H27
+  domain: E
+  statement: HTTP 5xx 率在最近完整快照窗口内超过阈值。
+  supporting_evidence:
+  - window 5xx 率 > 阈值
+  refuting_evidence:
+  - window 5xx 率 <= 阈值
+  required_evidence:
+  - metric_snapshot
+  applicable_conditions:
+  - 同一 admin 进程、两次快照均新鲜且计数单调
+  confounders:
+  - 低流量导致分母过小
+  - 快照重启或计数回退
+  source_refs:
+  - 方案/检测面与告警治理/00-方案总览.md §7 C-P3
+- hypothesis_id: H28
+  domain: E
+  statement: HTTP 窗口 p99 超过阈值。
+  supporting_evidence:
+  - 有限桶差分计算的 p99 > 阈值
+  refuting_evidence:
+  - 有限桶差分计算的 p99 <= 阈值
+  required_evidence:
+  - metric_snapshot
+  applicable_conditions:
+  - 同一 admin 进程、两次快照均新鲜、桶完整且样本数非零
+  confounders:
+  - 请求数过少
+  - 部分 timer 未进入 SLO 桶
+  source_refs:
+  - 方案/检测面与告警治理/00-方案总览.md §7 C-P3
+- hypothesis_id: H29
+  domain: E
+  statement: 数据库连接池已耗尽或出现等待线程。
+  supporting_evidence:
+  - 最新快照 active/max 达到阈值或 waiting>0
+  refuting_evidence:
+  - 连接池仍有空闲且无等待线程
+  required_evidence:
+  - metric_snapshot
+  applicable_conditions:
+  - 最新 admin 快照不超过 120 秒
+  confounders:
+  - 瞬时流量尖峰
+  - 连接池统计缺失或类型不支持
+  source_refs:
+  - 方案/检测面与告警治理/00-方案总览.md §7 C-P3
+- hypothesis_id: H30
+  domain: E
+  statement: Redis 内存使用量占实例上限的比例超过阈值。
+  supporting_evidence:
+  - 最新快照 used_memory/maxmemory > 0.7
+  refuting_evidence:
+  - used_memory/maxmemory <= 0.7
+  required_evidence:
+  - metric_snapshot
+  applicable_conditions:
+  - 最新 admin 快照不超过 120 秒且 redis 字段完整
+  confounders:
+  - 其他项目无 TTL 键占满实例内存
+  - 瞬时写入尖峰
+  source_refs:
+  - 方案/Redis缓存防护/00-方案总览.md 第 5 节末 R-P8

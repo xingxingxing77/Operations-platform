@@ -149,26 +149,64 @@ async def runbook_chunk(request: Request, chunk_id: str, version: str | None = N
 async def ops_scenario_registry(request: Request) -> JSONResponse:
     """L3 场景注册表（只读）：类型 → 场景 → 必派域/假设/证据/禁动作。
 
-    与诊断图消费的是同一份 `app/ops_scenarios.py`；`registry_version + digest` 供 run 绑版与对账。
+    AG-P2 起真源为 `document/ops/registry/`（当前进程加载结果 `app.state.ops_registry`）；
+    `registry_version + registry_digest` 供 run 绑版与对账；`registry_source` 标 primary/baseline/none。
+    无注册表降级态（source=none）返回 503 `OPS_REGISTRY_UNAVAILABLE`（不伪造选项）。
     ⛔ 不接受查询参数覆盖注册表（那等于让调用方改写"什么算必派域"）。
     """
     import dataclasses
 
     from app import ops_scenarios
+    from app.ops_registry import current_registry
 
     trace_id = uuid4().hex
     if not _internal_token_ok(request):
         return _unauthorized(trace_id)
+    loaded = getattr(request.app.state, "ops_registry", None)
+    if loaded is None:
+        loaded = current_registry()
+    if loaded is None or loaded.registry is None:
+        return JSONResponse(
+            status_code=503, headers={"X-Trace-Id": trace_id},
+            content={"code": 50301, "message": "OPS_REGISTRY_UNAVAILABLE: 注册表不可用",
+                     "data": {"reason": "OPS_REGISTRY_UNAVAILABLE",
+                              "registry_source": "none",
+                              "registry_degraded": True,
+                              "registry_degraded_reason": (loaded.degraded_reason
+                                                          if loaded is not None else None)}})
+    # 场景列表按「本次加载结果 loaded.registry」现算（与上面 meta 同源，不依赖模块级冻结常量）
+    registry = loaded.registry
+    hyp_by_id = {h.hypothesis_id: h for h in registry.hypotheses}
     scenarios = []
-    for spec in ops_scenarios.SCENARIOS:
+    for row in registry.scenarios:
+        spec = ops_scenarios._to_legacy_scenario(row)
         doc = dataclasses.asdict(spec)
-        doc["hypotheses"] = [dataclasses.asdict(h)
-                             for h in ops_scenarios.hypotheses_for(spec.scenario_id)]
+        doc["name"] = row.title
+        doc["hypotheses"] = [dataclasses.asdict(ops_scenarios._to_legacy_hypothesis(hyp_by_id[h]))
+                             for h in row.hypothesis_ids if h in hyp_by_id]
         scenarios.append(doc)
+    summary = dict(ops_scenarios.registry_summary())
+    summary["digest"] = registry.digest()
+    summary["registry_digest"] = registry.digest()
+    summary["registry_version"] = registry.registry_version
+    taxonomy_nodes = [
+        {"id": node.id, "name": node.name, "default_scenarios": list(node.default_scenarios),
+         "aliases_event_types": list(node.aliases_event_types)}
+        for node in loaded.registry.taxonomy_nodes
+    ]
+    evidence_kinds = [
+        {"id": kind.id, "name": kind.name, "family": kind.family}
+        for kind in loaded.registry.evidence_kinds
+    ]
     return JSONResponse(status_code=200, headers={"X-Trace-Id": trace_id},
                         content={"code": 200, "message": "OK", "data": {
-                            **ops_scenarios.registry_summary(),
+                            **summary,
                             "scenarios": scenarios,
+                            "taxonomy_nodes": taxonomy_nodes,
+                            "evidence_kinds": evidence_kinds,
+                            "registry_source": loaded.source,
+                            "registry_degraded": loaded.degraded,
+                            "registry_degraded_reason": loaded.degraded_reason,
                             "legacy_type_aliases": dict(ops_scenarios.LEGACY_TYPE_ALIASES),
                             "unknown_evidence_requirements": [
                                 dataclasses.asdict(e) for e in ops_scenarios.UNKNOWN_EVIDENCE_REQUIREMENTS],
@@ -1176,7 +1214,36 @@ async def ops_quality_ledger(request: Request, days: int = QUALITY_DEFAULT_DAYS)
 
     from app import ops_quality, ops_rules
 
-    ledger = ops_quality.build_ledger(rows, known_rule_ids=ops_rules.RULES_BY_ID.keys())
+    # AG-P2 · 09 §4.1：FALSE_POSITIVE 按原因聚合（只读）；读取失败/未注入时降级为空（不编造）
+    fp_loader = getattr(request.app.state, "ops_quality_fp_reason_loader", None)
+    if fp_loader is None:
+        def _default_fp_loader(days_arg: int) -> dict:
+            from jobs import ops_quality_ledger as _qledger
+
+            cfg = _quality_reader_config(settings)
+            conn = db_ops.open_reader(cfg)
+            try:
+                return _qledger.load_false_positive_reasons_by_rule(
+                    lambda sql, params: db_ops.scan(conn, sql, params), days_arg)
+            finally:
+                conn.close()
+        fp_loader = _default_fp_loader
+    try:
+        fp_reasons = fp_loader(days) or {}
+    except Exception:  # noqa: BLE001 —— 原因聚合失败不拖垮主账本（new 字段退化为空）
+        LOGGER.warning("trace_id=%s quality fp reason aggregation failed", trace_id, exc_info=True)
+        fp_reasons = {}
+    # unknown_count：首版无检测作业持久化上报源 ⇒ 读可选注入/读取器，缺省为 0（不编造）
+    unknown_loader = getattr(request.app.state, "ops_quality_unknown_loader", None)
+    try:
+        unknown_counts = (unknown_loader(days) if unknown_loader is not None else {}) or {}
+    except Exception:  # noqa: BLE001
+        LOGGER.warning("trace_id=%s quality unknown_count loader failed", trace_id, exc_info=True)
+        unknown_counts = {}
+
+    ledger = ops_quality.build_ledger(rows, known_rule_ids=ops_rules.RULES_BY_ID.keys(),
+                                      unknown_counts=unknown_counts,
+                                      false_positive_reasons=fp_reasons)
     payload = ops_quality.ledger_as_dict(ledger)
     payload["generated_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     payload["window"] = {"days": days}

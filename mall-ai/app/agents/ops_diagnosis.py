@@ -916,6 +916,15 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         incident = state.get("incident") or {}
         resolution = ops_scenarios.resolve_scenario(incident.get("type"))
         scenario_doc = dataclasses.asdict(resolution)
+        # AG-P2 §5.6：场景绑定随 checkpoint state 落盘（续跑时比对当前注册表 digest）
+        if not scenario_doc.get("registry_digest"):
+            try:
+                from app.ops_registry import current_registry
+                loaded = current_registry()
+                if loaded.registry is not None:
+                    scenario_doc["registry_digest"] = loaded.registry.digest()
+            except Exception:  # noqa: BLE001 —— 绑版字段缺失由续跑侧按「缺失拒绝」处理
+                pass
         if not resolution.resolved:
             # L3：未知/冲突/注册表不可用 ⇒ 不派模型调查任务，要求人工分类（⛔ 拿标题或前缀猜场景）
             reason = f"scenario_{resolution.status}:{resolution.reason}"

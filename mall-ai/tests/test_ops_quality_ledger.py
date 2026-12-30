@@ -237,3 +237,110 @@ async def test_quality_ledger_route_keeps_db_errors_503_without_leaking_details(
     assert body["code"] == 50302
     assert body["message"] == "质量账本库不可用"
     assert "PRIVATE-DSN" not in r.text
+
+
+# ---------------------------------------------------------------------------
+# AG-P2 · 质量账本只读追加字段：unknown_count / false_positive_by_reason（09 §4.1）
+# ---------------------------------------------------------------------------
+
+def test_new_fields_default_empty_and_do_not_change_old_formulas():
+    rows = [
+        _row("A1:100:oms_order", ops_quality.STATUS_RESOLVED,
+             resolved=BASE + dt.timedelta(minutes=12), count=2),
+        _row("A2:200:oms_order", ops_quality.STATUS_FALSE_POSITIVE,
+             resolved=BASE + dt.timedelta(minutes=5), count=1),
+    ]
+    ledger = ops_quality.build_ledger(rows, known_rule_ids=KNOWN)
+
+    a1 = _by_rule(ledger, "A1")
+    assert a1.unknown_count == 0
+    assert a1.false_positive_by_reason == {}
+    assert a1.confirm_rate == 1.0
+    assert ledger.total.false_positive_by_reason == {}
+    assert ledger.total.unknown_count == 0
+
+
+def test_unknown_count_and_false_positive_by_reason_merge_per_rule():
+    rows = [
+        _row("A1:100:oms_order", ops_quality.STATUS_FALSE_POSITIVE, resolved=BASE),
+        _row("A1:101:oms_order", ops_quality.STATUS_FALSE_POSITIVE, resolved=BASE),
+        _row("A2:200:oms_order", ops_quality.STATUS_FALSE_POSITIVE, resolved=BASE),
+    ]
+    ledger = ops_quality.build_ledger(rows, known_rule_ids=KNOWN,
+                                      unknown_counts={"A1": 2, "A2": 1},
+                                      false_positive_reasons={
+                                          "A1": {"rule_mistrigger": 1, "data_delay": 1},
+                                          "A2": {"rule_mistrigger": 1},
+                                      })
+
+    a1 = _by_rule(ledger, "A1")
+    assert a1.unknown_count == 2
+    assert a1.false_positive_by_reason == {"rule_mistrigger": 1, "data_delay": 1}
+    a2 = _by_rule(ledger, "A2")
+    assert a2.unknown_count == 1
+    assert a2.false_positive_by_reason == {"rule_mistrigger": 1}
+
+    total = ledger.total
+    assert total.unknown_count == 3
+    assert total.false_positive_by_reason == {"rule_mistrigger": 2, "data_delay": 1}
+
+
+def test_ledger_as_dict_contains_new_keys_on_every_row():
+    ledger = ops_quality.build_ledger([], known_rule_ids=KNOWN)
+    payload = ops_quality.ledger_as_dict(ledger)
+    for row in [*payload["rules"], *payload["unknown"], payload["total"]]:
+        assert "unknown_count" in row and "false_positive_by_reason" in row
+
+
+def test_false_positive_reason_aggregation_sql_is_readonly_select():
+    from jobs import ops_quality_ledger
+
+    sql = ops_quality_ledger.FP_REASON_SQL
+    body = sql.strip()
+    assert body.upper().startswith("SELECT")
+    assert "ops_audit_event" in body
+    assert "FALSE_POSITIVE" in body
+    assert "reason_code" in body
+    assert body.rstrip().rstrip(";").count(";") == 0
+    assert isinstance(ops_quality_ledger.load_false_positive_reasons_by_rule(lambda sql, params: [], 30), dict)
+
+
+async def test_quality_ledger_route_includes_new_fields(build_app):
+    app = build_app()
+    rows = [_row("A1:100:oms_order", ops_quality.STATUS_FALSE_POSITIVE, resolved=BASE)]
+    app.state.ops_quality_rows_loader = lambda days: rows
+    app.state.ops_quality_fp_reason_loader = lambda days: {"A1": {"rule_mistrigger": 1}}
+    app.state.ops_quality_unknown_loader = lambda days: {"A1": 2}
+
+    r = await _quality_request(app, "/ops/quality/ledger?days=7")
+    assert r.status_code == 200
+    data = r.json()["data"]
+    a1 = next(item for item in data["rules"] if item["rule_id"] == "A1")
+    assert a1["unknown_count"] == 2
+    assert a1["false_positive_by_reason"] == {"rule_mistrigger": 1}
+    assert data["total"]["unknown_count"] == 2
+    assert data["total"]["false_positive_by_reason"] == {"rule_mistrigger": 1}
+
+
+def test_false_positive_reason_loader_shapes_rows_and_skips_bad():
+    from jobs import ops_quality_ledger as ql
+
+    rows = [
+        {"rule_id": "A1", "reason_code": "rule_mistrigger", "cnt": 2},
+        {"rule_id": "A1", "reason_code": "data_delay", "cnt": 1},
+        {"rule_id": "A2", "reason_code": "", "cnt": 5},        # 坏行跳过
+        {"rule_id": "", "reason_code": "x", "cnt": 1},         # 坏行跳过
+        {"rule_id": "A3", "reason_code": "y", "cnt": 0},       # 0 次跳过
+    ]
+    out = ql.load_false_positive_reasons_by_rule(lambda sql, params: rows, 30)
+    assert out == {"A1": {"rule_mistrigger": 2, "data_delay": 1}}
+    # --all 走无窗 SQL
+    seen = {}
+
+    def spy(sql, params):
+        seen["sql"] = sql
+        seen["params"] = params
+        return []
+
+    ql.load_false_positive_reasons_by_rule(spy, None)
+    assert "%(days)s" not in seen["sql"]

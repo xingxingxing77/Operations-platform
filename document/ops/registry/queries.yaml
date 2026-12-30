@@ -1,0 +1,120 @@
+schema_version: 1
+queries:
+- id: order_snapshot
+  sql: SELECT id, order_sn, status, pay_type, total_amount, pay_amount, payment_time,
+    confirm_status, receive_time, delete_status, create_time FROM oms_order WHERE
+    id = %(order_id)s
+  params:
+  - order_id
+  max_rows: 200
+  entities:
+  - order
+  domain: A
+- id: order_history
+  sql: SELECT id, order_id, operate_man, create_time, order_status, note FROM oms_order_operate_history
+    WHERE order_id = %(order_id)s ORDER BY id ASC LIMIT %(limit)s
+  params:
+  - order_id
+  - limit
+  max_rows: 200
+  entities:
+  - order
+  domain: A
+- id: payment_facts
+  sql: SELECT id, order_sn, status, pay_type, pay_amount, total_amount, payment_time
+    FROM oms_order WHERE id = %(order_id)s
+  params:
+  - order_id
+  max_rows: 200
+  entities:
+  - order
+  domain: B
+- id: refund_state
+  sql: SELECT id, order_id, order_sn, status, refund_status, refund_trade_no, return_amount
+    FROM oms_order_return_apply WHERE id = %(apply_id)s
+  params:
+  - apply_id
+  max_rows: 200
+  entities:
+  - order
+  domain: B
+- id: stock_snapshot
+  sql: SELECT id, sku_code, product_id, stock, lock_stock FROM pms_sku_stock WHERE
+    id = %(sku_id)s
+  params:
+  - sku_id
+  max_rows: 200
+  entities:
+  - order
+  domain: C
+- id: order_stock_items
+  sql: SELECT id, order_id, product_id, product_sku_id, product_sku_code, product_quantity
+    FROM oms_order_item WHERE order_id = %(order_id)s ORDER BY id ASC LIMIT %(limit)s
+  params:
+  - order_id
+  - limit
+  max_rows: 200
+  entities:
+  - order
+  domain: C
+- id: return_apply_state
+  sql: SELECT id, order_id, order_sn, status, refund_status, refund_trade_no, return_amount,
+    handle_time, create_time FROM oms_order_return_apply WHERE id = %(apply_id)s
+  params:
+  - apply_id
+  max_rows: 200
+  entities:
+  - order
+  domain: D
+- id: coupon_state
+  sql: SELECT id, coupon_id, member_id, order_id, order_sn, use_status, use_time,
+    create_time FROM sms_coupon_history WHERE order_id = %(order_id)s ORDER BY id
+    ASC LIMIT %(limit)s
+  params:
+  - order_id
+  - limit
+  max_rows: 200
+  entities:
+  - order
+  domain: D
+- id: points_snapshot
+  sql: SELECT m.id, m.integration, m.history_integration, m.growth, m.history_growth
+    FROM ums_member m JOIN oms_order o ON o.member_id = m.id WHERE o.id = %(order_id)s
+  params:
+  - order_id
+  max_rows: 200
+  entities:
+  - order
+  domain: D
+- id: points_history
+  sql: SELECT h.id, h.member_id, h.create_time, h.change_type, h.change_count, h.source_type,
+    h.operate_man, h.operate_note FROM ums_integration_change_history h JOIN oms_order
+    o ON o.member_id = h.member_id WHERE o.id = %(order_id)s ORDER BY h.id ASC LIMIT
+    %(limit)s
+  params:
+  - order_id
+  - limit
+  max_rows: 200
+  entities:
+  - order
+  domain: D
+- id: es_sync_fail_list
+  sql: SELECT id, product_id, fail_reason, attempted_action, attempts, last_error,
+    status, create_time FROM pms_es_sync_fail_log WHERE status = 'PENDING' ORDER BY
+    id ASC LIMIT %(limit)s
+  params:
+  - limit
+  max_rows: 200
+  entities:
+  - order
+  domain: E
+- id: comment_ai_fail_list
+  sql: SELECT id, comment_id, product_id, fail_reason, attempted_action, attempts,
+    last_error, status, create_time FROM pms_comment_ai_fail_log WHERE status = 'PENDING'
+    ORDER BY id ASC LIMIT %(limit)s
+  params:
+  - limit
+  max_rows: 200
+  entities:
+  - order
+  domain: E
