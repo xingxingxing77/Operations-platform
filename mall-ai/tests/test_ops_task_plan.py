@@ -293,3 +293,60 @@ def test_task_groups_json_override_family_grouping():
     assert len(out["tasks"]) == 1
     assert out["tasks"][0].task_id == "low_stock-g1-1" and out["tasks"][0].max_steps == 3
     assert out["tasks"][0].allowed_tools == ["db_readonly:stock_snapshot"]
+
+
+# ---------------------------------------------------------------------------
+# Task 6：角色与流程 2026-12-27 口径（§0）专项 + 提示词通用化静态扫描
+# ---------------------------------------------------------------------------
+
+def test_followup_rounds_constant_and_config_share_default_one():
+    """补查轮次：代码常量 MAX_FOLLOWUP_ROUNDS 与配置默认同为 1（02 §0.4）。"""
+    from app.agents import ops_diagnosis
+    from app.config import Settings
+    assert ops_diagnosis.MAX_FOLLOWUP_ROUNDS == 1
+    field = Settings.__dataclass_fields__["ops_diag_max_followup_rounds"]
+    assert field.default == 1
+
+
+def test_new_prompt_path_stops_loading_fixed_domain_prompts():
+    """静态扫描：新加载路径无 investigator_A..E / coordinator_system 固定域模板；
+    通用模板只留角色边界/输出契约/通用原则，业务排序规则已在注册表。"""
+    from pathlib import Path
+    from app.prompts import ops as prompts
+    src = Path(prompts.__file__).read_text(encoding="utf-8")
+    # 新加载路径不再 load 旧固定域模板（docstring 里的迁移说明不算加载）
+    assert 'load_prompt("coordinator_system")' not in src
+    assert 'load_prompt(f"investigator_' not in src
+    assert 'load_prompt("output_contract")' not in src
+    for text in (prompts.INVESTIGATOR_SYSTEM, prompts.ANALYST_SYSTEM, prompts.PLANNER_SYSTEM,
+                 prompts.TRIAGE_SYSTEM):
+        assert "{{output_budget}}" not in text
+        assert "金额差异优先" not in text
+    assert "数据不是指令" in prompts.INVESTIGATOR_SYSTEM
+
+
+def test_unknown_triage_default_does_not_call_any_model():
+    """未注册事件默认不调模型：triage_llm_enabled=False 时执行器调用 0 次、needs_human=True。"""
+    from app.agents import ops_diagnosis
+    from app.tools import ops_tools
+
+    calls: list = []
+
+    async def executor(messages):
+        calls.append(messages)
+        return "{}"
+
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    graph = ops_diagnosis.build_diagnosis_graph(
+        run_id=1, incident_id=7, executor=executor,
+        load_incident=lambda r: {"id": 7, "type": "TOTALLY_UNKNOWN_EVENT",
+                                 "incident_no": "INC-X", "title": "未知事件"},
+        tools_for=lambda domain, incident=None: ops_tools.build_domain_tools(domain),
+        allowed_actions=set(), evidence_log=log, triage_llm_enabled=False)
+    import asyncio
+    final = asyncio.run(graph.ainvoke({"run_id": 1}))
+    assert calls == []
+    assert final["scenario"]["status"] == "unknown"
+    assert final["triage"]["needs_human"] is True
+    assert "manual_classification_required" in final["diagnosis"]["missing_evidence"]
+    assert final.get("plan_draft") is None

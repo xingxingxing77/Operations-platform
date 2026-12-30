@@ -342,8 +342,8 @@ def _production_worker(settings, *, max_concurrent: int = DEFAULT_MAX_CONCURRENT
 
     def executor_factory():
         from app.main import app as product_app
-        # ops 专用：max_retries=0 + 输出上限 1200 透传到真实请求（L2b）
-        llm = product_app.state.llm_no_retry
+        # ops 专用：max_retries=0 + 输出上限 1200 透传到真实请求（L2b）；AG-P3 用独立温度 0 的实例
+        llm = getattr(product_app.state, "llm_ops", product_app.state.llm_no_retry)
         holder["llm"] = llm
         return ops_diagnose.stream_text_executor(
             llm, max_tokens=settings.ops_diag_max_output_tokens)
@@ -361,7 +361,7 @@ def _production_worker(settings, *, max_concurrent: int = DEFAULT_MAX_CONCURRENT
         llm = holder.get("llm")
         if llm is None:
             from app.main import app as product_app
-            llm = product_app.state.llm_no_retry
+            llm = getattr(product_app.state, "llm_ops", product_app.state.llm_no_retry)
         return ops_diagnose.stream_text_executor(llm, max_tokens=max_tokens)
 
     def length_retry_getter():
