@@ -1375,3 +1375,14 @@ SELECT realm, COUNT(*) FROM ums_menu GROUP BY realm; -- 执行后应看到平台
 
 - **新增脚本** `document/sql/upgrade-merchant-mt9-merchant-rate.sql`：仅含 `ums_merchant` 的 `commission_rate` / `service_fee_rate` 两列（#51 的子集）。用途 = 门户 IT 夹具（`mall-portal` 的 `MallMysqlContainer.SCHEMA_SCRIPTS`）补齐列；`UmsMerchantMapper` 的列清单已含这两列，门户夹具缺列会在登录/商品查询报 `Unknown column 'commission_rate'`（B-MT9-6 全量回归首跑现证）。管理后台夹具仍由 `upgrade-merchant-mt9-settlement.sql` 一次带全，不重复挂本子集。
 - **未在真实库执行**：真实本机库已由 #51 一次带上两列，无需再次执行；门户夹具只改列不加表，`EXPECTED_TABLES=107` 不变。回滚同 #51 的 `ALTER TABLE ums_merchant DROP COLUMN service_fee_rate, DROP COLUMN commission_rate;`。
+
+## 2026-12-30 · AG-P2 质量账本只读口径补权（授权 G-138，零 DDL / 零 DML）
+
+> 归属：AG-P2（注册表数据化）Task 7 的 `GET /ops/quality/ledger` 新增只读字段 `false_positive_by_reason`
+> （`ops_audit_event` 中 `FALSE_POSITIVE` 按 `reason_code` 分组计数）。该聚合由 `ops_reader` 只读连接执行，
+> 而此前 `ops_audit_event` 只授了 `ops_writer`/`ops_writer_admin`/`ops_definer`，`ops_reader` 读会报 1142 ⇒
+> 新字段在生产会永远为空且被降级吞掉。本行只补一条表级 SELECT，不改表结构、不改业务数据。
+
+| 脚本 / 登记处 | 类型 | 改了什么 | 结果 | 回滚 |
+|---|---|---|---|---|
+| `document/sql/upgrade-ops-user.sql` 新增 G-138（授权清单 + `ops_priv_ledger` 断言表 `ops_reader/ops_audit_event/action/Select/present`） | 授权（零 DDL/DML） | `GRANT SELECT ON mall.ops_audit_event TO 'ops_reader'@'%'` | ✅ 2026-12-30（本机原生 MySQL 8.0.40:3307 / mall）：D92 四步——① 当场全量备份 `.qoder-tmp/ag-p2/d92_audit_grant.py backup` → `H:\mall-cloud-backup\daily\2026-12-30\mall-native-before-ops-reader-audit-grant-20261230.sql`（1,707,786 B / 118 `CREATE TABLE` / `Dump completed` / exit 0 / SHA-256 `5938e646c33d92b4820d944aa89b0509e94c763fa80dcfb261b5dc4ec24bd1a8`）；② 本行与 `upgrade-ops-user.sql` G-138 先登记后发；③ 两栏验证：结构栏对象数 120（基表 118 + 2 视图）前后不变、`information_schema.table_privileges` 新增恰 1 行 `ops_reader / ops_audit_event / SELECT`（其余 10 行原样）；数据栏六张关键表行数与 `CHECKSUM TABLE` 前后一致（incident 91 / audit_event 212 / incident_evidence 232 / diagnosis_run 44 / oms_order 154 / pms_sku_stock 131），`pms_sku_stock` 98/102 红线仍 `-24/-8`；`ops_reader` 真实口令不在本机可读位置，未做真账号读探针（以 `table_privileges` 字典为授权真源）；④ 临时备份无额外件（daily 照留 14 天） | `REVOKE SELECT ON mall.ops_audit_event FROM 'ops_reader'@'%';`（回退前先回退质量账本 `false_positive_by_reason` 读取或接受其再次降级为空） |

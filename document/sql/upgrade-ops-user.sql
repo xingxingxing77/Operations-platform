@@ -442,6 +442,12 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-137', "GRANT INSERT (domain_override) ON mall.ops_incident TO 'ops_writer_admin'@'%'"),
  ('grant', 'G-64', "GRANT SELECT, UPDATE (fence) ON mall.ops_repair_execution TO 'ops_definer'@'%'");
 
+-- 🔴 AG-P2（2026-12-30）：质量账本误报原因聚合（`GET /ops/quality/ledger` 的 false_positive_by_reason）走
+--    ops_reader 只读连接读 `ops_audit_event`；此前该表只授 writer/admin/definer，reader 读会被 1142 拒。
+--    只补表级 SELECT（只读；⛔ 不给 INSERT/UPDATE/DELETE，误报审计仍只由 admin/writer 写）。
+INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
+ ('grant', 'G-138', "GRANT SELECT ON mall.ops_audit_event TO 'ops_reader'@'%'");
+
 -- 🔴 实测坑（必须留在脚本里）：例程的**定义者自己**也要 EXECUTE，否则任何调用者（含 root）都报 1370
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-70', "GRANT EXECUTE ON PROCEDURE mall.ops_lock_execution_auth TO 'ops_definer'@'%'"),
@@ -2152,6 +2158,7 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  ('ops_writer','ops_diagnosis_event','seq','Insert','present','G-27 列级 INSERT（值仍需 §3.5 分配）'),
  -- 追加式三表：Update / Delete 从未授予任何运行账号
  ('ops_writer','ops_audit_event','detail','Update','absent','只增不改（G-30 只 SELECT+INSERT）'),
+ ('ops_reader','ops_audit_event','action','Select','present','G-138 只读 SELECT（质量账本误报原因聚合）'),
  ('ops_writer','ops_incident_evidence','payload','Insert','present','G-22（检测器直写；诊断期走 ops_run_append_evidence）'),
  ('ops_writer','ops_incident_evidence','payload','Update','absent','只增不改（G-22）'),
  ('ops_writer','ops_incident_evidence','payload','Delete','absent','只增不改（G-22）'),
