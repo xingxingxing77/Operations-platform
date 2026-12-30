@@ -226,6 +226,8 @@ class Settings:
     #: P2-1 诊断图 checkpoint（SQLite；7 天保留 + 终态删除；MySQL 快照仍是长期审计）
     ops_checkpoint_path: str = ""
     ops_checkpoint_retention_days: int = 7
+    #: AG-P2 诊断规则注册表主目录（可选；缺省按 ../document/ops/registry 与 ./document/ops/registry 解析）
+    ops_registry_dir: str = ""
     #: A-P1 就绪检查：配置 + checkpoint 目录可写 + 只读库 SELECT 1，每项共用这个时长上限。
     readiness_timeout_seconds: float = 1.0
     #: 查库开关：false 只查配置与目录（供本机没配 ops_reader 口令的开发档使用，不让整个服务被判死）
@@ -424,6 +426,7 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_checkpoint_path=(_optional(tree, "mall.ops.diagnosis.checkpoint-path") or ""),
         ops_checkpoint_retention_days=_int_or(
             tree, "mall.ops.diagnosis.checkpoint-retention-days", 7),
+        ops_registry_dir=(_optional(tree, "mall.ops.registry.dir") or ""),
         readiness_timeout_seconds=max(0.1, _float_or(
             tree, "mall.ai.readiness.timeout-seconds", 1.0)),
         readiness_check_db=(_optional(
