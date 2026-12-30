@@ -23,7 +23,7 @@ import operator
 from dataclasses import dataclass, field
 from typing import Annotated, Literal, Mapping, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 # ---------------------------------------------------------------------------
 # 域与固定清单
@@ -119,27 +119,63 @@ async def checked_call(call, *args, cancel_check=None, offload=False, **kwargs):
 # ---------------------------------------------------------------------------
 
 class TaskSpec(BaseModel):
-    """Coordinator 派单里的一条调查任务。"""
+    """一条调查任务：场景/证据族派生后冻结的任务规格（AG-P3 起为动态任务，旧域字段仅兼容保留）。"""
 
     model_config = ConfigDict(extra="forbid")
 
     task_id: str = Field(min_length=1)
-    domain: Domain
-    objective: str
+    kind: Literal["investigate", "baseline_probe"] = "investigate"
+    title: str = ""
+    objective: str = ""
+    questions: list[str] = []
+    evidence_kinds: list[str] = []
+    playbook_ids: list[str] = []
+    allowed_tools: list[str] = []
+    entity_scope: dict = {}
+    max_steps: int = 4
+    max_tool_calls: int = 12
+    # 兼容旧字段
+    domain: Domain | None = None
     tool_hints: list[str] = []
 
 
 class TaskPlan(BaseModel):
-    """Coordinator 的结构化分派产出（经确定性代码校验后方可扇出）。"""
+    """结构化任务计划（经确定性代码校验/派生后方可扇出）。"""
 
     model_config = ConfigDict(extra="forbid")
 
+    kind: Literal["scenario", "followup", "generic", "unknown"] = "scenario"
     tasks: list[TaskSpec]
     #: `rationale` 只是展示/审计用的自由文本，不是派单正确性的依据，缺省允许为空串。
     #: 曾把它设为必填：而 `COORDINATOR_SYSTEM` 的输出契约只示范 `{"tasks":[...]}`、从不要求
     #: `rationale`，真实模型照提示词输出反而每次都判 `parse_failed`、整单降级默认三分派。
     #: 修法选在解析层容错（不改提示词语义）：本字段给默认值，缺了不拒、给了照留。
     rationale: str = ""
+
+
+class TriageDecision(BaseModel):
+    """分诊结论：事件类型 → 分类节点/场景（命中注册表时纯确定性）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    raw_type: str | None = None
+    status: Literal["resolved", "unknown", "conflict", "registry_unavailable"]
+    taxonomy_node: str | None = None
+    scenario_id: str | None = None
+    reason: str = ""
+    needs_human: bool = False
+    manual_reason: str | None = None
+
+
+class VerificationResult(BaseModel):
+    """确定性校验结论：是否通过、违规列表、是否回喂修复过、是否转人工。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    passed: bool
+    errors: list[dict] = []
+    repaired: bool = False
+    needs_human: bool = False
 
 
 class Finding(BaseModel):
@@ -153,25 +189,39 @@ class Finding(BaseModel):
 
 
 class InvestigationResult(BaseModel):
-    """一个调查 Agent 的结构化产出（域码 A~E）。"""
+    """一个通用调查任务的结构化产出（`domain` 仅旧域兼容保留，可省）。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    domain: Domain
+    task_id: str | None = None
+    domain: Domain | None = None
     findings: list[Finding]
-    unresolved: list[str]
-    missing_evidence: list[str]
+    unresolved: list[str] = []
+    missing_evidence: list[str] = []
+    stop_reason: str | None = None
 
 
 class FollowupRequest(BaseModel):
-    """根因分析的补查请求——只允许声明缺口类型，结构上没有工具字段（不允许借补查扩张工具面）。"""
+    """根因分析的补查请求——只允许声明缺口证据种类，结构上没有工具字段（不允许借补查扩张工具面）。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    domain: Domain
-    missing_evidence_kinds: list[str]
-    questions: list[str]
-    reason: str
+    evidence_kinds: list[str] = []
+    questions: list[str] = []
+    reason: str = ""
+    # 旧字段兼容（旧形状只有 domain + missing_evidence_kinds）
+    domain: Domain | None = None
+    missing_evidence_kinds: list[str] = []
+    #: 这一份请求是否按旧形状构造（只有旧字段、没给新字段）：旧形状仍按旧缺口清单规则校验。
+    _legacy_shape: bool = PrivateAttr(default=False)
+
+    @model_validator(mode="after")
+    def _compat_legacy_fields(self) -> "FollowupRequest":
+        """旧形状把 `missing_evidence_kinds` 回填进 `evidence_kinds`；新旧并存以新字段为准。"""
+        if not self.evidence_kinds and self.missing_evidence_kinds:
+            self.evidence_kinds = list(self.missing_evidence_kinds)
+            self._legacy_shape = True
+        return self
 
 
 class HandoffMessage(BaseModel):
@@ -225,6 +275,7 @@ class EvidenceRef:
     id: int
     incident_id: int
     domain: str
+    task_id: str | None = None
 
 
 #: 枚举字段的大小写归一方向（只调大小写、不改词；归一后仍不合法就照常拒绝）
@@ -452,12 +503,16 @@ def decide_dispatch(plan: TaskPlan | None, *, failure: str | None = None,
 
 
 def validate_followup_request(request: FollowupRequest, *,
-                              allowed_tools: Mapping[str, frozenset[str]]) -> None:
-    """补查请求须经 Coordinator 校验：域 ∈ 注册集、缺口清单非空；结构上不存在可扩张的工具字段。"""
-    if request.domain not in allowed_tools:
+                              allowed_tools: Mapping[str, frozenset[str]] | None = None) -> None:
+    """补查请求校验：缺口清单非空；带旧 `domain` 时仍须 ∈ 注册集；结构上不存在可扩张的工具字段。"""
+    if request.domain is not None and allowed_tools is not None and request.domain not in allowed_tools:
         raise FollowupViolation(f"补查域未注册：{request.domain}（注册集 {sorted(allowed_tools)}）")
-    if not request.missing_evidence_kinds:
-        raise FollowupViolation("补查必须声明 missing_evidence_kinds（缺口清单为空）")
+    if request._legacy_shape:
+        if not request.missing_evidence_kinds:
+            raise FollowupViolation("补查必须声明 missing_evidence_kinds（缺口清单为空）")
+        return
+    if not request.evidence_kinds:
+        raise FollowupViolation("补查必须声明证据缺口（缺口清单为空）")
 
 
 # ---------------------------------------------------------------------------
