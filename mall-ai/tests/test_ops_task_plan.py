@@ -117,3 +117,178 @@ def test_evidence_ref_task_id_default_none():
     ref = ops_state.EvidenceRef(id=1, incident_id=7, domain="A")
     assert ref.task_id is None
     assert ops_state.EvidenceRef(id=1, incident_id=7, domain="A", task_id="t1").task_id == "t1"
+
+
+# ---------------------------------------------------------------------------
+# Task 2：动态任务推导 derive_tasks（证据族自动分组、无提供者标 missing、未知 baseline_probe）
+# ---------------------------------------------------------------------------
+
+import copy
+from types import SimpleNamespace
+
+from app.ops_registry import derive as derive_mod
+from app.ops_registry.loader import load_registry_from_dir
+from app.ops_registry.models import Registry
+
+
+def _registry():
+    return load_registry_from_dir(REPO_REGISTRY)
+
+
+from pathlib import Path as _Path
+
+REPO_REGISTRY = _Path(__file__).resolve().parents[2] / "document" / "ops" / "registry"
+
+
+def _triage(scenario_id="payment_not_posted", raw_type="PAY_ORDER_MISMATCH", status="resolved",
+            taxonomy_node="biz.order.paid_not_posted"):
+    return ops_state.TriageDecision(raw_type=raw_type, status=status, taxonomy_node=taxonomy_node,
+                                    scenario_id=scenario_id if status == "resolved" else None,
+                                    reason="exact_type", needs_human=(status != "resolved"))
+
+
+def _incident(**over):
+    base = {"id": 7, "type": "PAY_ORDER_MISMATCH", "order_id": 11, "order_sn": "SO-1",
+            "incident_no": "INC-1", "title": "支付迟到", "severity": 2}
+    base.update(over)
+    return base
+
+
+_CFG = SimpleNamespace(max_tasks_per_run=4, max_task_steps=4, max_step_tool_calls=4,
+                       max_tool_calls_per_task=12, max_followup_rounds=1)
+
+
+def test_derive_tasks_payment_not_posted_groups_by_family_not_five():
+    """场景命中：按证据族自动分组（payment/trade_events/order 三族），不是固定五域。"""
+    out = derive_mod.derive_tasks(_triage(), _incident(), _registry(), _CFG)
+    assert out["kind"] == "scenario" and out["needs_human"] is False
+    tasks = out["tasks"]
+    assert len(tasks) == 3 and len(tasks) != 5
+    assert all(t.task_id.startswith("payment_not_posted-") for t in tasks)
+    by_id = {t.task_id: t for t in tasks}
+    # 每组工具面只含本族能力；payment 族含 payment_facts/active_pay_query，order 族含 order_history
+    pay_task = next(t for t in tasks if "payment_facts" in t.evidence_kinds)
+    assert pay_task.allowed_tools == ["db_readonly:payment_facts"]
+    assert "active_pay_query" not in pay_task.allowed_tools
+    trade_task = next(t for t in tasks if "trade_events" in t.evidence_kinds)
+    assert trade_task.allowed_tools == ["trade_events"]
+    order_task = next(t for t in tasks if "order_history" in t.evidence_kinds)
+    assert order_task.allowed_tools == ["db_readonly:order_history"]
+    assert all(t.kind == "investigate" and t.max_steps == 4 for t in tasks)
+    assert all(t.questions or t.title for t in tasks)
+    # payment_amount_mismatch：payment 族两个证据种类合并成一个任务，active_pay_query 在同族任务里
+    out2 = derive_mod.derive_tasks(
+        _triage("payment_amount_mismatch", "PAY_AMOUNT_MISMATCH",
+                taxonomy_node="biz.order.payment_amount_mismatch"),
+        _incident(type="PAY_AMOUNT_MISMATCH"), _registry(), _CFG)
+    pay2 = next(t for t in out2["tasks"] if "payment_facts" in t.evidence_kinds)
+    assert "active_pay_query" in pay2.allowed_tools and "db_readonly:payment_facts" in pay2.allowed_tools
+
+
+def test_derive_tasks_count_varies_with_groups_2_4_6():
+    """task_groups 夹具 2/4/6 组 ⇒ 任务数 2/4/4（封顶 4），证明任务数不是固定 5。"""
+    reg = _registry()
+    base = reg.get_scenario("payment_not_posted")
+    for n, expect in ((2, 2), (4, 4), (6, 4)):
+        groups = [{"id": f"g{i}", "title": f"组{i}",
+                   "evidence_kinds": [base.evidence_requirements[i % len(base.evidence_requirements)].kind],
+                   "playbook_ids": [], "max_steps": 2} for i in range(n)]
+        scenario = base.model_copy(update={"task_groups": [derive_mod.TaskGroupSpec.model_validate(g)
+                                                           for g in groups]})
+        reg2 = reg.model_copy(update={"scenarios": [s if s.scenario_id != base.scenario_id else scenario
+                                                    for s in reg.scenarios]})
+        out = derive_mod.derive_tasks(_triage(), _incident(), reg2, _CFG)
+        assert len(out["tasks"]) == expect, (n, out["tasks"])
+
+
+
+def test_derive_tasks_no_provider_records_missing_without_fake_tools():
+    """无提供者证据种类入 missing_evidence 且不编造工具；全无能力 → 不派任务且 needs_human。"""
+    reg = _registry()
+    out = derive_mod.derive_tasks(_triage("timeout_cancel_missing", "TIMEOUT_UNPAID_NOT_CANCELLED",
+                                          taxonomy_node="biz.order.timeout_cancel_missing"),
+                                  _incident(type="TIMEOUT_UNPAID_NOT_CANCELLED"), reg, _CFG)
+    assert "message_attempt" in out["missing_evidence"]
+    assert "rabbitmq_queue" in out["missing_evidence"]
+    tools = [tool for t in out["tasks"] for tool in t.allowed_tools]
+    assert "message_attempt" not in tools and "rabbitmq_queue" not in tools
+    # 只读指标类场景：无任何提供者能力 → 0 任务 + needs_human
+    out2 = derive_mod.derive_tasks(_triage("redis_memory_high", "REDIS_MEMORY_HIGH",
+                                           taxonomy_node="infra.redis.memory_high"),
+                                   _incident(type="REDIS_MEMORY_HIGH"), reg, _CFG)
+    assert out2["tasks"] == [] and out2["needs_human"] is True
+    assert "metric_snapshot" in out2["missing_evidence"]
+
+
+def test_derive_tasks_missing_entity_scope_skips_capability():
+    """incident 无 order_id 时 order 族能力不满足实体范围 → 不派该族任务，不编造。"""
+    reg = _registry()
+    incident = _incident()
+    incident.pop("order_id")
+    incident.pop("order_sn")
+    out = derive_mod.derive_tasks(_triage("receive_state_conflict", "RECEIVE_STATE_CONFLICT",
+                                          taxonomy_node="biz.order.receive_state_conflict"),
+                                  incident, reg, _CFG)
+    # 该场景两族都是 order 族且都需要 order_id：无实体 ⇒ 0 任务 + needs_human
+    assert out["tasks"] == [] and out["needs_human"] is True
+    assert derive_mod.entity_scope_satisfied("none", {}, ()) is True
+    assert derive_mod.entity_scope_satisfied("order_id", {"order_id": 11}, ()) is True
+    assert derive_mod.entity_scope_satisfied("order_id", {}, ()) is False
+    assert derive_mod.entity_scope_satisfied("order_id", {"order_id": True}, ()) is False
+    assert derive_mod.entity_scope_satisfied("sku_id", {"sku_id": 98}, ()) is True
+    assert derive_mod.entity_scope_satisfied("order_sn", {"order_sn": ""}, ()) is False
+
+
+def test_derive_tasks_unknown_produces_baseline_probe_and_needs_human():
+    """未知类型：generic + baseline_probe 基础取证任务 + needs_human。"""
+    out = derive_mod.derive_tasks(_triage(status="unknown", raw_type="NOT_A_TYPE"),
+                                  _incident(type="NOT_A_TYPE"),
+                                  _registry(), _CFG)
+    assert out["kind"] == "generic" and out["needs_human"] is True
+    assert len(out["tasks"]) == 1
+    t = out["tasks"][0]
+    assert t.kind == "baseline_probe" and t.max_steps == 2
+    assert "generic_baseline" in t.playbook_ids
+    assert "order_snapshot" in t.evidence_kinds
+    # 无实体（缺 order_id）：不派任务、不编造
+    bare = derive_mod.derive_tasks(_triage(status="unknown", raw_type="NOT_A_TYPE"),
+                                   _incident(type="NOT_A_TYPE", order_id=None, order_sn=None),
+                                   _registry(), _CFG)
+    assert bare["tasks"] == [] and bare["needs_human"] is True
+
+
+def test_derive_tasks_registry_unavailable_no_tasks():
+    out = derive_mod.derive_tasks(_triage(status="registry_unavailable", raw_type=None),
+                                  _incident(), None, _CFG)
+    assert out["tasks"] == [] and out["needs_human"] is True and out["kind"] in ("unknown", "generic")
+
+
+def test_all_24_scenarios_task_groups_empty_use_family_grouping():
+    """首批 24 场景 task_groups 全空，走证据族自动分组；任务数 0~4（非固定 5）。"""
+    reg = _registry()
+    assert len(reg.scenarios) == 24
+    assert all(not s.task_groups for s in reg.scenarios)
+    for s in reg.scenarios:
+        event_type = s.emitted_types[0]
+        incident = _incident(type=event_type, order_id=11, order_sn="SO-1", sku_id=98,
+                             apply_id=21, seckill_goods_id=31)
+        out = derive_mod.derive_tasks(
+            _triage(s.scenario_id, event_type, taxonomy_node=None), incident, reg, _CFG)
+        assert len(out["tasks"]) <= 4
+        assert len(out["tasks"]) != 5
+        assert out["kind"] == "scenario"
+def test_task_groups_json_override_family_grouping():
+    """场景声明了 task_groups 时按组派生，不再按 family 自动分组。"""
+    reg = _registry()
+    base = reg.get_scenario("low_stock")
+    group = derive_mod.TaskGroupSpec.model_validate(
+        {"id": "g1", "title": "库存读数", "evidence_kinds": ["stock_snapshot"],
+         "playbook_ids": [], "max_steps": 3})
+    scenario = base.model_copy(update={"task_groups": [group]})
+    reg2 = reg.model_copy(update={"scenarios": [s if s.scenario_id != base.scenario_id else scenario
+                                                for s in reg.scenarios]})
+    out = derive_mod.derive_tasks(_triage("low_stock", "LOW_STOCK", taxonomy_node="biz.stock.low_stock"),
+                                  _incident(type="LOW_STOCK", sku_id=98), reg2, _CFG)
+    assert len(out["tasks"]) == 1
+    assert out["tasks"][0].task_id == "low_stock-g1-1" and out["tasks"][0].max_steps == 3
+    assert out["tasks"][0].allowed_tools == ["db_readonly:stock_snapshot"]
