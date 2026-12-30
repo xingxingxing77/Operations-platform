@@ -200,77 +200,29 @@ def _object_ref_for(params: Mapping[str, Any], scope: ObjectScope | None = None)
     return None
 
 
-#: 调查查询目录（按 query_id 枚举，不接受裸 SQL；与 ops_rules 保持同一套白名单模板约束）
-QUERY_CATALOG: tuple[QuerySpec, ...] = (
-    QuerySpec(
-        "order_snapshot", "A",
-        "SELECT id, order_sn, status, pay_type, total_amount, pay_amount, payment_time,"
-        " confirm_status, receive_time, delete_status, create_time"
-        " FROM oms_order WHERE id = %(order_id)s",
-        ("order_id",)),
-    QuerySpec(
-        "order_history", "A",
-        "SELECT id, order_id, operate_man, create_time, order_status, note"
-        " FROM oms_order_operate_history WHERE order_id = %(order_id)s"
-        " ORDER BY id ASC LIMIT %(limit)s",
-        ("order_id", "limit")),
-    QuerySpec(
-        "payment_facts", "B",
-        "SELECT id, order_sn, status, pay_type, pay_amount, total_amount, payment_time"
-        " FROM oms_order WHERE id = %(order_id)s",
-        ("order_id",)),
-    QuerySpec(
-        "refund_state", "B",
-        "SELECT id, order_id, order_sn, status, refund_status, refund_trade_no, return_amount"
-        " FROM oms_order_return_apply WHERE id = %(apply_id)s",
-        ("apply_id",)),
-    QuerySpec(
-        "stock_snapshot", "C",
-        "SELECT id, sku_code, product_id, stock, lock_stock"
-        " FROM pms_sku_stock WHERE id = %(sku_id)s",
-        ("sku_id",)),
-    QuerySpec(
-        "order_stock_items", "C",
-        "SELECT id, order_id, product_id, product_sku_id, product_sku_code, product_quantity"
-        " FROM oms_order_item WHERE order_id = %(order_id)s ORDER BY id ASC LIMIT %(limit)s",
-        ("order_id", "limit")),
-    QuerySpec(
-        "return_apply_state", "D",
-        "SELECT id, order_id, order_sn, status, refund_status, refund_trade_no, return_amount,"
-        " handle_time, create_time"
-        " FROM oms_order_return_apply WHERE id = %(apply_id)s",
-        ("apply_id",)),
-    QuerySpec(
-        "coupon_state", "D",
-        "SELECT id, coupon_id, member_id, order_id, order_sn, use_status, use_time, create_time"
-        " FROM sms_coupon_history WHERE order_id = %(order_id)s ORDER BY id ASC LIMIT %(limit)s",
-        ("order_id", "limit")),
-    QuerySpec(
-        "points_snapshot", "D",
-        "SELECT m.id, m.integration, m.history_integration, m.growth, m.history_growth"
-        " FROM ums_member m JOIN oms_order o ON o.member_id = m.id WHERE o.id = %(order_id)s",
-        ("order_id",)),
-    QuerySpec(
-        "points_history", "D",
-        "SELECT h.id, h.member_id, h.create_time, h.change_type, h.change_count,"
-        " h.source_type, h.operate_man, h.operate_note"
-        " FROM ums_integration_change_history h"
-        " JOIN oms_order o ON o.member_id = h.member_id"
-        " WHERE o.id = %(order_id)s ORDER BY h.id ASC LIMIT %(limit)s",
-        ("order_id", "limit")),
-    QuerySpec(
-        "es_sync_fail_list", "E",
-        "SELECT id, product_id, fail_reason, attempted_action, attempts, last_error, status, create_time"
-        " FROM pms_es_sync_fail_log WHERE status = 'PENDING' ORDER BY id ASC LIMIT %(limit)s",
-        ("limit",)),
-    QuerySpec(
-        "comment_ai_fail_list", "E",
-        "SELECT id, comment_id, product_id, fail_reason, attempted_action, attempts, last_error,"
-        " status, create_time FROM pms_comment_ai_fail_log WHERE status = 'PENDING'"
-        " ORDER BY id ASC LIMIT %(limit)s",
-        ("limit",)),
-)
+#: 调查查询目录（按 query_id 枚举，不接受裸 SQL）。
+#: AG-P2 起数据真源为 `document/ops/registry/queries.yaml`；本常量保留兼容导出（标 deprecated），
+#: 从当前已加载注册表构造；无注册表降级态返回空集合（不编造查询）。
+def _build_query_catalog() -> tuple[QuerySpec, ...]:
+    try:
+        from app.ops_registry import current_registry
+        loaded = current_registry()
+    except Exception:  # noqa: BLE001 —— 导入安全：注册表异常不阻挡模块加载
+        return ()
+    if loaded.registry is None:
+        return ()
+    out: list[QuerySpec] = []
+    for query in loaded.registry.queries:
+        cap = next((c for c in loaded.registry.capabilities
+                    if c.kind == "db_query" and c.provider_ref == query.id), None)
+        domain = query.domain or (cap.legacy_domains[0] if cap and cap.legacy_domains else "")
+        out.append(QuerySpec(query_id=query.id, domain=domain, sql=query.sql,
+                            params=tuple(query.params)))
+    return tuple(out)
 
+
+#: deprecated：兼容导出，真源见 `document/ops/registry/queries.yaml`（AG-P3 起新代码走 Registry）
+QUERY_CATALOG: tuple[QuerySpec, ...] = _build_query_catalog()
 QUERY_CATALOG_BY_ID: dict[str, QuerySpec] = {spec.query_id: spec for spec in QUERY_CATALOG}
 
 MAX_FACTS = 40
@@ -478,7 +430,7 @@ def _redis_stock_mismatch_tool(redis_query, evidence_sink,
     return call
 
 
-#: 非 db_readonly 工具的参数名（与各工具内联校验的键集保持一致；是渲染给模型看的参数清单的唯一来源）
+#: 非 db_readonly 工具的默认参数名（无注册表降级态兜底；真源见 capabilities.yaml input_schema）
 _NON_DB_TOOL_PARAMS: dict[str, tuple[str, ...]] = {
     "active_pay_query": ("order_sn",),
     "order_timeline": ("order_id",),
@@ -487,57 +439,80 @@ _NON_DB_TOOL_PARAMS: dict[str, tuple[str, ...]] = {
     "redis_stock_mismatch": ("seckill_goods_id",),
 }
 
+#: 角色→工具名白名单（兼容导出；真源见 `document/ops/registry/capabilities.yaml` 的 legacy_domains）。
+#: AG-P2 起从当前已加载注册表构造；无注册表降级态返回空集合（不编造白名单）。
+def _build_tool_whitelist() -> dict[str, frozenset[str]]:
+    roles = ("A", "B", "C", "D", "E", "analyst", "planner")
+    try:
+        from app.ops_registry import current_registry
+        loaded = current_registry()
+    except Exception:  # noqa: BLE001
+        return {role: frozenset() for role in roles}
+    registry = loaded.registry
+    if registry is None:
+        return {role: frozenset() for role in roles}
+    out: dict[str, frozenset[str]] = {}
+    for role in ("A", "B", "C", "D", "E"):
+        out[role] = registry.capabilities_by_legacy_domain(role)
+    # analyst/planner 只挂手册检索（与旧口径一致；capabilities.yaml 的 legacy_domains 不含它们）
+    review = frozenset(c.id for c in registry.capabilities
+                       if c.enabled and c.id == "search_runbook")
+    out["analyst"] = review
+    out["planner"] = review
+    return out
 
-#: 非 db 工具的 JSON Schema 值类型（limit 单独按 MAX_ROWS 封顶）
-_TOOL_PARAM_TYPES: dict[str, dict[str, str]] = {
-    "active_pay_query": {"order_sn": "string"},
-    "order_timeline": {"order_id": "integer"},
-    "trade_events": {"order_id": "integer"},
-    "search_runbook": {"query": "string"},
-    "redis_stock_mismatch": {"seckill_goods_id": "integer"},
-}
 
-
-def tool_schema(name: str) -> dict:
-    """工具参数的 JSON Schema（与 `tool_param_names` / `_validate_params` 同一键集）。"""
-    params = tool_param_names(name)
-    spec_types = _TOOL_PARAM_TYPES.get(name, {})
-    properties: dict[str, dict] = {}
-    for param in params:
-        if param == "limit":
-            properties[param] = {"type": "integer", "minimum": 1, "maximum": MAX_ROWS}
-        else:
-            properties[param] = {"type": spec_types.get(param, "integer"), "minimum": 1}
-    return {"type": "object", "properties": properties,
-            "required": list(params), "additionalProperties": False}
+TOOL_WHITELIST: dict[str, frozenset[str]] = _build_tool_whitelist()
 
 
 def tool_param_names(name: str) -> tuple[str, ...]:
     """返回工具要求的参数名（精确键集；渲染进模型话术的唯一来源，与各工具校验器同源）。
 
-    此前话术只渲染工具名，而校验要求键集精确相等，真实模型因为不知道要带 `limit` 等键，
-    6 次工具调用全部被拒，诊断拿不到任何证据。本函数供 `ops_investigators._render_tool_catalog` 调用。
+    AG-P2 起读 `capabilities.yaml` 的 `input_schema` 键（保持插入顺序 = `queries.params` / 旧
+    `tool_schema` 顺序）；注册表不可用时回退旧默认表。
     """
+    try:
+        from app.ops_registry import current_registry
+        loaded = current_registry()
+        registry = loaded.registry
+    except Exception:  # noqa: BLE001
+        registry = None
+    if registry is not None:
+        cap = registry.get_capability(name)
+        if cap is not None:
+            return tuple(cap.input_schema)
     if name.startswith("db_readonly:"):
         spec = QUERY_CATALOG_BY_ID.get(name.split(":", 1)[1])
         return spec.params if spec is not None else ()
     return _NON_DB_TOOL_PARAMS.get(name, ())
 
-#: 角色→工具名白名单（唯一来源）：调查域 A~E 按域挂工具，analyst/planner 两个角色只挂手册检索
-TOOL_WHITELIST: dict[str, frozenset[str]] = {
-    "A": frozenset({"db_readonly:order_snapshot", "db_readonly:order_history", "order_timeline"}),
-    "B": frozenset({"db_readonly:payment_facts", "db_readonly:refund_state", "active_pay_query"}),
-    "C": frozenset({"db_readonly:stock_snapshot", "db_readonly:order_stock_items",
-                    "redis_stock_mismatch"}),
-    "D": frozenset({"db_readonly:return_apply_state", "db_readonly:coupon_state",
-                    "db_readonly:points_snapshot", "db_readonly:points_history",
-                    # 退款差异要读订单商品/金额；C 域不派 ⇒ 售后域自己持该只读查询
-                    "db_readonly:order_stock_items"}),
-    "E": frozenset({"db_readonly:order_history", "db_readonly:es_sync_fail_list",
-                    "db_readonly:comment_ai_fail_list", "trade_events"}),
-    "analyst": frozenset({"search_runbook"}),
-    "planner": frozenset({"search_runbook"}),
-}
+
+def tool_schema(name: str) -> dict:
+    """工具参数的 JSON Schema（与 `tool_param_names` / `_validate_params` 同一键集）。"""
+    params = tool_param_names(name)
+    cap = None
+    try:
+        from app.ops_registry import current_registry
+        registry = current_registry().registry
+        if registry is not None:
+            cap = registry.get_capability(name)
+    except Exception:  # noqa: BLE001
+        cap = None
+    properties: dict[str, dict] = {}
+    for param in params:
+        if cap is not None and param in cap.input_schema:
+            spec = cap.input_schema[param]
+            prop: dict = {"type": spec.get("type", "integer"), "minimum": int(spec.get("min", 1))}
+            if spec.get("max") is not None:
+                prop["maximum"] = int(spec["max"])
+            properties[param] = prop
+        elif param == "limit":
+            properties[param] = {"type": "integer", "minimum": 1, "maximum": MAX_ROWS}
+        else:
+            properties[param] = {"type": "string" if param in (
+                "order_sn", "query") else "integer", "minimum": 1}
+    return {"type": "object", "properties": properties,
+            "required": list(params), "additionalProperties": False}
 
 
 #: 工具 → 依赖键（L5b 同 run 依赖短路与 L5c 调用轨迹的 `dependency` 字段共用此表）；

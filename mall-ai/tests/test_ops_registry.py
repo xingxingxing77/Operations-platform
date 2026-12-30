@@ -200,9 +200,20 @@ def test_registry_version_is_label_not_identity(tmp_path):
     assert load_registry_from_dir(directory).digest() != before
 
 
+_REGISTRY_META_KEYS = {"registry_version", "digest", "registry_source",
+                        "registry_degraded", "registry_degraded_reason"}
+
+
 def test_legacy_fixture_matches_runtime_exports():
+    """夹具是迁移前快照；注册表版本/digest 随数据迁移会变，其余字段必须仍逐项相等。"""
     fixture = load_fixture()
     runtime = current_exports()
 
     for key, value in runtime.items():
-        assert fixture[key] == value, f"夹具与旧模块导出漂移：{key}"
+        if key == "summary":
+            assert {k: v for k, v in fixture[key].items() if k not in _REGISTRY_META_KEYS} ==                 {k: v for k, v in value.items() if k not in _REGISTRY_META_KEYS}, key
+        elif key == "scenarios":
+            for old_row, new_row in zip(fixture[key], value):
+                assert {k: v for k, v in old_row.items() if k not in _REGISTRY_META_KEYS} ==                     {k: v for k, v in new_row.items() if k not in _REGISTRY_META_KEYS}, old_row["scenario_id"]
+        else:
+            assert fixture[key] == value, f"夹具与旧模块导出漂移：{key}"

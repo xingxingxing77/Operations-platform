@@ -44,6 +44,12 @@ from app.rate_limit import build_member_limiter
 from app.security.auth import SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.ticket import PortalUnreachable, TicketRejected, resolve_ticket
 from app.routes_ops import router as ops_router   # MallOps 网关的路由定义在 app/routes_ops.py，挂载见下方 include_router
+from app import ops_registry
+# 可达性检查是静态 import 图：显式列出注册表子模块，避免包内 import 被判不可达
+from app.ops_registry import derive as _ops_registry_derive  # noqa: F401
+from app.ops_registry import loader as _ops_registry_loader  # noqa: F401
+from app.ops_registry import models as _ops_registry_models  # noqa: F401
+from app.ops_registry import resolve as _ops_registry_resolve  # noqa: F401
 from app import tracing
 
 LOGGER = logging.getLogger("mall-ai")
@@ -110,6 +116,13 @@ async def lifespan(app: FastAPI):
     """启动时按顺序装配各能力对象并挂到 app.state，关闭时释放 HTTP 客户端。"""
     settings = load_settings()
     app.state.settings = settings
+    # AG-P2：诊断规则注册表三级加载链（主目录 → 随包基线 → 无注册表降级态）；失败不退出进程
+    app.state.ops_registry = ops_registry.load_registry(settings)
+    ops_registry.set_current_registry(app.state.ops_registry)
+    if app.state.ops_registry.degraded:
+        LOGGER.warning("诊断注册表降级：source=%s reason=%s",
+                       app.state.ops_registry.source,
+                       app.state.ops_registry.degraded_reason)
     # L1e：集中日志出口（缺省关；启用即把本进程日志按冻结白名单发 Vector 4560）
     app.state.log_ship = log_shipping.attach_from_settings(settings)
     app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0), trust_env=False)
@@ -306,6 +319,10 @@ async def ready(request: Request) -> JSONResponse:
     if getattr(settings, "readiness_check_db", True) and not await _bounded(
             lambda: _db_ping(settings), timeout):
         reasons.append("db_unreachable")
+    loaded_registry = getattr(request.app.state, "ops_registry", None)
+    if loaded_registry is not None and loaded_registry.degraded:
+        reasons.append("registry_degraded" if loaded_registry.source == "baseline"
+                       else "registry_unavailable")
     if reasons:
         return JSONResponse(status_code=503, content={
             "code": 50301, "message": "not ready", "data": {"reasons": reasons}})

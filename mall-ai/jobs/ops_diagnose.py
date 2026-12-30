@@ -412,6 +412,16 @@ def _directed_marker(run: dict) -> dict | None:
     return raw
 
 
+def _registry_meta_fields() -> dict:
+    """AG-P2 §5.6：run 快照顶层的注册表绑定字段（version/digest/source/degraded/reason）。"""
+    try:
+        from app.ops_registry import current_registry
+        return current_registry().to_meta()
+    except Exception:  # noqa: BLE001 —— 快照缺字段时页面显示「版本未记录」，不伪造
+        return {"registry_version": None, "registry_digest": None, "registry_source": None,
+                "registry_degraded": None, "registry_degraded_reason": None}
+
+
 def _directed_snapshot(*, domain: str, incident: dict, model_version: str,
                        findings=None, unresolved=None, missing=None, tool_calls=None,
                        agent_status: str = "DONE", error: str | None = None) -> dict:
@@ -433,6 +443,7 @@ def _directed_snapshot(*, domain: str, incident: dict, model_version: str,
         "missing_evidence": missing,
         "summary": summary,
         "incident_type": (incident or {}).get("type") or "UNKNOWN",
+        **_registry_meta_fields(),
     }
     if error:
         diagnosis["error"] = error
@@ -770,7 +781,8 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
     diagnosis = {**(final.get("diagnosis") or {}),
                  "scenario": final.get("scenario"),
                  "knowledge_context": final.get("knowledge_context"),
-                 "evidence_snapshot": log.rows_by_id()}
+                 "evidence_snapshot": log.rows_by_id(),
+                 **_registry_meta_fields()}
     draft_status: dict = {}
     # 起草必须排在终结之前：事件写入要持有租约；起草失败只记日志，不改 run 终态
     plan_id = draft_plan_best_effort(

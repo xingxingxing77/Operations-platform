@@ -201,3 +201,35 @@ def test_capability_provider_binding_uses_real_tool_names():
     assert registry.capabilities_by_legacy_domain("C") == ops_tools.TOOL_WHITELIST["C"]
     assert registry.capabilities_by_legacy_domain("D") == ops_tools.TOOL_WHITELIST["D"]
     assert registry.capabilities_by_legacy_domain("E") == ops_tools.TOOL_WHITELIST["E"]
+
+
+async def test_scenarios_route_projection_adds_taxonomy_evidence_and_registry_meta(build_app):
+    """AG-P2 §11.4：GET /ops/scenarios 保留旧字段并新增 taxonomy_nodes/evidence_kinds/registry_*。"""
+    import httpx
+    from conftest import INTERNAL_TOKEN
+
+    app = build_app()
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ai.invalid") as client:
+        resp = await client.get("/ops/scenarios",
+                                headers={"X-Mall-Internal-Token": INTERNAL_TOKEN})
+
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["scenario_count"] == 24
+    assert data["hypothesis_count"] == 29
+    assert data["registry_source"] == "primary"
+    assert data["registry_degraded"] is False
+    assert "registry_degraded_reason" in data
+    assert len(data["registry_digest"]) == 64
+    assert len(data["taxonomy_nodes"]) >= 26
+    assert len(data["evidence_kinds"]) == 19
+    assert len(data["scenarios"]) == 24
+    first = data["scenarios"][0]
+    assert "name" in first and "hypotheses" in first
+    node = next(n for n in data["taxonomy_nodes"] if n["id"] == "biz.order.paid_not_posted")
+    assert node["name"] == "支付成功但订单未更新（回调丢失/重复）"
+    assert "payment_not_posted" in node["default_scenarios"]
+    kind = next(k for k in data["evidence_kinds"] if k["id"] == "payment_facts")
+    assert kind["family"] == "payment"

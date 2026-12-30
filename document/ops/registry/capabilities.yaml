@@ -7,8 +7,8 @@ capabilities:
   input_schema:
     order_sn:
       type: string
-      minimum: 1
       required: true
+      min: 1
   entity_scope: order_sn
   output:
     evidence_kind: active_pay_query
@@ -46,8 +46,6 @@ capabilities:
   input_schema:
     limit:
       type: integer
-      minimum: 1
-      maximum: 200
       required: true
       min: 1
       max: 200
@@ -87,12 +85,10 @@ capabilities:
   input_schema:
     order_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
     limit:
       type: integer
-      minimum: 1
-      maximum: 200
       required: true
       min: 1
       max: 200
@@ -133,8 +129,6 @@ capabilities:
   input_schema:
     limit:
       type: integer
-      minimum: 1
-      maximum: 200
       required: true
       min: 1
       max: 200
@@ -173,12 +167,10 @@ capabilities:
   input_schema:
     order_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
     limit:
       type: integer
-      minimum: 1
-      maximum: 200
       required: true
       min: 1
       max: 200
@@ -217,8 +209,8 @@ capabilities:
   input_schema:
     order_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
   entity_scope: order_id
   output:
     evidence_kind: order_snapshot
@@ -259,12 +251,10 @@ capabilities:
   input_schema:
     order_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
     limit:
       type: integer
-      minimum: 1
-      maximum: 200
       required: true
       min: 1
       max: 200
@@ -305,8 +295,8 @@ capabilities:
   input_schema:
     order_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
   entity_scope: order_id
   output:
     evidence_kind: payment_facts
@@ -343,12 +333,10 @@ capabilities:
   input_schema:
     order_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
     limit:
       type: integer
-      minimum: 1
-      maximum: 200
       required: true
       min: 1
       max: 200
@@ -389,8 +377,8 @@ capabilities:
   input_schema:
     order_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
   entity_scope: order_id
   output:
     evidence_kind: points_snapshot
@@ -425,8 +413,8 @@ capabilities:
   input_schema:
     apply_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
   entity_scope: apply_id
   output:
     evidence_kind: refund_state
@@ -463,8 +451,8 @@ capabilities:
   input_schema:
     apply_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
   entity_scope: apply_id
   output:
     evidence_kind: return_apply_state
@@ -503,8 +491,8 @@ capabilities:
   input_schema:
     sku_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
   entity_scope: sku_id
   output:
     evidence_kind: stock_snapshot
@@ -539,8 +527,8 @@ capabilities:
   input_schema:
     order_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
   entity_scope: order_id
   output:
     evidence_kind: order_timeline
@@ -570,8 +558,8 @@ capabilities:
   input_schema:
     seckill_goods_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
   entity_scope: seckill_goods_id
   output:
     evidence_kind: redis_stock_mismatch
@@ -601,8 +589,8 @@ capabilities:
   input_schema:
     query:
       type: string
-      minimum: 1
       required: true
+      min: 1
   entity_scope: none
   output:
     evidence_kind: null
@@ -630,8 +618,8 @@ capabilities:
   input_schema:
     order_id:
       type: integer
-      minimum: 1
       required: true
+      min: 1
   entity_scope: order_id
   output:
     evidence_kind: trade_events

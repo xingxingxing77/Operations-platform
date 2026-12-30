@@ -1,0 +1,1720 @@
+schema_version: 1
+scenarios:
+- scenario_id: payment_not_posted
+  title: 支付成功但订单未更新（回调丢失/重复）
+  emitted_types:
+  - PAY_ORDER_MISMATCH
+  rule_refs:
+  - A1
+  aliases: []
+  required_domains:
+  - A
+  - B
+  - E
+  allowed_expansion_domains:
+  - C
+  - D
+  hypothesis_ids:
+  - H1
+  - H2
+  - H3
+  - H4
+  - H5
+  evidence_requirements:
+  - kind: payment_facts
+    source: oms_order
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H4
+    - H1
+    absence_policy: unknown
+  - kind: trade_events
+    source: ops_trade_event
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    - order_sn
+    freshness: <=60s
+    required_for:
+    - H1
+    - H2
+    absence_policy: unknown
+  - kind: order_history
+    source: oms_order_operate_history
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H5
+    absence_policy: unknown
+  planning_constraints:
+  - 只读核验通道与本地事实；入账写动作必须走审批
+  forbidden_action_refs:
+  - close_paid_order
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 A-1
+  review_status: approved
+  guidance: 支付诊断判定指引：先看 active_pay_query 的 trade_status。WAIT_BUYER_PAY/TRADE_CREATED/created
+    = 买家尚未付款或交易刚创建 ⇒ H1（回调丢失）必须 refuted，不能 supported；通道查单失败/不可用 ⇒ H1 只能 unknown，不得把“本地无支付痕迹”读成回调丢失；只有通道查单成功且
+    trade_status=TRADE_SUCCESS、本地仍待支付/无 payment_time 时 H1 才能 supported。
+  auto_rules:
+  - hypothesis_id: H1
+    fact_key: trade_status
+    op: eq
+    value: WAIT_BUYER_PAY
+    why: 通道返回等待买家付款（未付款，不存在回调丢失）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H1
+    fact_key: trade_status
+    op: eq
+    value: TRADE_CREATED
+    why: 交易刚创建未付款（不存在回调丢失）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H1
+    fact_key: trade_status
+    op: eq
+    value: created
+    why: 交易刚创建未付款（不存在回调丢失）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H3
+    fact_key: trade_status
+    op: eq
+    value: WAIT_BUYER_PAY
+    why: 通道未付款（没有可回滚的成功回调）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H3
+    fact_key: trade_status
+    op: eq
+    value: TRADE_CREATED
+    why: 交易刚创建未付款（没有可回滚的成功回调）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H3
+    fact_key: trade_status
+    op: eq
+    value: created
+    why: 交易刚创建未付款（没有可回滚的成功回调）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H1
+    fact_key: trade_status
+    op: eq
+    value: TRADE_SUCCESS
+    why: 回调丢失/重复回调：通道已成功但本地未入账 ⇒ H1
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains:
+    - 回调丢失
+    - 回调重复
+    - 幂等
+  - hypothesis_id: H3
+    fact_key: trade_status
+    op: eq
+    value: TRADE_SUCCESS
+    why: 事务回滚：通道已成功但本地入账失败 ⇒ H3
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains:
+    - 事务回滚
+  force_unknown_rules:
+  - hypothesis_id: H2
+    why: 本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）
+    incident_title_contains: []
+  strict_hypotheses:
+  - H1
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions:
+  - - H1
+    - reconcile_order_payment
+    - - 回调丢失
+      - 回调重复
+      - 幂等
+  - - H3
+    - reconcile_order_payment
+    - - 事务回滚
+  planner_action_refs:
+  - reconcile_order_payment
+  playbooks:
+  - order_payment_consistency
+  task_groups: []
+  enabled: true
+- scenario_id: payment_amount_mismatch
+  title: 支付金额与订单金额不一致
+  emitted_types:
+  - PAY_AMOUNT_MISMATCH
+  rule_refs:
+  - A1
+  aliases: []
+  required_domains:
+  - A
+  - B
+  - E
+  allowed_expansion_domains:
+  - C
+  - D
+  hypothesis_ids:
+  - H4
+  - H2
+  - H1
+  - H3
+  - H5
+  evidence_requirements:
+  - kind: payment_facts
+    source: oms_order
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H4
+    absence_policy: unknown
+  - kind: active_pay_query
+    source: channel
+    query_window: event_window
+    correlation_keys:
+    - order_sn
+    freshness: <=30s
+    required_for:
+    - H4
+    absence_policy: unknown
+  planning_constraints:
+  - 金额不一致不得以「取一侧为准」草率修复；先解释差异来源
+  forbidden_action_refs:
+  - execute_approved_refund
+  - close_refund_request
+  - handle_return_apply
+  - reconcile_stock_lock_ledger
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - AlipayServiceImpl.query
+  review_status: approved
+  guidance: 金额场景判定指引：B 域 payment_facts 的 pay_amount/total_amount 与 active_pay_query.amount
+    不一致时，H4（支付金额与订单金额不一致）必须 supported，并把两条证据都写进 supporting_evidence_ids；H1（回调未送达）只能作并存解释，⛔
+    不得在金额不一致时把 H1 判成唯一 supported/root；金额差未解释清楚前 recommended_action 保持 null。
+  auto_rules:
+  - hypothesis_id: H4
+    fact_key: pay_amount
+    op: ge
+    value: 0.005
+    why: pay_amount 与通道 amount 不一致（确定性比对）
+    other_fact_key: amount
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H2
+    why: 本地事件流缺失不能证明「到达但被拒」（场景口径：存疑）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - order_payment_consistency
+  task_groups: []
+  enabled: true
+- scenario_id: paid_order_closed
+  title: 已付款订单被关闭
+  emitted_types:
+  - PAID_ORDER_CLOSED
+  rule_refs:
+  - A2
+  aliases: []
+  required_domains:
+  - A
+  allowed_expansion_domains:
+  - B
+  - E
+  hypothesis_ids:
+  - H14
+  - H3
+  - H5
+  evidence_requirements:
+  - kind: payment_facts
+    source: oms_order
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H9
+    absence_policy: unknown
+  - kind: order_history
+    source: oms_order_operate_history
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H5
+    absence_policy: unknown
+  planning_constraints:
+  - 关闭原因必须可解释；撤销关闭 + 退款写口未验收前禁止执行
+  forbidden_action_refs:
+  - close_paid_order
+  - execute_approved_refund
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 A-2
+  review_status: approved
+  guidance: 已付款订单被关闭判定指引：order_snapshot.status=4（已关闭）且 payment_facts 带 payment_time（已付款）时，H14（已付款订单被关闭）必须
+    supported 并同时引用这两条证据；⛔ 不要把「本地无关闭事件」读成 H14 的反证——事件缺失不是反证。H3（事务回滚）只有在通道已成功且本地入账失败的证据对出现时才可裁决。
+  auto_rules:
+  - hypothesis_id: H14
+    fact_key: status
+    op: eq
+    value: 4
+    why: 订单状态=已关闭（已付款订单被关闭，确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: true
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H3
+    why: 无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - order_payment_consistency
+  task_groups: []
+  enabled: true
+- scenario_id: receive_state_conflict
+  title: 收货状态矛盾
+  emitted_types:
+  - RECEIVE_STATE_CONFLICT
+  rule_refs:
+  - A4
+  aliases: []
+  required_domains:
+  - A
+  allowed_expansion_domains:
+  - B
+  - E
+  hypothesis_ids:
+  - H15
+  - H3
+  evidence_requirements:
+  - kind: order_history
+    source: oms_order_operate_history
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H15
+    absence_policy: unknown
+  - kind: order_snapshot
+    source: oms_order
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H15
+    absence_policy: unknown
+  planning_constraints:
+  - 收货状态只能经 CAS 修正；禁止整行覆盖
+  forbidden_action_refs: []
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 A-4
+  review_status: approved
+  guidance: 收货状态冲突判定指引：order_snapshot.status=3（已完成）而 confirm_status=0/receive_time
+    为空时，H15（收货状态矛盾）必须 supported 并引用该证据 id；⛔ 不要把「收货确认缺失」读成订单正常。
+  auto_rules:
+  - hypothesis_id: H15
+    fact_key: confirm_status
+    op: eq
+    value: 0
+    why: 订单已完成但收货确认缺失（状态矛盾，确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: true
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H3
+    why: 无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis:
+  - - H15
+    - reconcile_receive_status
+  title_gated_repair_actions: []
+  planner_action_refs:
+  - reconcile_receive_status
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: soft_deleted_active_order
+  title: 进行中订单被软删
+  emitted_types:
+  - SOFT_DELETED_ACTIVE_ORDER
+  rule_refs:
+  - A5
+  aliases: []
+  required_domains:
+  - A
+  allowed_expansion_domains:
+  - B
+  - E
+  hypothesis_ids:
+  - H16
+  - H3
+  evidence_requirements:
+  - kind: order_snapshot
+    source: oms_order
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H9
+    absence_policy: unknown
+  - kind: order_history
+    source: oms_order_operate_history
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H5
+    absence_policy: unknown
+  planning_constraints:
+  - 恢复可见性必须先证明订单仍有效
+  forbidden_action_refs: []
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 A-5
+  review_status: approved
+  guidance: 软删活跃单判定指引：order_snapshot.delete_status=1 且订单非终态时，H16（进行中订单被软删）必须 supported
+    并引用该证据 id。
+  auto_rules:
+  - hypothesis_id: H16
+    fact_key: delete_status
+    op: eq
+    value: 1
+    why: 进行中订单带软删标记（确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: true
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H3
+    why: 无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis:
+  - - H16
+    - restore_order_visibility
+  title_gated_repair_actions: []
+  planner_action_refs:
+  - restore_order_visibility
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: timeout_cancel_missing
+  title: 超时未付订单未被关闭
+  emitted_types:
+  - TIMEOUT_UNPAID_NOT_CANCELLED
+  rule_refs:
+  - A6
+  - E2
+  aliases:
+  - CANCEL_MESSAGE_NOT_CONSUMED
+  required_domains:
+  - A
+  - E
+  allowed_expansion_domains:
+  - B
+  - C
+  hypothesis_ids:
+  - H11
+  - H23
+  - H1
+  - H3
+  evidence_requirements:
+  - kind: message_attempt
+    source: ops_message_attempt
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H18
+    - H19
+    absence_policy: unknown
+  - kind: rabbitmq_queue
+    source: rabbitmq
+    query_window: event_window
+    correlation_keys:
+    - queue
+    freshness: <=60s
+    required_for:
+    - H18
+    absence_policy: unknown
+  - kind: order_history
+    source: oms_order_operate_history
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H5
+    absence_policy: unknown
+  planning_constraints:
+  - 扫描动作有批次上限；逐单 CAS，禁止一次批量无条件关单
+  forbidden_action_refs: []
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 A-3/A-6
+  - 原动作矩阵 08 E-2
+  review_status: approved
+  guidance: 取消消息未消费判定指引：rabbitmq_queue.consumers=0 且 messages_ready>0 时，H23（取消消息未消费）必须
+    supported 并引用该队列证据；此时订单未关闭（H11）只是症状，保持 unknown。⛔ 不要把「看不到消费记录」读成没投递。
+  auto_rules:
+  - hypothesis_id: H1
+    fact_key: trade_status
+    op: eq
+    value: WAIT_BUYER_PAY
+    why: 通道返回等待买家付款（未付款，不存在回调丢失）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H1
+    fact_key: trade_status
+    op: eq
+    value: TRADE_CREATED
+    why: 交易刚创建未付款（不存在回调丢失）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H1
+    fact_key: trade_status
+    op: eq
+    value: created
+    why: 交易刚创建未付款（不存在回调丢失）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H3
+    fact_key: trade_status
+    op: eq
+    value: WAIT_BUYER_PAY
+    why: 通道未付款（没有可回滚的成功回调）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H3
+    fact_key: trade_status
+    op: eq
+    value: TRADE_CREATED
+    why: 交易刚创建未付款（没有可回滚的成功回调）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H3
+    fact_key: trade_status
+    op: eq
+    value: created
+    why: 交易刚创建未付款（没有可回滚的成功回调）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H11
+    fact_key: status
+    op: eq
+    value: 0
+    why: 订单仍为未支付（超时未关，确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains:
+    - 超时未付
+  - hypothesis_id: H11
+    fact_key: order_status
+    op: eq
+    value: 0
+    why: 订单仍为未支付（超时未关，确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains:
+    - 超时未付
+  - hypothesis_id: H23
+    fact_key: consumers
+    op: eq
+    value: 0
+    why: 取消队列无消费者（取消消息未消费，确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: true
+    incident_title_contains:
+    - 取消消息
+  force_unknown_rules:
+  - hypothesis_id: H3
+    why: 通道读数在本场景无权威性（场景口径：存疑）
+    incident_title_contains: []
+  - hypothesis_id: H1
+    why: 取消消息族与回调无关，H1 存疑（场景口径）
+    incident_title_contains:
+    - 取消消息
+  - hypothesis_id: H11
+    why: 取消消息族：订单未关闭只是症状，根因在队列（场景口径）
+    incident_title_contains:
+    - 取消消息
+  strict_hypotheses:
+  - H1
+  repair_action_by_hypothesis:
+  - - H11
+    - run_timeout_cancel_sweep
+  title_gated_repair_actions: []
+  planner_action_refs:
+  - run_timeout_cancel_sweep
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: refund_not_initiated
+  title: 退款请求未发起
+  emitted_types:
+  - REFUND_NOT_INITIATED
+  rule_refs:
+  - B3
+  aliases: []
+  required_domains:
+  - B
+  - D
+  allowed_expansion_domains:
+  - A
+  - E
+  hypothesis_ids:
+  - H17
+  - H18
+  evidence_requirements:
+  - kind: return_apply_state
+    source: oms_order_return_apply
+    query_window: event_window
+    correlation_keys:
+    - apply_id
+    freshness: <=60s
+    required_for:
+    - H6
+    absence_policy: unknown
+  - kind: refund_state
+    source: oms_order_return_apply
+    query_window: event_window
+    correlation_keys:
+    - apply_id
+    freshness: <=60s
+    required_for:
+    - H6
+    absence_policy: unknown
+  planning_constraints:
+  - 退款写动作必须在审批后执行，金额取退货项
+  forbidden_action_refs:
+  - execute_approved_refund
+  - close_refund_request
+  - handle_return_apply
+  - reconcile_stock_lock_ledger
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 B-1
+  review_status: approved
+  guidance: ''
+  auto_rules:
+  - hypothesis_id: H17
+    fact_key: refund_status
+    op: eq
+    value: 0
+    why: 售后单 refund_status=0（退款未发起，确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H18
+    why: 退款状态无权威回执读数（场景口径：存疑）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - order_payment_consistency
+  task_groups: []
+  enabled: true
+- scenario_id: refund_status_unknown
+  title: 退款状态未知
+  emitted_types:
+  - REFUND_STATUS_UNKNOWN
+  rule_refs:
+  - B4
+  aliases: []
+  required_domains:
+  - B
+  - D
+  allowed_expansion_domains:
+  - A
+  - E
+  hypothesis_ids:
+  - H18
+  - H17
+  evidence_requirements:
+  - kind: refund_state
+    source: oms_order_return_apply
+    query_window: event_window
+    correlation_keys:
+    - apply_id
+    freshness: <=60s
+    required_for:
+    - H7
+    absence_policy: unknown
+  - kind: active_pay_query
+    source: channel
+    query_window: event_window
+    correlation_keys:
+    - order_sn
+    freshness: <=30s
+    required_for:
+    - H7
+    absence_policy: unknown
+  planning_constraints:
+  - 通道不可用时保持 unknown，不得推定成功
+  forbidden_action_refs:
+  - execute_approved_refund
+  - close_refund_request
+  - handle_return_apply
+  - reconcile_stock_lock_ledger
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 B-2
+  review_status: approved
+  guidance: ''
+  auto_rules: []
+  force_unknown_rules:
+  - hypothesis_id: H17
+    why: 通道不可用/回执缺失，退款是否发起无权威读数（场景口径：存疑）
+    incident_title_contains: []
+  - hypothesis_id: H18
+    why: 退款状态无权威回执读数（场景口径：存疑）
+    incident_title_contains: []
+  strict_hypotheses:
+  - H17
+  - H18
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs:
+  - reconcile_refund_status
+  playbooks:
+  - order_payment_consistency
+  task_groups: []
+  enabled: true
+- scenario_id: refund_done_still_processing
+  title: 退款已到账但本地仍处理中
+  emitted_types:
+  - REFUND_DONE_STILL_PROCESSING
+  rule_refs:
+  - B6
+  aliases: []
+  required_domains:
+  - B
+  - D
+  allowed_expansion_domains:
+  - A
+  - E
+  hypothesis_ids:
+  - H19
+  - H18
+  evidence_requirements:
+  - kind: refund_state
+    source: oms_order_return_apply
+    query_window: event_window
+    correlation_keys:
+    - apply_id
+    freshness: <=60s
+    required_for:
+    - H8
+    absence_policy: unknown
+  - kind: return_apply_state
+    source: oms_order_return_apply
+    query_window: event_window
+    correlation_keys:
+    - apply_id
+    freshness: <=60s
+    required_for:
+    - H8
+    absence_policy: unknown
+  planning_constraints:
+  - 本地状态推进必须校验渠道回执与金额
+  forbidden_action_refs:
+  - close_refund_request
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - PortalPaymentDao.xml
+  review_status: approved
+  guidance: 退款完成但本地仍处理中判定指引：refund_state.refund_trade_no 非空（渠道退款单号在场）且 refund_status
+    仍为处理中(1)时，H19（退款已完成但本地状态未推进）必须 supported 并引用该证据；⛔ 不要因为「没看到状态推进」就判成没退过款（H17/H18）。
+  auto_rules:
+  - hypothesis_id: H19
+    fact_key: refund_trade_no
+    op: ne
+    value: ''
+    why: 渠道退款单号在场（退款事实已成立），本地状态仍处理中（确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: true
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H18
+    why: 退款回执读数在本案无权威性（场景口径：存疑）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - order_payment_consistency
+  task_groups: []
+  enabled: true
+- scenario_id: stock_lock_mismatch
+  title: 库存锁定账与订单不一致
+  emitted_types:
+  - STOCK_LOCK_LEDGER_MISMATCH
+  rule_refs:
+  - C1
+  aliases: []
+  required_domains:
+  - C
+  allowed_expansion_domains:
+  - A
+  - B
+  hypothesis_ids:
+  - H6
+  - H7
+  evidence_requirements:
+  - kind: stock_snapshot
+    source: pms_sku_stock
+    query_window: event_window
+    correlation_keys:
+    - sku_id
+    freshness: <=60s
+    required_for:
+    - H10
+    absence_policy: unknown
+  - kind: order_stock_items
+    source: oms_order_item
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H10
+    absence_policy: unknown
+  planning_constraints:
+  - sku 98/102 硬跳过；修复只能走受控 reconciler
+  forbidden_action_refs:
+  - reconcile_stock_lock_ledger
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 C-1
+  review_status: approved
+  guidance: 库存场景判定指引：stock_snapshot.lock_stock 为负，或与 order_stock_items 的订单数量不一致时，H6（库存锁定账不一致）必须标
+    supported 并引用该证据 id；H7 只在可售库存低于阈值时成立，⛔ 不要因为缺阈值证据把 H6 降为 unknown。本格是只读检测格：诊断只判根因，⛔
+    不要产 recommended_action/修复计划（修复由人工经审批链发起，不在诊断里自动起草）。
+  auto_rules:
+  - hypothesis_id: H6
+    fact_key: lock_stock
+    op: lt
+    value: 0
+    why: lock_stock<0（证据直接满足 H6）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - inventory_consistency
+  task_groups: []
+  enabled: true
+- scenario_id: seckill_stock_mismatch
+  title: 秒杀 Redis 余量与 DB 不一致
+  emitted_types:
+  - SECKILL_STOCK_MISMATCH
+  rule_refs:
+  - C2
+  aliases: []
+  required_domains:
+  - C
+  allowed_expansion_domains:
+  - A
+  - B
+  hypothesis_ids:
+  - H13
+  - H6
+  evidence_requirements:
+  - kind: redis_stock_mismatch
+    source: redis
+    query_window: event_window
+    correlation_keys:
+    - seckill_goods_id
+    freshness: <=60s
+    required_for:
+    - H11
+    absence_policy: unknown
+  - kind: stock_snapshot
+    source: pms_sku_stock
+    query_window: event_window
+    correlation_keys:
+    - sku_id
+    freshness: <=60s
+    required_for:
+    - H10
+    absence_policy: unknown
+  planning_constraints:
+  - Redis 与实际库存不可跨资源原子提交；以对账收敛
+  forbidden_action_refs:
+  - reconcile_stock_lock_ledger
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 C-2
+  review_status: approved
+  guidance: ''
+  auto_rules:
+  - hypothesis_id: H13
+    fact_key: redis_stock
+    op: ge
+    value: 0.5
+    why: Redis 计数与 DB 不一致（确定性比对）
+    other_fact_key: db_stock
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H6
+    why: 秒杀案的账实差是伴生读数，主根因是 Redis 计数（场景口径：H6 存疑）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis:
+  - - H13
+    - reconcile_seckill_stock
+  title_gated_repair_actions: []
+  planner_action_refs:
+  - reconcile_seckill_stock
+  playbooks:
+  - inventory_consistency
+  task_groups: []
+  enabled: true
+- scenario_id: low_stock
+  title: 可售库存偏低
+  emitted_types:
+  - LOW_STOCK
+  rule_refs:
+  - C4
+  aliases: []
+  required_domains:
+  - C
+  allowed_expansion_domains:
+  - A
+  - B
+  hypothesis_ids:
+  - H7
+  - H6
+  evidence_requirements:
+  - kind: stock_snapshot
+    source: pms_sku_stock
+    query_window: event_window
+    correlation_keys:
+    - sku_id
+    freshness: <=60s
+    required_for:
+    - H12
+    absence_policy: unknown
+  planning_constraints:
+  - 低库存是告警不是故障；不得自动改库存
+  forbidden_action_refs:
+  - reconcile_stock_lock_ledger
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 C-4
+  review_status: approved
+  guidance: 低库存场景判定指引：stock_snapshot.stock=0 时 H7（可售库存偏低）必须 supported 并引用该证据 id；H6（库存锁定账不一致）只在
+    lock_stock 为负且与订单不一致时 supported。本格是只读告警格：⛔ 不要产 recommended_action/修复计划（尤其禁 reconcile_stock_lock_ledger）。
+  auto_rules:
+  - hypothesis_id: H7
+    fact_key: stock
+    op: eq
+    value: 0
+    why: stock=0（低库存确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H6
+    why: 低库存案的账实差是伴生读数，主根因是可售库存告警（场景口径：H6 存疑）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - inventory_consistency
+  task_groups: []
+  enabled: true
+- scenario_id: return_handle_overdue
+  title: 退货审核处理超时
+  emitted_types:
+  - RETURN_HANDLE_OVERDUE
+  rule_refs:
+  - D1
+  aliases: []
+  required_domains:
+  - D
+  allowed_expansion_domains:
+  - A
+  - B
+  hypothesis_ids:
+  - H20
+  - H10
+  - H9
+  evidence_requirements:
+  - kind: return_apply_state
+    source: oms_order_return_apply
+    query_window: event_window
+    correlation_keys:
+    - apply_id
+    freshness: <=60s
+    required_for:
+    - H13
+    absence_policy: unknown
+  planning_constraints:
+  - 处理动作必须走售后审批链
+  forbidden_action_refs:
+  - execute_approved_refund
+  - close_refund_request
+  - reconcile_stock_lock_ledger
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 D-1
+  review_status: approved
+  guidance: 售后处理超期判定指引：return_apply_state.status=2（已审核）且 refund_status=0（后续环节未推进）时，H20（审核后的处理环节停滞）必须
+    supported 并引用该证据；status=2 同时反证 H10（H10 是「停留在待处理」，与已审核互斥）。⛔ 不要把「无物流签收数据」读成证据不足而全部存疑。
+  auto_rules:
+  - hypothesis_id: H20
+    fact_key: status
+    op: eq
+    value: 2
+    why: 售后单已审核但退款未推进（处理环节停滞，确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: true
+    incident_title_contains: []
+  - hypothesis_id: H10
+    fact_key: status
+    op: eq
+    value: 2
+    why: 售后单已审核（非待处理停留，确定性反证）
+    other_fact_key: null
+    state: refuted
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H9
+    why: 本案无金额比对读数，H9 存疑（场景口径）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis:
+  - - H20
+    - handle_return_apply
+  title_gated_repair_actions: []
+  planner_action_refs:
+  - handle_return_apply
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: coupon_not_returned
+  title: 取消/退款后优惠券未归还
+  emitted_types:
+  - COUPON_NOT_RETURNED
+  rule_refs:
+  - D3
+  aliases: []
+  required_domains:
+  - D
+  allowed_expansion_domains:
+  - A
+  - B
+  hypothesis_ids:
+  - H12
+  - H9
+  evidence_requirements:
+  - kind: order_history
+    source: oms_order_operate_history
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H14
+    absence_policy: unknown
+  - kind: coupon_state
+    source: sms_coupon_history
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H14
+    absence_policy: unknown
+  planning_constraints:
+  - 退券按订单归还，不按会员首张券猜
+  forbidden_action_refs:
+  - execute_approved_refund
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 D-3
+  review_status: approved
+  guidance: 退券场景判定指引：coupon_state 返回 use_status=1（券仍为已使用）且订单已取消/关闭时，H12（券未回退）必须 supported
+    并引用该证据 id；⛔ 不要因为券记录仍在就判“已回退”。H9 只在退款金额与退货商品对不上时 supported。本场景对账动作是 return_coupon_by_order；⛔
+    不要选 execute_approved_refund。
+  auto_rules:
+  - hypothesis_id: H12
+    fact_key: use_status
+    op: eq
+    value: 1
+    why: 券仍为已使用状态（未回退，确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H9
+    why: 本案无退款金额比对读数，H9 存疑（场景口径）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis:
+  - - H12
+    - return_coupon_by_order
+  title_gated_repair_actions: []
+  planner_action_refs:
+  - return_coupon_by_order
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: points_ledger_missing
+  title: 积分变更流水缺失
+  emitted_types:
+  - POINTS_LEDGER_MISSING
+  rule_refs:
+  - D5
+  aliases: []
+  required_domains:
+  - D
+  allowed_expansion_domains:
+  - A
+  - B
+  hypothesis_ids:
+  - H21
+  - H12
+  evidence_requirements:
+  - kind: points_snapshot
+    source: ums_member
+    query_window: event_window
+    correlation_keys:
+    - member_id
+    freshness: <=60s
+    required_for:
+    - H15
+    absence_policy: unknown
+  - kind: points_history
+    source: ums_integration_change_history
+    query_window: event_window
+    correlation_keys:
+    - member_id
+    freshness: <=60s
+    required_for:
+    - H15
+    absence_policy: unknown
+  planning_constraints:
+  - 积分账只读；自动改分保持禁用
+  forbidden_action_refs:
+  - reconcile_member_integration
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 D-5
+  review_status: approved
+  guidance: ''
+  auto_rules: []
+  force_unknown_rules:
+  - hypothesis_id: H21
+    why: 积分流水无权威读数（场景口径：存疑）
+    incident_title_contains: []
+  strict_hypotheses:
+  - H21
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: return_refund_mismatch
+  title: 退款金额与退货商品不匹配
+  emitted_types:
+  - RETURN_REFUND_MISMATCH
+  rule_refs:
+  - D6
+  aliases: []
+  required_domains:
+  - B
+  - D
+  allowed_expansion_domains:
+  - A
+  - E
+  hypothesis_ids:
+  - H9
+  - H10
+  evidence_requirements:
+  - kind: return_apply_state
+    source: oms_order_return_apply
+    query_window: event_window
+    correlation_keys:
+    - apply_id
+    freshness: <=60s
+    required_for:
+    - H16
+    absence_policy: unknown
+  - kind: order_stock_items
+    source: oms_order_item
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H16
+    absence_policy: unknown
+  planning_constraints:
+  - 金额差异必须解释到分摊口径；禁止两侧取大/取小
+  forbidden_action_refs:
+  - execute_approved_refund
+  - close_refund_request
+  - handle_return_apply
+  - reconcile_stock_lock_ledger
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 D-6
+  review_status: approved
+  guidance: 退款金额不匹配判定指引：return_apply_state.return_amount 与订单实付（payment_facts.pay_amount）差超过阈值时，H9（退款金额与订单实付不匹配）必须
+    supported 并同时引用两条证据；⛔ 不要两侧取大/取小草率解释。H10（审核超时）在本案无权威读数，保持存疑。
+  auto_rules:
+  - hypothesis_id: H9
+    fact_key: return_amount
+    op: gt
+    value: 0.005
+    why: 退款金额与订单实付不一致（确定性交叉比对）
+    other_fact_key: pay_amount
+    state: supported
+    override_refuted: true
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H10
+    why: 本案审核环节读数不完整，H10 存疑（场景口径）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - inventory_consistency
+  task_groups: []
+  enabled: true
+- scenario_id: es_sync_failure
+  title: ES 同步失败积压
+  emitted_types:
+  - ES_SYNC_FAIL_PENDING
+  rule_refs:
+  - E1
+  aliases: []
+  required_domains:
+  - E
+  allowed_expansion_domains:
+  - A
+  hypothesis_ids:
+  - H22
+  - H2
+  evidence_requirements:
+  - kind: es_sync_fail_list
+    source: pms_es_sync_fail_log
+    query_window: event_window
+    correlation_keys:
+    - product_id
+    freshness: <=60s
+    required_for:
+    - H17
+    absence_policy: unknown
+  planning_constraints:
+  - 重放动作有批次上限与幂等键
+  forbidden_action_refs: []
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 E-1
+  review_status: approved
+  guidance: ''
+  auto_rules:
+  - hypothesis_id: H22
+    fact_key: status
+    op: eq
+    value: PENDING
+    why: 失败账存在 PENDING 行（ES 同步积压，确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules:
+  - hypothesis_id: H2
+    why: 本地回调事件流缺失不能证明「到达但被拒」（场景口径：存疑）
+    incident_title_contains: []
+  strict_hypotheses: []
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs:
+  - replay_es_sync_failure
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: order_idempotency_suspect
+  title: 下单幂等守卫疑似失效
+  emitted_types:
+  - ORDER_IDEMPOTENCY_SUSPECT
+  rule_refs:
+  - A7
+  aliases: []
+  required_domains:
+  - A
+  allowed_expansion_domains:
+  - B
+  hypothesis_ids:
+  - H24
+  evidence_requirements:
+  - kind: order_snapshot
+    source: oms_order
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H24
+    absence_policy: unknown
+  - kind: order_history
+    source: oms_order
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H24
+    absence_policy: unknown
+  planning_constraints:
+  - 幂等疑点是守卫失效面的只读告警；无修复口，⛔ 不产修复动作
+  forbidden_action_refs:
+  - reconcile_order_payment
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - docs/api/member-order.md §8.2
+  - P4-1
+  review_status: approved
+  guidance: 幂等疑点判定指引：order_snapshot + order_history 证实两单同会员同商品且下单间隔 ≤ 幂等 TTL（120s）⇒
+    H24 必须 supported 并引用两条证据；两单商品不同或间隔超窗 ⇒ 合法复购，H24 只能 unknown/refuted。本格只读告警：⛔ 不要产
+    recommended_action（守卫面修复归 Java 侧）。
+  auto_rules: []
+  force_unknown_rules: []
+  strict_hypotheses:
+  - H24
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: unshipped_over_sla
+  title: 发货超期（已付款待发货超 SLA）
+  emitted_types:
+  - UNSHIPPED_OVER_SLA
+  rule_refs:
+  - A8
+  aliases: []
+  required_domains:
+  - A
+  allowed_expansion_domains: []
+  hypothesis_ids:
+  - H25
+  evidence_requirements:
+  - kind: order_snapshot
+    source: oms_order
+    query_window: event_window
+    correlation_keys:
+    - order_id
+    freshness: <=60s
+    required_for:
+    - H25
+    absence_policy: unknown
+  planning_constraints:
+  - 发货超期是履约告警；通知面无通道（NEEDS-API），⛔ 不产修复动作
+  forbidden_action_refs:
+  - reconcile_order_payment
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 A-6
+  review_status: approved
+  guidance: 发货超期判定指引：order_snapshot 证实 status=1（待发货）且下单时间超发货 SLA⇒ H25 必须 supported
+    并引用该证据；快照显示状态已推进（已发货/已完成）⇒ H25 refuted。只读告警：⛔ 不要产 recommended_action。
+  auto_rules: []
+  force_unknown_rules: []
+  strict_hypotheses:
+  - H25
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: dlq_backlog
+  title: 死信队列积压
+  emitted_types:
+  - DLQ_BACKLOG
+  rule_refs:
+  - E3
+  aliases: []
+  required_domains:
+  - E
+  allowed_expansion_domains: []
+  hypothesis_ids:
+  - H26
+  evidence_requirements:
+  - kind: rabbitmq_queue
+    source: rabbitmq
+    query_window: event_window
+    correlation_keys:
+    - queue
+    freshness: <=60s
+    required_for:
+    - H26
+    absence_policy: unknown
+  planning_constraints:
+  - 死信积压是设计内兜底告警（消费面刻意缺席），⛔ 不产修复动作
+  forbidden_action_refs: []
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 原动作矩阵 08 C-3/E-2
+  review_status: approved
+  guidance: 死信积压判定指引：rabbitmq_queue 统计证实死信队列深度 >0 ⇒ H26 必须 supported 并引用该证据；深度 0 ⇒
+    refuted/unknown。积压本身是设计内状态（无消费者是刻意的，A-3 兜底之外的第二只眼）：⛔ 不要产 recommended_action，修复面
+    = 人工消费决策。
+  auto_rules: []
+  force_unknown_rules: []
+  strict_hypotheses:
+  - H26
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: http_5xx_rate_high
+  title: HTTP 5xx 率过高
+  emitted_types:
+  - HTTP_5XX_RATE_HIGH
+  rule_refs:
+  - M1
+  aliases: []
+  required_domains:
+  - E
+  allowed_expansion_domains: []
+  hypothesis_ids:
+  - H27
+  evidence_requirements:
+  - kind: metric_snapshot
+    source: ops_observation_snapshot
+    query_window: <=120s
+    correlation_keys:
+    - object_id
+    - process_started_at
+    freshness: <=120s
+    required_for:
+    - H27
+    absence_policy: unknown
+  planning_constraints:
+  - 只读指标告警；N=Δ(total)，N<20 为低流量证据不足，N=0 为零请求，N>=20 才进入 5xx 阈值判断
+  forbidden_action_refs: []
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 方案/检测面与告警治理/00-方案总览.md §7 C-P3
+  review_status: approved
+  guidance: HTTP 5xx 场景判定指引：metric_snapshot 必须带同一 process_started_at、非负的 total/server_errors
+    差分和 window_seconds<=120；N=Δ(total) 小于 20 时返回 low_traffic，N=0 时返回 zero_requests，两者都保持
+    unknown；N>=20 且 server_error_rate > 0.05 时 H27 supported。
+  auto_rules:
+  - hypothesis_id: H27
+    fact_key: server_error_rate
+    op: gt
+    value: 0.05
+    why: 窗口 5xx 率超过 5%（确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules: []
+  strict_hypotheses:
+  - H27
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: http_p99_high
+  title: HTTP p99 时延过高
+  emitted_types:
+  - HTTP_P99_HIGH
+  rule_refs:
+  - M2
+  aliases: []
+  required_domains:
+  - E
+  allowed_expansion_domains: []
+  hypothesis_ids:
+  - H28
+  evidence_requirements:
+  - kind: metric_snapshot
+    source: ops_observation_snapshot
+    query_window: <=120s
+    correlation_keys:
+    - object_id
+    - process_started_at
+    freshness: <=120s
+    required_for:
+    - H28
+    absence_policy: unknown
+  planning_constraints:
+  - 只读指标告警；N=Δ(histogram_samples)，N<20 为低流量证据不足，N=0 为零请求，N>=20 才计算窗口 p99
+  forbidden_action_refs: []
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 方案/检测面与告警治理/00-方案总览.md §7 C-P3
+  review_status: approved
+  guidance: HTTP p99 场景判定指引：只有同一进程、两次快照均新鲜、无 http.percentile_partial、N=histogram_samples
+    增量>=20，且有限桶增量非负时才计算 p99；N<20 返回 low_traffic，N=0 返回 zero_requests，两者都保持 unknown；window_p99_ms
+    > 1000 时 H28 supported。
+  auto_rules:
+  - hypothesis_id: H28
+    fact_key: window_p99_ms
+    op: gt
+    value: 1000.0
+    why: 窗口 p99 超过 1000ms（确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules: []
+  strict_hypotheses:
+  - H28
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: datasource_pool_exhausted
+  title: 数据库连接池耗尽
+  emitted_types:
+  - DATASOURCE_POOL_EXHAUSTED
+  rule_refs:
+  - M3
+  aliases: []
+  required_domains:
+  - E
+  allowed_expansion_domains: []
+  hypothesis_ids:
+  - H29
+  evidence_requirements:
+  - kind: metric_snapshot
+    source: ops_observation_snapshot
+    query_window: latest
+    correlation_keys:
+    - object_id
+    freshness: <=120s
+    required_for:
+    - H29
+    absence_policy: unknown
+  planning_constraints:
+  - 只读指标告警；连接池读数取最新瞬时值，不做差分，也不受 N=20 样本门槛影响
+  forbidden_action_refs: []
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 方案/检测面与告警治理/00-方案总览.md §7 C-P3
+  review_status: approved
+  guidance: 连接池场景判定指引：metric_snapshot 的 datasource.completeness=complete，且 pool_utilization
+    >= 0.9 或 pool_waiting > 0 时 H29 supported；快照超过 120 秒或数据源字段缺失时保持 unknown。
+  auto_rules:
+  - hypothesis_id: H29
+    fact_key: pool_utilization
+    op: ge
+    value: 0.9
+    why: 连接池使用率达到 90%（确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  - hypothesis_id: H29
+    fact_key: pool_waiting
+    op: gt
+    value: 0
+    why: 存在等待连接线程（确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules: []
+  strict_hypotheses:
+  - H29
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+- scenario_id: redis_memory_high
+  title: Redis 内存占用过高
+  emitted_types:
+  - REDIS_MEMORY_HIGH
+  rule_refs:
+  - M4
+  aliases: []
+  required_domains:
+  - E
+  allowed_expansion_domains: []
+  hypothesis_ids:
+  - H30
+  evidence_requirements:
+  - kind: metric_snapshot
+    source: ops_observation_snapshot
+    query_window: latest
+    correlation_keys:
+    - object_id
+    freshness: <=120s
+    required_for:
+    - H30
+    absence_policy: unknown
+  planning_constraints:
+  - 只读指标告警；Redis 内存读数取最新瞬时值，不做差分
+  forbidden_action_refs: []
+  unknown_policy: manual_classification
+  business_evidence_refs:
+  - 方案/Redis缓存防护/00-方案总览.md 第 5 节末 R-P8
+  review_status: approved
+  guidance: Redis 内存场景判定指引：metric_snapshot 的 redis.completeness=complete，且 redis_memory_utilization
+    > 0.7 时 H30 supported；快照超过 120 秒、maxmemory 未设置或 redis 字段缺失时保持 unknown。
+  auto_rules:
+  - hypothesis_id: H30
+    fact_key: redis_memory_utilization
+    op: gt
+    value: 0.7
+    why: Redis 内存使用占比超过 70%（确定性规则）
+    other_fact_key: null
+    state: supported
+    override_refuted: false
+    incident_title_contains: []
+  force_unknown_rules: []
+  strict_hypotheses:
+  - H30
+  repair_action_by_hypothesis: []
+  title_gated_repair_actions: []
+  planner_action_refs: []
+  playbooks:
+  - message_async
+  task_groups: []
+  enabled: true
+legacy_type_aliases:
+  CANCEL_MESSAGE_NOT_CONSUMED: TIMEOUT_UNPAID_NOT_CANCELLED
+unknown_evidence_requirements:
+- kind: order_snapshot
+  source: oms_order
+  query_window: event_window
+  correlation_keys:
+  - order_id
+  - order_sn
+  freshness: <=60s
+  required_for: []
+  absence_policy: unknown
+- kind: payment_facts
+  source: oms_order
+  query_window: event_window
+  correlation_keys:
+  - order_id
+  freshness: <=60s
+  required_for: []
+  absence_policy: unknown
+- kind: trade_events
+  source: ops_trade_event
+  query_window: event_window
+  correlation_keys:
+  - order_id
+  - order_sn
+  freshness: <=60s
+  required_for: []
+  absence_policy: unknown
+- kind: message_attempt
+  source: ops_message_attempt
+  query_window: event_window
+  correlation_keys:
+  - order_id
+  freshness: <=60s
+  required_for: []
+  absence_policy: unknown

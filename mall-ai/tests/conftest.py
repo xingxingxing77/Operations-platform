@@ -124,6 +124,11 @@ def build_app(monkeypatch):
         install_llm(monkeypatch, pieces=pieces, fail_at_start=fail_at_start, usage=usage)
         settings = make_settings()
         app_main.app.state.settings = settings
+        # AG-P2：与 lifespan 同形挂上当前注册表（测试走真数据文件；不写真实目录）
+        from app import ops_registry
+        loaded = ops_registry.load_registry()
+        app_main.app.state.ops_registry = loaded
+        ops_registry.set_current_registry(loaded)
         # 会员级请求限流：夹具不走 lifespan ⇒ 必须与生产同形装上（缺省 0 = 不限流，
         # 所以既有用例的行为逐字不变；要测限流的用例显式传 member_rpm=N）。
         app_main.app.state.member_limiter = MemberRateLimiter(

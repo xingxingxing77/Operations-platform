@@ -149,26 +149,61 @@ async def runbook_chunk(request: Request, chunk_id: str, version: str | None = N
 async def ops_scenario_registry(request: Request) -> JSONResponse:
     """L3 场景注册表（只读）：类型 → 场景 → 必派域/假设/证据/禁动作。
 
-    与诊断图消费的是同一份 `app/ops_scenarios.py`；`registry_version + digest` 供 run 绑版与对账。
+    AG-P2 起真源为 `document/ops/registry/`（当前进程加载结果 `app.state.ops_registry`）；
+    `registry_version + registry_digest` 供 run 绑版与对账；`registry_source` 标 primary/baseline/none。
+    无注册表降级态（source=none）返回 503 `OPS_REGISTRY_UNAVAILABLE`（不伪造选项）。
     ⛔ 不接受查询参数覆盖注册表（那等于让调用方改写"什么算必派域"）。
     """
     import dataclasses
 
     from app import ops_scenarios
+    from app.ops_registry import current_registry
 
     trace_id = uuid4().hex
     if not _internal_token_ok(request):
         return _unauthorized(trace_id)
+    loaded = getattr(request.app.state, "ops_registry", None)
+    if loaded is None:
+        loaded = current_registry()
+    if loaded is None or loaded.registry is None:
+        return JSONResponse(
+            status_code=503, headers={"X-Trace-Id": trace_id},
+            content={"code": 50301, "message": "注册表不可用",
+                     "data": {"reason": "OPS_REGISTRY_UNAVAILABLE",
+                              "registry_source": "none",
+                              "registry_degraded": True,
+                              "registry_degraded_reason": (loaded.degraded_reason
+                                                          if loaded is not None else None)}})
     scenarios = []
     for spec in ops_scenarios.SCENARIOS:
         doc = dataclasses.asdict(spec)
+        doc["name"] = next((row.title for row in
+                            (loaded.registry.scenarios if loaded and loaded.registry else [])
+                            if row.scenario_id == spec.scenario_id and row.title), None)
         doc["hypotheses"] = [dataclasses.asdict(h)
                              for h in ops_scenarios.hypotheses_for(spec.scenario_id)]
         scenarios.append(doc)
+    summary = dict(ops_scenarios.registry_summary())
+    summary.setdefault("registry_digest", loaded.registry.digest())
+    summary.setdefault("registry_version", loaded.registry.registry_version)
+    taxonomy_nodes = [
+        {"id": node.id, "name": node.name, "default_scenarios": list(node.default_scenarios),
+         "aliases_event_types": list(node.aliases_event_types)}
+        for node in loaded.registry.taxonomy_nodes
+    ]
+    evidence_kinds = [
+        {"id": kind.id, "name": kind.name, "family": kind.family}
+        for kind in loaded.registry.evidence_kinds
+    ]
     return JSONResponse(status_code=200, headers={"X-Trace-Id": trace_id},
                         content={"code": 200, "message": "OK", "data": {
-                            **ops_scenarios.registry_summary(),
+                            **summary,
                             "scenarios": scenarios,
+                            "taxonomy_nodes": taxonomy_nodes,
+                            "evidence_kinds": evidence_kinds,
+                            "registry_source": loaded.source,
+                            "registry_degraded": loaded.degraded,
+                            "registry_degraded_reason": loaded.degraded_reason,
                             "legacy_type_aliases": dict(ops_scenarios.LEGACY_TYPE_ALIASES),
                             "unknown_evidence_requirements": [
                                 dataclasses.asdict(e) for e in ops_scenarios.UNKNOWN_EVIDENCE_REQUIREMENTS],
