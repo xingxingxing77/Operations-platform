@@ -235,3 +235,25 @@ async def test_run_task_observation_truncates_rows():
     assert len(res["tool_results"][0]["data"]) == 20
     # 回喂的消息里截断后的 JSON 长度受控
     assert len(json.dumps(ex.calls[1], ensure_ascii=False, default=str)) < 3000
+
+
+async def test_run_investigator_task_entry_and_legacy_wrapper():
+    """新入口 `run_investigator_task` 按任务执行；旧 `run_investigator(domain,...)` 包装仍可用。"""
+    from app.agents import ops_investigators
+    sink = Sink()
+    ex = SeqExecutor([_final([101])])
+    task = _task()
+    res = await ops_investigators.run_investigator_task(
+        task, incident=_incident(), executor=ex, tools=_tools(sink),
+        index=lambda: {101: ops_state.EvidenceRef(id=101, incident_id=7, domain="B")},
+        incident_id=7)
+    assert res["ok"] is True and res["task_id"] == task.task_id
+    # 旧包装：域码构造的旧 TaskSpec 仍可跑通
+    old_task = ops_state.TaskSpec(task_id="a-investigation", domain="A", objective="核验订单",
+                                  tool_hints=[], allowed_tools=["db_readonly:payment_facts"])
+    ex2 = SeqExecutor([_final([101])])
+    res2 = await ops_investigators.run_investigator_task(
+        old_task, incident=_incident(), executor=ex2, tools=_tools(sink),
+        index=lambda: {101: ops_state.EvidenceRef(id=101, incident_id=7, domain="B")},
+        incident_id=7)
+    assert res2["ok"] is True and res2["result"].domain == "A"
