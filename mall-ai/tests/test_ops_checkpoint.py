@@ -86,8 +86,25 @@ async def test_resume_expired_run_takes_over_and_resumes(monkeypatch):
         return {"result": "DONE", "run_id": run_id}
 
     monkeypatch.setattr(ops_diagnose, "run_diagnosis", fake_run)
+
+    class _Saver:
+        """AG-P2：续跑前比对 checkpoint 里的场景 digest；这里给当前注册表 digest 走主路径。"""
+
+        async def aget_tuple(self, thread):
+            from app.ops_registry import current_registry
+            digest = current_registry().registry.digest()
+
+            class _Tuple:
+                checkpoint = {"channel_values": {
+                    "scenario": {"kind": "resolved", "registry_digest": digest}}}
+
+            return _Tuple()
+
+        async def adelete_thread(self, thread_id):
+            pass
+
     out = await ops_diagnose.resume_expired_run(
-        9, runtime=_Runtime(), checkpointer=object(), model_version="m")
+        9, runtime=_Runtime(), checkpointer=_Saver(), model_version="m")
     assert out["result"] == "DONE" and out["resumed"] is True
     assert calls["claim_fence"] == 5
     assert calls["checkpointer"] is not None

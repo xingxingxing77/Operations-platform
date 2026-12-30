@@ -911,9 +911,58 @@ async def resume_expired_run(run_id: int, *, runtime: DiagnosisRuntime, checkpoi
     if actual != 2:
         return {"result": "NOT_RECOVERED", "run_id": run_id, "code": "NOT_ACTIVE",
                 "status": actual, "reason": "夺权时实际状态已不是 RUNNING/CANCELLING"}
+    # AG-P2 §5.6：续跑前比对 checkpoint 里的场景 digest；不一致或缺失 ⇒ 不冒险续跑，
+    # 直接收口 FAILED(4) + terminal_reason=REGISTRY_CHANGED_OR_UNKNOWN（转人工重新发起）。
+    mismatch = await _checkpoint_registry_mismatch(checkpointer, run_id)
+    if mismatch is not None:
+        done = runtime.lifecycle(run_id=run_id, op=4, owner=runtime.worker_id,
+                                 lease_seconds=runtime.lease_seconds, expect_fence=fence,
+                                 final_status=4,
+                                 snapshot={"terminal_reason": "REGISTRY_CHANGED_OR_UNKNOWN",
+                                           "plan_generation_status": "SKIPPED",
+                                           "plan_generation_reason": "REGISTRY_CHANGED_OR_UNKNOWN"})
+        await discard_checkpoint(checkpointer, run_id)
+        return {"result": "RECOVERED", "run_id": run_id, "final_status": 4,
+                "reason": "REGISTRY_CHANGED_OR_UNKNOWN", "code": done.get("result_code")}
     result = await run_diagnosis(run_id, runtime=runtime, checkpointer=checkpointer,
                                  claim_fence=fence, **run_kwargs)
     return {**result, "resumed": True}
+
+
+async def _checkpoint_registry_mismatch(checkpointer, run_id: int) -> str | None:
+    """读 checkpoint 里的场景 digest 并与当前注册表比对；返回原因码（None = 可续跑）。
+
+    - 拿不到 checkpoint 状态或场景节点尚未写入 digest ⇒ `checkpoint_digest_missing`
+    - digest 不等于当前注册表 ⇒ `registry_digest_changed`
+    """
+    current_digest = None
+    try:
+        from app.ops_registry import current_registry
+        loaded = current_registry()
+        if loaded.registry is not None:
+            current_digest = loaded.registry.digest()
+    except Exception:  # noqa: BLE001 —— 当前注册表读不到 ⇒ 视为不一致
+        current_digest = None
+    if not current_digest:
+        return "registry_unavailable"
+    try:
+        thread = {"configurable": {"thread_id": f"ops-run-{run_id}"}}
+        checkpoint_tuple = await checkpointer.aget_tuple(thread)
+    except Exception:  # noqa: BLE001 —— 读 checkpoint 失败按不可续跑处理
+        return "checkpoint_unreadable"
+    if checkpoint_tuple is None:
+        return "checkpoint_missing"
+    checkpoint = getattr(checkpoint_tuple, "checkpoint", None)
+    if checkpoint is None and isinstance(checkpoint_tuple, (tuple, list)) and len(checkpoint_tuple) > 1:
+        checkpoint = checkpoint_tuple[1]
+    channel_values = (checkpoint or {}).get("channel_values") if isinstance(checkpoint, dict) else None
+    scenario = (channel_values or {}).get("scenario") if isinstance(channel_values, dict) else None
+    digest = scenario.get("registry_digest") if isinstance(scenario, dict) else None
+    if not digest:
+        return "checkpoint_digest_missing"
+    if digest != current_digest:
+        return "registry_digest_changed"
+    return None
 
 
 def checkpoint_path(settings) -> Path:

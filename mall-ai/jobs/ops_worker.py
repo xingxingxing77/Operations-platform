@@ -269,7 +269,15 @@ class DiagnosisWorker:
             recovery_results.append(await self._recover(run_id))
 
         claimed: int | None = None
-        if not self._stop.is_set() and len(self._active) < self._max_concurrent:
+        # AG-P2 §5.5：无注册表降级态不领新 run（queue_expired / recoverable 收尾照旧）
+        registry_unavailable = False
+        try:
+            from app.ops_registry import current_registry
+            registry_unavailable = current_registry().source == "none"
+        except Exception:  # noqa: BLE001 —— 注册表状态读不出时不阻断正常领取
+            registry_unavailable = False
+        if (not registry_unavailable and not self._stop.is_set()
+                and len(self._active) < self._max_concurrent):
             for run_id in candidates.claimable:
                 task = asyncio.create_task(self._run_claimed(run_id))
                 self._active.add(task)

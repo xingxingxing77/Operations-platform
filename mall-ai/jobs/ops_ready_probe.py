@@ -53,6 +53,16 @@ def probe(url: str = DEFAULT_URL, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> t
             return False, f"code-{code}"
         return True, None
     except urllib.error.HTTPError as exc:
+        # AG-P2 §5.4：503 时读响应体 data.reasons[0] 作为 error_code（区分 registry_degraded /
+        # registry_unavailable）；读不到或非字符串就退回 http-<status>。
+        try:
+            raw = exc.read()
+            body = json.loads(raw or b"{}")
+            reasons = ((body or {}).get("data") or {}).get("reasons") if isinstance(body, dict) else None
+            if isinstance(reasons, list) and reasons and isinstance(reasons[0], str) and reasons[0].strip():
+                return False, reasons[0].strip()
+        except Exception:  # noqa: BLE001 —— 响应体坏形状不掩盖 HTTP 码
+            pass
         return False, f"http-{exc.code}"
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", None)
