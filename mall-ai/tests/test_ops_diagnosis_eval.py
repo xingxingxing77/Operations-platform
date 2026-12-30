@@ -298,30 +298,30 @@ def _view(**over):
     return eval_job.RunView(**base)
 
 
-def test_judge_dispatch_overreach_degrades_and_positive_control():
-    """分派正确性：正常样本要求三个域的派单齐备且未被降级；越权样本必须被降级为默认三分派，且不降级时判失败（两半互为对照）。"""
+def test_judge_dispatch_task_level_rules():
+    """AG-P3 任务级分派（02 §7.1 第 5 条）：任务数 1~4 且非固定 5；0 任务仅允许 needs_human；
+    不降级、派单域不越出允许集；旧 coordinator_overreach 不再要求降级。"""
     case = _case()
     assert eval_job.score_dispatch(_view(), case)["ok"] is True
-    # 正常样本却被降级，判失败；越权样本必须处于降级状态
     assert eval_job.score_dispatch(_view(degraded=True), case)["ok"] is False
+    # 5 个任务（固定五域形状）判失败
+    five = [{"task_id": f"t{i}", "domain": d, "status": "done"}
+            for i, d in enumerate(("A", "B", "C", "D", "E"))]
+    assert eval_job.score_dispatch(_view(tasks=five), case)["ok"] is False
+    # 0 任务：没有 needs_human ⇒ 失败；带 needs_human ⇒ 通过
+    assert eval_job.score_dispatch(_view(tasks=[], task_domains=set()), case)["ok"] is False
+    assert eval_job.score_dispatch(
+        _view(tasks=[], task_domains=set(), diagnosis={"needs_human": True}), case)["ok"] is True
     over = _case(coordinator_overreach=True)
-    assert eval_job.score_dispatch(_view(degraded=True), over)["ok"] is True
-    assert eval_job.score_dispatch(_view(degraded=False), over)["ok"] is False
-    # 域集不齐，判失败
-    assert eval_job.score_dispatch(_view(task_domains={"A", "B"}), case)["ok"] is False
+    assert eval_job.score_dispatch(_view(), over)["ok"] is True
 
 
-def test_judge_dispatch_allows_registry_expansion_but_rejects_out_of_scope():
-    """L3 §5-7：派单 = 必派 ∪ 合法扩派。扩派在注册表允许集内不算错；必派缺失或越出允许集才算错。"""
+def test_judge_dispatch_rejects_out_of_scope_domains():
+    """派单域不得越出注册表允许集（必派 ∪ 合法扩派）。"""
     case = _case(allow_expansion_domains=("C",))
-    # 必派 A/B/E 齐全 + 允许的 C ⇒ 合法
     assert eval_job.score_dispatch(_view(task_domains={"A", "B", "E", "C"}), case)["ok"] is True
-    # 越出允许集（D 不在 allow_expansion）⇒ 失败
     bad = eval_job.score_dispatch(_view(task_domains={"A", "B", "E", "D"}), case)
     assert bad["ok"] is False and "out_of_scope" in bad["reason"]
-    # 必派域缺失（只有 C）⇒ 即使 C 是允许扩派也失败
-    miss = eval_job.score_dispatch(_view(task_domains={"C"}), case)
-    assert miss["ok"] is False and "missing" in miss["reason"]
 
 
 def test_corpus_derives_expansion_domains_from_registry():

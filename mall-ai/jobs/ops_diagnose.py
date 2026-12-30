@@ -108,11 +108,39 @@ class DiagnosisRuntime:
     adaptive_rounds: bool = False
     #: P2-2：单次工具调用墙钟上限（超时转失败信封）
     tool_timeout_seconds: float = 5.0
+    #: AG-P3 动态任务限额与分诊/协议配置（缺省即可运行；02 §8）
+    max_tasks_per_run: int = 4
+    max_task_steps: int = 4
+    max_step_tool_calls: int = 4
+    max_tool_calls_per_task: int = 12
+    max_observation_chars: int = 4000
+    max_playbook_chars: int = 2000
+    triage_llm_enabled: bool = False
+    tool_protocol: str = "json"
 
 
 #: llm.completed 事件里 promptDigest / responseDigest 的长度（sha256 前若干位，⛔ 存原文）
 _LLM_DIGEST_CHARS = 12
 
+
+
+
+def _current_graph_registry():
+    """当前已加载注册表（读不到返回 None → 图内走 registry_unavailable）。"""
+    try:
+        from app.ops_registry import current_registry
+        return current_registry().registry
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _prompt_version() -> str:
+    """提示词模板内容共享指纹（sha256 前 12 位）；写进 run 快照与 llm.completed。"""
+    try:
+        from app.prompts import ops as ops_prompts
+        return ops_prompts.prompt_version()
+    except Exception:  # noqa: BLE001 —— 旧快照/缺失时如实空串，不伪造
+        return ""
 
 def _llm_prompt_digest(messages: Any) -> str:
     """提示词摘要（只存短 digest，⛔ 落原始提示词正文）。"""
@@ -209,7 +237,8 @@ def _recorded_llm_executor(executor: Callable, *, run_id: int, writer: ops_event
                 str(context.get("stage") or ""), model_version,
                 prompt_tokens, completion_tokens, total_tokens, latency_ms, finish_reason,
                 costCny=cost_cny, pricingVersion=pricing_version, pricingReason=pricing_reason,
-                promptDigest=prompt_digest, responseDigest=response_digest)
+                promptDigest=prompt_digest, responseDigest=response_digest,
+                promptVersion=_prompt_version())
             try:
                 writer.append(event)
             except Exception:
@@ -461,6 +490,7 @@ def _directed_snapshot(*, domain: str, incident: dict, model_version: str,
         "hypotheses": [],
         "missing_evidence": missing,
         "model_version": model_version,
+        "prompt_version": _prompt_version(),
         "plan_generation_status": "SKIPPED",
         "plan_generation_reason": "DIRECTED_INVESTIGATION",
         "terminal_reason": (f"DIRECTED_INVESTIGATION_FAILED:{error}" if error else "DIRECTED_INVESTIGATION")[:191],
@@ -486,14 +516,22 @@ async def _run_directed_investigation(marker: dict, *, run: dict, run_id: int, r
         done = finish(4, snapshot)
         return {"result": "FAILED", "run_id": run_id, "code": done.get("result_code"),
                 "reason": "DIRECTED_INVALID_DOMAIN"}
+    # AG-P3：定向调查 = 该 legacy 域能力映射出的单个通用调查任务（只跑该域工具，不触发整套诊断）
+    registry = _current_graph_registry()
+    caps = sorted(registry.capabilities_by_legacy_domain(domain)) if registry is not None else []
     task = ops_state.TaskSpec(task_id=f"directed-{domain.lower()}-1", domain=domain,
-                              objective=f"{domain} 域定向调查（只补查本域证据）", tool_hints=[])
+                              kind="investigate", title=f"{domain} 域定向调查",
+                              objective=f"{domain} 域定向调查（只补查本域证据）",
+                              evidence_kinds=[], allowed_tools=caps, tool_hints=[])
     ops_diagnosis._emit(writer, ops_events.node_started(run_id, "directed_investigate"))
     ops_diagnosis._emit(writer, ops_events.agent_started(run_id, domain, "INVESTIGATOR", task.task_id))
     tools = runtime.tools_for(domain, evidence_sink=log.sink, incident=incident)
-    result = await ops_investigators.run_investigator(
-        domain, incident=incident, task=task, executor=executor, tools=tools,
-        index=log.index, incident_id=int(incident.get("id") or run.get("incident_id") or 0))
+    if caps:
+        tools = {name: call for name, call in tools.items() if name in set(caps)}
+    result = await ops_investigators.run_investigator_task(
+        task, incident=incident, executor=executor, tools=tools,
+        index=log.index, incident_id=int(incident.get("id") or run.get("incident_id") or 0),
+        system_prompt=__import__("app.prompts.ops", fromlist=["INVESTIGATOR_SYSTEM"]).INVESTIGATOR_SYSTEM)
     if lease_lost.is_set():
         return {"result": "LEASE_LOST", "run_id": run_id, "code": "LEASE_LOST"}
     tool_results = [row for row in (result.get("tool_results") or []) if isinstance(row, dict)]
@@ -705,7 +743,17 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
             deterministic_dispatch=getattr(runtime, "deterministic_dispatch", False),
             checkpointer=checkpointer, max_followup_rounds=max_rounds,
             adaptive_rounds=bool(getattr(runtime, "adaptive_rounds", False)),
-            tool_timeout_seconds=float(getattr(runtime, "tool_timeout_seconds", 5.0)))
+            tool_timeout_seconds=float(getattr(runtime, "tool_timeout_seconds", 5.0)),
+            registry=_current_graph_registry(),
+            triage_llm_enabled=bool(getattr(runtime, "triage_llm_enabled", False)),
+            max_tasks_per_run=int(getattr(runtime, "max_tasks_per_run", 4)),
+            max_task_steps=int(getattr(runtime, "max_task_steps", 4)),
+            max_step_tool_calls=int(getattr(runtime, "max_step_tool_calls", 4)),
+            max_tool_calls_per_task=int(getattr(runtime, "max_tool_calls_per_task", 12)),
+            max_observation_chars=int(getattr(runtime, "max_observation_chars", 4000)),
+            max_playbook_chars=int(getattr(runtime, "max_playbook_chars", 2000)),
+            tool_protocol=str(getattr(runtime, "tool_protocol", "json")),
+            output_budget=int(getattr(runtime, "max_output_tokens", 4000)))
         # L2b 图闸：默认轮次沿用可被测试替换的常量（既有图限测试靠它把上限压到 4）；
         # 配置过非默认轮次时按真实拓扑推导（见 ops_diagnosis.graph_recursion_limit）。
         # ⛔ 依赖 LangGraph 默认值 25——那允许超出最长合法路径的步数，闸就没有牙了
@@ -797,6 +845,7 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
                 "hypotheses": final.get("hypotheses") or [],
                 "missing_evidence": diagnosis.get("missing_evidence") or [],
                 "model_version": model_version,
+                "prompt_version": _prompt_version(),
                 "plan_generation_status": draft_status.get("status", "NOT_ATTEMPTED"),
                 "plan_generation_reason": draft_status.get("reason")}
     if lease_lost.is_set():   # 起草后失租：⛔ 拿旧 fence 收口；已写草稿留给恢复/人工核账
@@ -1429,9 +1478,17 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         trace_link_writer=trace_link_writer,
         deterministic_dispatch=settings.ops_diag_deterministic_dispatch,
         load_evidence=load_evidence, load_events=load_events,
-        max_followup_rounds=getattr(settings, "ops_diag_max_followup_rounds", 3),
+        max_followup_rounds=getattr(settings, "ops_diag_max_followup_rounds", 1),
         adaptive_rounds=getattr(settings, "ops_diag_adaptive_rounds", False),
-        tool_timeout_seconds=getattr(settings, "ops_diag_tool_timeout_seconds", 5.0))
+        tool_timeout_seconds=getattr(settings, "ops_diag_tool_timeout_seconds", 5.0),
+        max_tasks_per_run=getattr(settings, "ops_diag_max_tasks_per_run", 4),
+        max_task_steps=getattr(settings, "ops_diag_max_task_steps", 4),
+        max_step_tool_calls=getattr(settings, "ops_diag_max_step_tool_calls", 4),
+        max_tool_calls_per_task=getattr(settings, "ops_diag_max_tool_calls_per_task", 12),
+        max_observation_chars=getattr(settings, "ops_diag_max_observation_chars", 4000),
+        max_playbook_chars=getattr(settings, "ops_diag_max_playbook_chars", 2000),
+        triage_llm_enabled=getattr(settings, "ops_diag_triage_llm_enabled", False),
+        tool_protocol=getattr(settings, "ops_diag_tool_protocol", "json"))
 
 
 def _reader_query(cfg: db_ops.DbConfig, sql: str, params: dict) -> list:
@@ -1467,7 +1524,7 @@ def main(argv: list[str] | None = None) -> int:
 
         async def _amain_resume() -> dict:
             async with product_lifespan(product_app):
-                llm = product_app.state.llm_no_retry
+                llm = getattr(product_app.state, "llm_ops", product_app.state.llm_no_retry)
                 async with open_checkpointer(settings) as saver:
                     return await resume_expired_run(
                         args.run_id, runtime=runtime, checkpointer=saver,
@@ -1489,7 +1546,7 @@ def main(argv: list[str] | None = None) -> int:
         async def _amain() -> dict:
             async with product_lifespan(product_app):
                 # ops 专用：关闭 SDK 隐式重试（max_retries=0），并把输出上限透传到真实请求
-                llm = product_app.state.llm_no_retry
+                llm = getattr(product_app.state, "llm_ops", product_app.state.llm_no_retry)
                 async with open_checkpointer(settings) as saver:
                     return await run_diagnosis(
                         args.run_id, runtime=runtime, trace_settings=settings,

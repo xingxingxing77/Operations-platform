@@ -215,8 +215,19 @@ class Settings:
     ops_diag_max_model_call_concurrency: int = 2
     # P3 降费：场景已解析 ⇒ 初始轮按注册表必派域派单（可配 false 回到模型协调器）
     ops_diag_deterministic_dispatch: bool = True
-    # P2-2：补查轮次上限（默认 3；无进展/同缺口不空转由图内停止线兜底）
-    ops_diag_max_followup_rounds: int = 3
+    # AG-P3：补查轮次上限默认 1（与代码常量 MAX_FOLLOWUP_ROUNDS 同默认，02 §0.4）
+    ops_diag_max_followup_rounds: int = 1
+    # AG-P3 动态任务限额（02 §8）
+    ops_diag_max_tasks_per_run: int = 4
+    ops_diag_max_task_steps: int = 4
+    ops_diag_max_step_tool_calls: int = 4
+    ops_diag_max_tool_calls_per_task: int = 12
+    ops_diag_max_observation_chars: int = 4000
+    ops_diag_max_playbook_chars: int = 2000
+    ops_diag_triage_llm_enabled: bool = False
+    ops_diag_tool_protocol: str = "json"
+    # AG-P3：诊断路径采样温度默认固定 0（可配置覆盖；其它旁路生成不动）
+    ops_diag_temperature: float = 0.0
     # R4d：自适应轮次（先 1 轮，仍有 unknown/缺口才升到 max_followup_rounds）
     ops_diag_adaptive_rounds: bool = False
     #: P2-2：单次工具调用墙钟上限（超时转失败信封，不中断其它域）
@@ -409,7 +420,25 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
             tree, "mall.ops.diagnosis.deterministic-dispatch") or "true").strip().lower()
             in ("1", "true", "yes", "on"),
         ops_diag_max_followup_rounds=max(1, _int_or(
-            tree, "mall.ops.diagnosis.max-followup-rounds", 3)),
+            tree, "mall.ops.diagnosis.max-followup-rounds", 1)),
+        ops_diag_max_tasks_per_run=max(1, _int_or(
+            tree, "mall.ops.diagnosis.max-tasks-per-run", 4)),
+        ops_diag_max_task_steps=max(1, _int_or(
+            tree, "mall.ops.diagnosis.max-task-steps", 4)),
+        ops_diag_max_step_tool_calls=max(1, _int_or(
+            tree, "mall.ops.diagnosis.max-step-tool-calls", 4)),
+        ops_diag_max_tool_calls_per_task=max(1, _int_or(
+            tree, "mall.ops.diagnosis.max-tool-calls-per-task", 12)),
+        ops_diag_max_observation_chars=max(100, _int_or(
+            tree, "mall.ops.diagnosis.max-observation-chars", 4000)),
+        ops_diag_max_playbook_chars=max(100, _int_or(
+            tree, "mall.ops.diagnosis.max-playbook-chars", 2000)),
+        ops_diag_triage_llm_enabled=(_optional(
+            tree, "mall.ops.diagnosis.triage-llm-enabled") or "false").strip().lower()
+            in ("1", "true", "yes", "on"),
+        ops_diag_tool_protocol=(_optional(
+            tree, "mall.ops.diagnosis.tool-protocol") or "json").strip().lower(),
+        ops_diag_temperature=_float_or(tree, "mall.ops.diagnosis.temperature", 0.0),
         ops_diag_adaptive_rounds=(_optional(
             tree, "mall.ops.diagnosis.adaptive-rounds") or "false").strip().lower()
             in ("1", "true", "yes", "on"),

@@ -136,6 +136,9 @@ async def lifespan(app: FastAPI):
     # 思考型模型的推理 token 吃光 1200 上限（真机三轮冒烟 3/4 发 finish=length）；关思考后正文完整。
     app.state.llm_no_retry = LlmStream(settings, max_retries=0,
                                        temperature=settings.llm_temperature)
+    # AG-P3：诊断路径采样温度默认固定 0（可配置 ops_diag_temperature 覆盖）；其它旁路生成不动
+    app.state.llm_ops = LlmStream(settings, max_retries=0,
+                                  temperature=getattr(settings, "ops_diag_temperature", 0.0))
     # 洞察与评价分析的生成器：两个闸（单发 token 上限、单次等待上限）都从配置读，
     # 缺省分别是 800 token / 8 秒（洞察）和 800 token / 12 秒（评价分析）。
     # 800 这一档来自端到端实测：设成 200 时思考型模型的推理会占满额度，表现为静默返回空内容。

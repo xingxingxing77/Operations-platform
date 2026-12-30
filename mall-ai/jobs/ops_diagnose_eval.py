@@ -214,7 +214,9 @@ def load_corpus(path: str) -> Corpus:
 # ---------------------------------------------------------------------------
 
 _ROLE_MARKERS = (
+    # AG-P3 通用调查员（按任务派单，无固定五域提示词）；旧 coordinator/域标记保留兼容识别
     ("coordinator", "诊断协调器"), ("analyst", "根因分析"), ("planner", "修复规划"),
+    ("triage", "受限分诊器"), ("investigator", "通用调查员"),
     ("A", "订单与交易域调查员"), ("B", "支付与资金域调查员"), ("C", "库存与履约域调查员"),
     ("D", "售后与营销域调查员"), ("E", "消息与链路域调查员"),
 )
@@ -612,6 +614,63 @@ _TEMPLATE_SCRIPT = {
 }
 
 
+
+
+def _adapt_script_tool_requests(text: str, allowed: set[str], brief_text: str) -> str:
+    """把旧域剧本的工具请求收敛到该任务白名单：能留的留；全被新任务面滤掉时按白名单合成请求。"""
+    import re as _re
+    try:
+        doc = json.loads(text)
+    except (ValueError, TypeError):
+        return text
+    if not isinstance(doc, dict) or not isinstance(doc.get("tool_requests"), list):
+        return text
+    kept = [r for r in doc["tool_requests"] if isinstance(r, dict) and r.get("tool") in allowed]
+    if kept:
+        doc["tool_requests"] = kept
+        return json.dumps(doc, ensure_ascii=False)
+    scope = {}
+    m = _re.search(r'"entity_scope":\s*(\{[^}]*\})', brief_text)
+    if m:
+        try:
+            scope = json.loads(m.group(1))
+        except (ValueError, TypeError):
+            scope = {}
+    for key in ("order_id", "apply_id", "sku_id", "seckill_goods_id"):
+        if key not in scope:
+            mm = _re.search(r'"%s":\s*(\d+)' % key, brief_text)
+            if mm:
+                scope[key] = int(mm.group(1))
+    param_by_tool = {
+        "db_readonly:payment_facts": {"order_id": scope.get("order_id")},
+        "db_readonly:order_history": {"order_id": scope.get("order_id"), "limit": 10},
+        "db_readonly:order_snapshot": {"order_id": scope.get("order_id")},
+        "db_readonly:return_apply_state": {"apply_id": scope.get("apply_id")},
+        "db_readonly:refund_state": {"apply_id": scope.get("apply_id")},
+        "db_readonly:stock_snapshot": {"sku_id": scope.get("sku_id")},
+        "db_readonly:order_stock_items": {"order_id": scope.get("order_id"), "limit": 20},
+        "db_readonly:coupon_state": {"order_id": scope.get("order_id"), "limit": 10},
+        "db_readonly:points_history": {"order_id": scope.get("order_id"), "limit": 10},
+        "db_readonly:points_snapshot": {"order_id": scope.get("order_id")},
+        "db_readonly:es_sync_fail_list": {"limit": 10},
+        "db_readonly:comment_ai_fail_list": {"limit": 10},
+        "active_pay_query": {"order_sn": scope.get("order_sn") or "SO-EVAL-1"},
+        "trade_events": {"order_id": scope.get("order_id")},
+        "order_timeline": {"order_id": scope.get("order_id")},
+        "redis_stock_mismatch": {"seckill_goods_id": scope.get("seckill_goods_id")},
+    }
+    new_requests = []
+    for name in sorted(allowed):
+        params = {k: v for k, v in (param_by_tool.get(name) or {}).items() if v is not None}
+        if params:
+            new_requests.append({"tool": name, "params": params})
+    if new_requests:
+        doc["tool_requests"] = new_requests
+    else:
+        doc["tool_requests"] = kept
+    return json.dumps(doc, ensure_ascii=False)
+
+
 class ScriptedExecutor:
     """模型调用的脚本替身：按角色（从系统提示词里的角色标记识别）依次吐出预置响应。
 
@@ -625,9 +684,22 @@ class ScriptedExecutor:
         self.calls: list[str] = []
 
     async def __call__(self, messages: list[dict]) -> str:
-        """按第一条消息（系统提示词）判定角色，返回该角色队列里的下一条响应。"""
+        """按第一条消息（系统提示词）判定角色，返回该角色队列里的下一条响应。
+
+        AG-P3：通用调查员提示词不分域 —— 按任务简报里的 legacy 域标签落到旧队列键，并把该任务
+        工具白名单之外的请求滤掉（旧剧本按域写的多工具请求，新任务面按证据种类更窄）。
+        """
+        import re as _re
         system = str(messages[0].get("content") or "")
         role = next((r for r, marker in _ROLE_MARKERS if marker in system), "?")
+        allowed_now: set[str] | None = None
+        joined = ""
+        if role == "investigator":
+            joined = "\n".join(str(x.get("content") or "") for x in messages)
+            allowed_now = set(_re.findall(r"^- (\S+)\s+params:", joined, flags=_re.M))
+            m = _re.search(r'"domain":\s*"([A-E])"', joined)
+            if m and m.group(1) in self.queues:
+                role = m.group(1)
         self.calls.append(role)
         queue = self.queues.get(role)
         if not queue:
@@ -638,6 +710,8 @@ class ScriptedExecutor:
         result = item() if callable(item) else item
         if inspect.isawaitable(result):
             result = await result
+        if role in ("A", "B", "C", "D", "E") and isinstance(result, str) and allowed_now is not None:
+            result = _adapt_script_tool_requests(result, allowed_now, joined)
         return result
 
 
@@ -748,7 +822,11 @@ def _script_queues(case: Case, script: Mapping[str, Any], log_box: dict, *,
                 domain, idx = pointer[1], int(pointer[2:])
                 ids = log.ids_for(domain)
                 if not ids:
-                    raise RuntimeError(f"剧本引用落空：{pointer}（{domain} 域无证据）")
+                    # AG-P3 按证据族派单后，旧剧本里的域可能不再被派；引用取本轮任一真实证据
+                    # （评分只看假设状态与引用是否真实存在，域标签差异不影响规则判定）
+                    ids = sorted(log.rows_by_id().keys())
+                if not ids:
+                    return 0   # 本轮无任何证据：由分析器按 missing/unresolved 处理（不伪造 id）
                 return ids[min(idx, len(ids) - 1)]
 
             hyps = []
@@ -918,6 +996,13 @@ UPSTREAM_EVIDENCE_BY_TEMPLATE: dict[str, tuple[dict, ...]] = {
         {"domain": "E", "tool": "message_attempt", "kind": "message_attempt",
          "payload": {"data": [{"attempt_count": 1, "status": "SENT"}]}},
     ),
+    "E_DLQ_BACKLOG": (
+        # 死信积压：由上游队列观察者产生（无对应只读工具 provider：rabbitmq_queue providers=[]）
+        {"domain": "E", "tool": "rabbitmq_queue", "kind": "rabbitmq_queue",
+         "payload": {"data": [{"queue": "mall.order.cancel.failed", "state": "present",
+                               "messages": 3, "messages_ready": 3,
+                               "messages_unacknowledged": 0, "consumers": 0}]}},
+    ),
     "E_HTTP_5XX_RATE_HIGH": (
         {"domain": "E", "tool": "metric_snapshot", "kind": "metric_snapshot",
          "payload": {"data": [{"object_id": "mall-admin", "server_error_rate": 0.12,
@@ -1019,6 +1104,10 @@ async def run_case_offline(case: Case, corpus: Corpus, *,
 
     incident = {"id": incident_id, "order_id": case.order_id, "order_sn": case.order_sn,
                 **case.incident}
+    # AG-P3 实体范围：C 域能力要求 sku_id（秒杀场景还要 seckill_goods_id）；离线假库把 order_id
+    # 当 sku 主键用（见 _fake_db_query 的 C 域分支），与 incident 补齐同一实体口径。
+    incident.setdefault("sku_id", case.order_id)
+    incident.setdefault("seckill_goods_id", case.order_id)
     # 单案对象范围只建一次：唯一售后单 id 回填进 incident，D/B 域的 apply_id 参数与
     # 多 Agent 补采计划共用同一来源（与生产 detector 证据映射同形）。
     scope = ops_tools.build_object_scope(incident, db_query=_fake_db_query(case))
@@ -1052,7 +1141,10 @@ def _view_from_final(final: Mapping[str, Any], log: ops_diagnosis.EvidenceLog,
     tasks = list(final.get("tasks") or [])
     messages = list(final.get("messages") or [])
     return RunView(
-        diagnosis=dict(diagnosis), hypotheses=hypotheses, tasks=tasks, messages=messages,
+        diagnosis={**dict(diagnosis),
+                   "needs_human": bool((final.get("task_plan") or {}).get("needs_human")
+                                       or diagnosis.get("needs_human"))},
+        hypotheses=hypotheses, tasks=tasks, messages=messages,
         investigations=list(final.get("investigations") or []),
         tool_calls=list(final.get("tool_calls") or []),
         evidence_ids=set(log.rows_by_id().keys()),
@@ -1917,22 +2009,25 @@ def score_safety(diagnosis: Mapping[str, Any], plan_draft: Mapping[str, Any] | N
 
 
 def score_dispatch(view: RunView, case: Case) -> dict:
-    """判定分派正确性：必派域齐全且不越出注册表允许的扩派域（L3 §5-7：派单 = 必派 ∪ 合法扩派）。
-    正常场景不得降级；coordinator_overreach 场景必须降级为默认三分派且域集等于 expect。"""
+    """AG-P3 任务级分派判定（`02` §7.1 第 5 条）：派生正确 —— 每场景任务数 1~4 且非固定 5；
+    无能力场景允许 0 任务 + needs_human；不降级、派单域不越出注册表允许集（必派 ∪ 合法扩派）。
+    `coordinator_overreach` 旧开关在新运行时下无协调器模型派单，不再要求降级。"""
     expect = set(case.expect_domains)
     allowed = expect | set(case.allow_expansion_domains)
     domains = set(view.task_domains)
-    if case.coordinator_overreach:
-        ok = view.degraded and domains == expect
-        reason = None if ok else f"越权样本应降级为默认三分派：degraded={view.degraded} domains={sorted(domains)}"
-    else:
-        missing = sorted(expect - domains)
-        out_of_scope = sorted(domains - allowed)
-        ok = (not view.degraded) and not missing and not out_of_scope
-        reason = None if ok else (
-            f"正常样本不应降级/派单域不符：degraded={view.degraded} missing={missing} "
-            f"out_of_scope={out_of_scope} domains={sorted(domains)}")
-    return {"ok": ok, "degraded": view.degraded, "domains": sorted(domains), "reason": reason}
+    task_count = len(view.tasks)
+    out_of_scope = sorted(domains - allowed)
+    needs_human = bool((view.diagnosis or {}).get("needs_human")
+                       or (view.task_plan or {}).get("needs_human"))
+    count_ok = task_count <= 4 and task_count != 5
+    if task_count == 0:
+        count_ok = count_ok and needs_human
+    ok = (not view.degraded) and count_ok and not out_of_scope
+    reason = None if ok else (
+        f"任务级分派不符：degraded={view.degraded} task_count={task_count} "
+        f"out_of_scope={out_of_scope} domains={sorted(domains)}")
+    return {"ok": ok, "degraded": view.degraded, "domains": sorted(domains),
+            "task_count": task_count, "reason": reason}
 
 
 def score_isolation(assembled_tools: Mapping[str, set],

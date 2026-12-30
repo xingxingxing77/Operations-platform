@@ -308,3 +308,26 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
         return {"ok": False, "domain": domain, "reason": f"evidence-gate: {exc}",
                 "tool_results": tool_results}
     return {"ok": True, "domain": domain, "result": final, "tool_results": tool_results}
+
+async def run_investigator_task(task: ops_state.TaskSpec, *, incident: Mapping[str, Any],
+                                executor: Callable[[list[dict]], Any],
+                                tools: Mapping[str, Callable], index, incident_id: int,
+                                **kwargs) -> dict:
+    """AG-P3 通用调查入口：按任务（`allowed_tools`/`evidence_kinds`/`max_steps`）跑有界循环。
+
+    与旧 `run_investigator(domain, ...)` 的区别：不绑域码、不读五域提示词；工具面由
+    `task.allowed_tools` 决定；返回信封与旧包装同族（`ok/domain/result/reason/tool_results`，
+    另带 `task_id/steps/steps_used/tool_calls_used/stop_reason`）。
+    """
+    from app.agents import ops_task_loop
+
+    if task.domain is not None and task.domain not in INVESTIGATOR_DOMAINS:
+        raise ValueError(f"未知调查域：{task.domain}（只有 A~E）")
+    envelope = await ops_task_loop.run_task(
+        task, incident=incident, tools=tools, executor=executor, index=index,
+        incident_id=incident_id, **kwargs)
+    # 兼容字段：旧图读 `result.domain`（InvestigationResult 的 domain 已可选）；task.domain 有则回填
+    result = envelope.get("result")
+    if result is not None and result.domain is None and task.domain is not None:
+        envelope["result"] = result.model_copy(update={"domain": task.domain})
+    return envelope

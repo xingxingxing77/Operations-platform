@@ -335,7 +335,7 @@ async def test_structured_round_passes_via_product_chains(clean_ledger):
     assert all(r.ok for r in report.results)
     snap = clean_ledger.snapshot()
     assert snap["text2sql"]["calls"] == 2 and snap["comment_analysis"]["calls"] == 2
-    assert snap["ops_coordinator"]["calls"] == 3   # 2026-11-01 批⑦起语料含协调器 3 案
+    assert snap["ops_coordinator"]["calls"] == 0   # AG-P3：场景命中分诊/派生零模型调用
     assert snap["judge"]["calls"] == 0          # 结构化段不走裁判，也不记进 judge 档
 
 
@@ -391,9 +391,9 @@ def test_ops_coordinator_checker_has_teeth():
     ok, why = check_ops_coordinator(case, "")
     assert ok is False and "产物为空" in why
 
-    # ② 合法 JSON 但 tasks 为空 ⇒ 分派校验降级
+    # ② 合法 JSON 但 tasks 为空 ⇒ 任务数口径不过
     ok, why = check_ops_coordinator(case, '{"tasks":[],"rationale":"空"}')
-    assert ok is False and "降级" in why
+    assert ok is False and "任务数" in why
 
     # ③ 域越出注册集：解析层 TaskPlan 的域枚举就拒了（到不了分派校验），两种拒绝口径都算红
     bad_domain = good.replace('"domain":"E"', '"domain":"X"')

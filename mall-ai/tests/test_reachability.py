@@ -48,6 +48,10 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 # 登记（2026-10-15，MallOps 线）：诊断图装配（load→coordinate→Send→analyze→plan_draft），
 #    同上欠接线；随作业装配与 routes_ops 接线一起进入 import 图。
     'app.agents.ops_diagnosis': ('批MO-M5', '诊断图装配（load→coordinate→Send→analyze→plan_draft）：M5d 装配、M7 接线后删'),
+# 登记（2026-12-30，AG-P3）：通用调查员有界循环与确定性校验节点——只由诊断图（上面这枚）引用，
+#    随诊断接线一起进图；接线完成后与 ops_diagnosis 一并删。
+    'app.agents.ops_task_loop': ('批AG-P3', '通用调查员有界循环：只由 ops_investigators/ops_diagnosis 引用，随诊断接线后删'),
+    'app.agents.ops_verify': ('批AG-P3', '确定性校验节点：只由 ops_diagnosis 引用，随诊断接线后删'),
 # 登记（2026-11-02，MallOps P3）：按域证据采集计划由诊断图/单图臂共用；
 #    它只经上面两枚诊断模块被引用，因此随诊断接线一起进图。
     'app.ops_evidence_plan': ('批MO-M5', '按域证据采集计划（单图臂/多 Agent 补采共用）：随诊断图接线后删'),
