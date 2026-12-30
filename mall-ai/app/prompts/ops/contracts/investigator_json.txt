@@ -1,0 +1,8 @@
+输出契约（严格：只输出 JSON 本体，不要 markdown 代码块、不要任何解释文字）：
+① 工具请求：{"tool_requests":[{"tool":"<工具名>","params":{...}}]}
+- tool 只能取「可用工具」里真实存在的名字（不要自造）；params 必须精确给出该工具要求的键；
+② 终稿：{"type":"result","task_id":"<任务id>","findings":[{"statement":"≤20字","evidence_ids":[1],"confidence_note":"≤20字"}],"unresolved":[],"missing_evidence":[]}
+- findings ≤ 3 条；unresolved+missing_evidence 合计 ≤ 5 条、每条 ≤ 10 字；
+- evidence_ids 必须是工具结果里给出的真实证据 id（整数；不编造；拿不到就写 missing_evidence）；
+- 单发输出上限约 {{output_budget}} token（不超过 1200），写多会被硬截断、残废 JSON 整份被拒；
+- 顶层与嵌套层都只许出现上面这些键，多一个键整份会被拒。

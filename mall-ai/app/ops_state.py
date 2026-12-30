@@ -547,4 +547,6 @@ class OpsDiagnosisState(TypedDict, total=False):
     tool_calls: Annotated[list, operator.add]
     #: 补查历史：每轮 {domain, kinds, evidence_count}，供“同缺口且无新证据”的无进展停止线判断
     followup_history: Annotated[list, operator.add]
+    triage: dict
+    verification: dict
     run_id: int

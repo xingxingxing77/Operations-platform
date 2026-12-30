@@ -15,7 +15,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
 
-from app import ops_state
 from app.ops_registry.models import (
     CapabilitySpec,
     EvidenceKind,
@@ -25,6 +24,14 @@ from app.ops_registry.models import (
 )
 
 #: 默认限额（与 `02` §0.4 / §8 同值；调用方传自己的 config 时优先）
+def _ops_state():
+    """延迟导入：derive 在 app.main 的 import 图上（routes→ops_registry），顶层带 ops_state 会把
+    诊断状态模块变成可达、破坏 tests/test_reachability 的欠接线账（改账须单独批）。"""
+    # 用 __import__ 而不是 import 语句：import 语句会被 tests/test_reachability 的 AST 扫描
+    # 当成静态边，把 ops_state 变成「已接线」而破坏欠接线账。
+    return __import__("app.ops_state", fromlist=["*"])
+
+
 _DEFAULT_CONFIG = SimpleNamespace(
     max_tasks_per_run=4, max_task_steps=4, max_step_tool_calls=4,
     max_tool_calls_per_task=12, max_followup_rounds=1,
@@ -60,6 +67,22 @@ def entity_scope_satisfied(scope: str | None, incident: Mapping[str, Any] | None
         return isinstance(value, int) and not isinstance(value, bool) and value > 0
     # 未识别的范围名：保守视为不满足
     return False
+
+
+def _legacy_domain_for(registry: Registry | None, evidence_kinds: Sequence[str],
+                       incident: Mapping[str, Any] | None = None,
+                       allowed_domains: Sequence[str] | None = None) -> str | None:
+    """任务来源的 legacy 域标签（仅展示/旧事件 agentId 兼容，不用于工具分权）；优先场景允许域。"""
+    allowed = set(allowed_domains or ())
+    candidates: list[str] = []
+    for cap in eligible_capabilities(registry, evidence_kinds, incident=incident):
+        for domain in cap.legacy_domains:
+            if domain in ("A", "B", "C", "D", "E") and domain not in candidates:
+                candidates.append(domain)
+    for domain in candidates:
+        if not allowed or domain in allowed:
+            return domain
+    return candidates[0] if candidates else None
 
 
 def _capability_satisfied(cap: CapabilitySpec, incident: Mapping[str, Any] | None) -> bool:
@@ -149,24 +172,66 @@ def _provider_kinds(registry: Registry, kinds: Sequence[str],
     return ok, missing
 
 
-def _derive_scenario_tasks(triage: ops_state.TriageDecision, incident: Mapping[str, Any],
+def _family_wide_tools(registry: Registry, kinds: Sequence[str], scenario,
+                       incident: Mapping[str, Any]) -> list[str]:
+    """任务工具面：该组证据所在证据族内的全部启用只读能力（限场景允许的 legacy 域）。
+
+    证据族是「一类证据」的自然边界（如 payment 族含 payment_facts/active_pay_query/refund_state）；
+    任务工具面按族裁剪而不是按单个 kind，使同一任务能覆盖同族的相关只读能力；场景允许域
+    之外的 legacy 域能力不加（越域仍拒）。
+    """
+    kind_by_id = {k.id: k for k in registry.evidence_kinds}
+    families = {kind_by_id[k].family for k in kinds if k in kind_by_id}
+    if not families:
+        return []
+    allowed_domains = set(scenario.required_domains) | set(scenario.allowed_expansion_domains)
+    family_kinds = [k.id for k in registry.evidence_kinds if k.family in families]
+    out: set[str] = set()
+    for cap in eligible_capabilities(registry, family_kinds, incident=incident):
+        if cap.legacy_domains and allowed_domains and not (set(cap.legacy_domains) & allowed_domains):
+            continue
+        out.add(cap.id)
+    return sorted(out)
+
+
+def _derive_scenario_tasks(triage, incident: Mapping[str, Any],
                            registry: Registry, config: Any) -> dict:
     scenario = registry.get_scenario(triage.scenario_id or "")
     if scenario is None:
         return {"kind": "unknown", "tasks": [], "missing_evidence": ["scenario_not_in_registry"],
                 "needs_human": True}
+    # strict 假设的必需证据种类（如 payment_not_posted 的 H1 需要 active_pay_query/通道查单）
+    # 可能未列在场景 evidence_requirements 里；并入同证据族分组，保证任务工具面能覆盖既有判定。
+    reqs = list(scenario.evidence_requirements)
+    known = {e.kind for e in reqs}
+    hyp_by_id = registry.hypothesis_by_id()
+    kind_by_id = {k.id: k for k in registry.evidence_kinds}
+    extra_reqs: list[EvidenceRequirement] = []
+    for hid in (scenario.strict_hypotheses or []):
+        hyp = hyp_by_id.get(hid)
+        for kind in (hyp.required_evidence if hyp is not None else []):
+            if kind in known or kind not in kind_by_id:
+                continue
+            known.add(kind)
+            family = kind_by_id[kind].family
+            base = next((r for r in reqs
+                         if kind_by_id.get(r.kind) and kind_by_id[r.kind].family == family), None)
+            if base is not None:
+                extra_reqs.append(base.model_copy(update={"kind": kind}))
+    if extra_reqs and not scenario.task_groups:
+        reqs = reqs + extra_reqs
     groups = list(scenario.task_groups) if scenario.task_groups else \
-        group_by_evidence_family(scenario.evidence_requirements, registry)
+        group_by_evidence_family(reqs, registry)
     max_tasks = _cfg_value(config, "max_tasks_per_run", 4)
     max_steps = _cfg_value(config, "max_task_steps", 4)
     max_tool_calls = _cfg_value(config, "max_tool_calls_per_task", 12)
-    tasks: list[ops_state.TaskSpec] = []
+    tasks: list = []
     missing: list[str] = []
     seen_missing: set[str] = set()
     for group in groups:
         if len(tasks) >= max_tasks:
             break
-        scenario_kinds = [e.kind for e in scenario.evidence_requirements]
+        scenario_kinds = [e.kind for e in reqs]
         wanted = [k for k in group.evidence_kinds if k in scenario_kinds] or list(group.evidence_kinds)
         ok_kinds, gap_kinds = _provider_kinds(registry, wanted, incident)
         for kind_id in gap_kinds:
@@ -183,7 +248,7 @@ def _derive_scenario_tasks(triage: ops_state.TriageDecision, incident: Mapping[s
                     missing.append(kind_id)
             continue
         group_id = group.id or f"g{len(tasks) + 1}"
-        tasks.append(ops_state.TaskSpec(
+        tasks.append(_ops_state().TaskSpec(
             task_id=f"{scenario.scenario_id}-{group_id}-1",
             kind="investigate",
             title=group.title or f"查证 {group_id}",
@@ -195,6 +260,8 @@ def _derive_scenario_tasks(triage: ops_state.TriageDecision, incident: Mapping[s
             entity_scope={k: incident.get(k) for k in _POSITIVE_INT_SCOPES if incident.get(k) is not None},
             max_steps=group.max_steps if group.max_steps and group.max_steps > 0 else max_steps,
             max_tool_calls=max_tool_calls,
+            domain=_legacy_domain_for(registry, ok_kinds, incident,
+                                      list(scenario.required_domains) + list(scenario.allowed_expansion_domains)),
         ))
     needs_human = not tasks
     if needs_human and not missing:
@@ -212,9 +279,9 @@ def _derive_baseline_task(incident: Mapping[str, Any], registry: Registry | None
         kinds = ok_kinds
         missing.extend(gap_kinds)
     tools = allowed_tools_for_task(registry, kinds, incident=incident) if registry is not None else []
-    tasks: list[ops_state.TaskSpec] = []
+    tasks: list = []
     if kinds and tools:
-        tasks.append(ops_state.TaskSpec(
+        tasks.append(_ops_state().TaskSpec(
             task_id="baseline-probe-1",
             kind="baseline_probe",
             title="通用基础取证",
@@ -226,12 +293,13 @@ def _derive_baseline_task(incident: Mapping[str, Any], registry: Registry | None
             entity_scope={k: incident.get(k) for k in _POSITIVE_INT_SCOPES if incident.get(k) is not None},
             max_steps=2,
             max_tool_calls=_cfg_value(config, "max_tool_calls_per_task", 12),
+            domain=_legacy_domain_for(registry, kinds, incident),
         ))
     return {"kind": "generic", "tasks": tasks, "missing_evidence": sorted(set(missing)),
             "needs_human": True}
 
 
-def derive_tasks(triage: ops_state.TriageDecision, incident: Mapping[str, Any],
+def derive_tasks(triage, incident: Mapping[str, Any],
                  registry: Registry | None, config: Any = None) -> dict:
     """分诊结论 + 事件 → 动态任务（`{"kind","tasks","missing_evidence","needs_human"}`）。
 

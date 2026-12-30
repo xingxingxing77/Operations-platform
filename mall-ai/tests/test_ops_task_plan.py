@@ -168,8 +168,8 @@ def test_derive_tasks_payment_not_posted_groups_by_family_not_five():
     by_id = {t.task_id: t for t in tasks}
     # 每组工具面只含本族能力；payment 族含 payment_facts/active_pay_query，order 族含 order_history
     pay_task = next(t for t in tasks if "payment_facts" in t.evidence_kinds)
-    assert pay_task.allowed_tools == ["db_readonly:payment_facts"]
-    assert "active_pay_query" not in pay_task.allowed_tools
+    # payment 族任务含 payment_facts + strict 假设 H1 所需的 active_pay_query（通道查单）
+    assert pay_task.allowed_tools == ["active_pay_query", "db_readonly:payment_facts"]
     trade_task = next(t for t in tasks if "trade_events" in t.evidence_kinds)
     assert trade_task.allowed_tools == ["trade_events"]
     order_task = next(t for t in tasks if "order_history" in t.evidence_kinds)
@@ -183,6 +183,7 @@ def test_derive_tasks_payment_not_posted_groups_by_family_not_five():
         _incident(type="PAY_AMOUNT_MISMATCH"), _registry(), _CFG)
     pay2 = next(t for t in out2["tasks"] if "payment_facts" in t.evidence_kinds)
     assert "active_pay_query" in pay2.allowed_tools and "db_readonly:payment_facts" in pay2.allowed_tools
+    assert "db_readonly:order_history" not in pay2.allowed_tools
 
 
 def test_derive_tasks_count_varies_with_groups_2_4_6():

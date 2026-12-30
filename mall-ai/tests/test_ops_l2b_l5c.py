@@ -252,9 +252,10 @@ async def test_run_diagnosis_wires_shared_gate_and_counts_calls(monkeypatch):
     result = await ops_job.run_diagnosis(
         9, runtime=rt,
         executor=RoleQueueExecutor({
-            "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
             "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
                   lambda: _final_doc("A", log.ids_for("A")[0])],
+            "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+                  lambda: _final_doc("B", log.ids_for("B")[0])],
             "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
                   lambda: _final_doc("E", log.ids_for("E")[0])],
             "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
@@ -265,7 +266,7 @@ async def test_run_diagnosis_wires_shared_gate_and_counts_calls(monkeypatch):
     assert result["result"] == "DONE"
     assert gate.max_observed >= 1                 # 调用确实经过了共享闸
     assert gate.in_flight == 0                    # 全部释放
-    assert result["budget_calls"] == 7            # 预算闸仍然生效（coordinator1 + A2 + E2 + analyst1 + planner1）
+    assert result["budget_calls"] == 8            # 预算闸仍然生效（三族任务各 2 + analyst 1 + planner 1，无协调器）
 
 
 # ===========================================================================
@@ -279,9 +280,10 @@ async def test_step_trace_rows_carry_full_call_ledger():
     result = await ops_job.run_diagnosis(
         9, runtime=rt,
         executor=RoleQueueExecutor({
-            "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
             "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
                   lambda: _final_doc("A", log.ids_for("A")[0])],
+            "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+                  lambda: _final_doc("B", log.ids_for("B")[0])],
             "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
                   lambda: _final_doc("E", log.ids_for("E")[0])],
             "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],

@@ -114,6 +114,16 @@ class DiagnosisRuntime:
 _LLM_DIGEST_CHARS = 12
 
 
+
+
+def _prompt_version() -> str:
+    """提示词模板内容共享指纹（sha256 前 12 位）；写进 run 快照与 llm.completed。"""
+    try:
+        from app.prompts import ops as ops_prompts
+        return ops_prompts.prompt_version()
+    except Exception:  # noqa: BLE001 —— 旧快照/缺失时如实空串，不伪造
+        return ""
+
 def _llm_prompt_digest(messages: Any) -> str:
     """提示词摘要（只存短 digest，⛔ 落原始提示词正文）。"""
     raw = json.dumps(messages, ensure_ascii=False, sort_keys=True, default=str)
@@ -209,7 +219,8 @@ def _recorded_llm_executor(executor: Callable, *, run_id: int, writer: ops_event
                 str(context.get("stage") or ""), model_version,
                 prompt_tokens, completion_tokens, total_tokens, latency_ms, finish_reason,
                 costCny=cost_cny, pricingVersion=pricing_version, pricingReason=pricing_reason,
-                promptDigest=prompt_digest, responseDigest=response_digest)
+                promptDigest=prompt_digest, responseDigest=response_digest,
+                promptVersion=_prompt_version())
             try:
                 writer.append(event)
             except Exception:
@@ -461,6 +472,7 @@ def _directed_snapshot(*, domain: str, incident: dict, model_version: str,
         "hypotheses": [],
         "missing_evidence": missing,
         "model_version": model_version,
+        "prompt_version": _prompt_version(),
         "plan_generation_status": "SKIPPED",
         "plan_generation_reason": "DIRECTED_INVESTIGATION",
         "terminal_reason": (f"DIRECTED_INVESTIGATION_FAILED:{error}" if error else "DIRECTED_INVESTIGATION")[:191],
@@ -797,6 +809,7 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
                 "hypotheses": final.get("hypotheses") or [],
                 "missing_evidence": diagnosis.get("missing_evidence") or [],
                 "model_version": model_version,
+                "prompt_version": _prompt_version(),
                 "plan_generation_status": draft_status.get("status", "NOT_ATTEMPTED"),
                 "plan_generation_reason": draft_status.get("reason")}
     if lease_lost.is_set():   # 起草后失租：⛔ 拿旧 fence 收口；已写草稿留给恢复/人工核账

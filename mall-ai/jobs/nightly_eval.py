@@ -387,29 +387,56 @@ def check_comment_analysis(case: StructuredCase, artifact: object) -> tuple[bool
 
 
 def check_ops_coordinator(case: StructuredCase, artifact: object) -> tuple[bool, str]:
-    """检查协调器冒烟产物：原文必须解析成合法 TaskPlan、走分派校验不降级、且**计划自身**派齐
-    expectDomains 的必派域（decide_dispatch 会自动补齐必派域，所以域集检查要看解析出的计划原文——
-    2026-10-18 Q12「分派域集不齐 8/8 降级」的夜间防复发格；05 §9 评测分层的最低夜间判据）。"""
+    """检查诊断任务计划产物（AG-P3 任务级口径）：原文必须解析成合法 TaskPlan，
+    任务数 1~4 且非固定 5，计划域覆盖 expectDomains、不越出注册表允许集。"""
     from app.agents import ops_diagnosis
-    from app import ops_state
 
     if not isinstance(artifact, str) or not artifact.strip():
         return False, "产物为空"
     plan = ops_diagnosis._parse_task_plan(artifact)
     if plan is None:
         return False, "解析失败：输出不是合法 TaskPlan JSON（夜间最低判据：解析成功率必须 > 0）"
-    decision = ops_state.decide_dispatch(
-        plan, failure=None,
-        allowed_tools=ops_diagnosis.DOMAIN_TOOLS,
-        required_domains=(), allowed_domains=frozenset(ops_diagnosis.DOMAIN_TOOLS))
-    if decision.degraded:
-        return False, f"分派校验降级：{decision.reason}"
-    got_domains = sorted({t.domain for t in plan.tasks})
+    tasks = list(plan.tasks)
+    if not (1 <= len(tasks) <= 4) or len(tasks) == 5:
+        return False, f"任务数不合任务级口径（应为 1~4）：实得 {len(tasks)}"
+    got_domains = sorted({t.domain for t in tasks if t.domain})
     want = [d for d in str(case.expect.get("expectDomains") or "").split(",") if d]
     missing = [d for d in want if d not in got_domains]
     if missing:
         return False, f"必派域缺失：{missing}（计划实派 {got_domains}）"
-    return True, f"domains={got_domains} tasks={len(plan.tasks)}"
+    return True, f"domains={got_domains} tasks={len(tasks)}"
+
+
+def _derive_coordinator_artifact(prompt: str) -> str:
+    """AG-P3：从事件类型确定性派生任务计划（零模型调用），输出 TaskPlan JSON 供夜间冒烟判据消费。"""
+    from app import ops_state
+    from app.ops_registry import current_registry
+    from app.ops_registry import derive as registry_derive
+
+    raw_type = None
+    import json as _json
+    import re as _re
+    m = _re.search(r'"type":\s*"([^"]+)"', str(prompt or ""))
+    if m:
+        raw_type = m.group(1)
+    registry = getattr(current_registry(), "registry", None)
+    if registry is None:
+        return json.dumps({"kind": "unknown", "tasks": []})
+    node, _ = registry.resolve_taxonomy(raw_type)
+    resolution = registry.resolve_scenario(raw_type)
+    triage = ops_state.TriageDecision(
+        raw_type=raw_type,
+        status="resolved" if resolution.resolved else resolution.status,
+        taxonomy_node=node.id if node is not None else None,
+        scenario_id=resolution.scenario_id if resolution.resolved else None,
+        reason=resolution.reason, needs_human=not resolution.resolved)
+    # 只验派生计划形状：给一份带主键的代表性事件（不执行工具、不落库）
+    derived = registry_derive.derive_tasks(
+        triage, {"type": raw_type, "order_id": 1, "order_sn": "SMOKE",
+                 "apply_id": 21, "sku_id": 98, "seckill_goods_id": 31}, registry)
+    return ops_state.TaskPlan(
+        kind="scenario" if triage.status == "resolved" else "generic",
+        tasks=derived.get("tasks") or []).model_dump_json()
 
 
 CHECKERS: dict[str, Callable[[StructuredCase, object], tuple[bool, str]]] = {
@@ -456,12 +483,8 @@ def structured_answerers(llm, *, answer_max_tokens: int) -> dict[str, Structured
         return await analyzer.analyze(case.prompt)
 
     async def _ops_coordinator(case: StructuredCase) -> object:
-        # 走诊断图的协调器缝（系统提示词 + 最小化 incident 事实），不是绕过产品另写提示词；
-        # 记账走 collect_and_record（评估发起的调用统一从那里入账，capability=ops_coordinator）。
-        _gate(case)
-        from app.agents.ops_diagnosis import COORDINATOR_SYSTEM, _llm_messages
-        return await collect_and_record(llm, _llm_messages(COORDINATOR_SYSTEM, case.prompt),
-                                        answer_max_tokens, "ops_coordinator")
+        # AG-P3：命中场景的分诊/任务派生纯确定性（零模型调用），夜间只验派生计划形状与任务级口径。
+        return _derive_coordinator_artifact(case.prompt)
 
     return {"text2sql": _text2sql, "comment_analysis": _comment,
             "ops_coordinator": _ops_coordinator}

@@ -55,7 +55,7 @@ def build_repair_instruction(errors: list[dict]) -> str:
 def verify_diagnosis(diagnosis: Mapping[str, Any], *, evidence_log, scenario_id: str | None = None,
                      allowed_actions: Iterable[str] = (), action_params: Mapping[str, Any] | None = None,
                      registry=None, extra_forbidden: Iterable[str] = (),
-                     needs_human: bool = False) -> ops_state.VerificationResult:
+                     needs_human: bool = False, require_params: bool = True) -> ops_state.VerificationResult:
     """对分析师产出的 diagnosis 做确定性校验；返回 `VerificationResult`。"""
     errors: list[dict] = []
     rows = evidence_log.rows_by_id() if evidence_log is not None else {}
@@ -114,8 +114,8 @@ def verify_diagnosis(diagnosis: Mapping[str, Any], *, evidence_log, scenario_id:
         elif allowed and action not in allowed:
             errors.append({"code": "action_not_allowed", "action": action,
                            "detail": "动作不在本场景正白名单"})
-        if not errors or not any(e["code"] in ("action_forbidden", "action_not_allowed")
-                                 for e in errors):
+        if require_params and (not errors or not any(
+                e["code"] in ("action_forbidden", "action_not_allowed") for e in errors)):
             param_errors = ops_params.validate_action_params(action, diagnosis.get("recommended_params") or {})
             for msg in param_errors:
                 errors.append({"code": "param_invalid", "action": action, "detail": msg})

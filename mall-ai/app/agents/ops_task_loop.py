@@ -225,6 +225,7 @@ def _build_task_messages(task: ops_state.TaskSpec, incident: Mapping[str, Any],
     safe = {k: incident.get(k) for k in PROMPT_INCIDENT_FIELDS if incident.get(k) is not None}
     brief = {
         "task_id": task.task_id, "kind": task.kind, "title": task.title,
+        "domain": task.domain,
         "objective": task.objective, "questions": list(task.questions),
         "evidence_kinds": list(task.evidence_kinds), "max_steps": task.max_steps,
         "max_tool_calls": task.max_tool_calls,

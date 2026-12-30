@@ -26,6 +26,10 @@ EVENT_TYPES: tuple[str, ...] = (
     "evidence_collected", "node_started", "node_completed", "diagnosis_completed",
     "repair_plan_created", "run_completed", "run_insufficient_evidence", "run_cancelling",
     "run_cancelled", "run_failed", "heartbeat", "llm.completed",
+    # AG-P3 任务级事件（载荷 camelCase）
+    "triage_resolved", "task_created", "task_step", "task_completed", "task_failed",
+    "task_budget_exhausted", "followup_requested", "verification_passed",
+    "verification_failed", "case_dossier_loaded", "needs_human",
 )
 
 #: 当前正在进行的模型调用上下文（agentId/role/stage），由图节点在调用 executor 前设置、
@@ -184,6 +188,75 @@ def run_insufficient_evidence(run_id: int, reason: str = "") -> dict:
 def run_cancelling(run_id: int, actor: str) -> dict:
     """取消请求已受理（CANCELLING，非终态；收敛到 CANCELLED 后发 run_cancelled）。"""
     return _evt("run_cancelling", run_id, actor=actor)
+
+
+# ---------------------------------------------------------------------------
+# AG-P3 任务级事件（载荷 camelCase）
+# ---------------------------------------------------------------------------
+
+def triage_resolved(run_id: int, *, taxonomyNode: str | None, scenarioId: str | None,
+                    status: str, needsHuman: bool) -> dict:
+    """分诊完成（场景命中零模型 / 未知转人工）。"""
+    return _evt("triage_resolved", run_id, taxonomyNode=taxonomyNode, scenarioId=scenarioId,
+                status=status, needsHuman=needsHuman)
+
+
+def task_created(run_id: int, *, taskId: str, kind: str, title: str,
+                 evidenceKinds: list, allowedToolsVersion: str = "") -> dict:
+    """一个调查任务被派生并派发。"""
+    return _evt("task_created", run_id, taskId=taskId, kind=kind, title=title,
+                evidenceKinds=list(evidenceKinds), allowedToolsVersion=allowedToolsVersion)
+
+
+def task_step(run_id: int, *, taskId: str, step: int, action: str, status: str,
+              summary: str = "") -> dict:
+    """任务循环的一步（工具调用/修复/终稿）。"""
+    return _evt("task_step", run_id, taskId=taskId, step=int(step), action=action,
+                status=status, summary=summary)
+
+
+def task_completed(run_id: int, *, taskId: str, status: str, stopReason: str,
+                   evidenceIds: list) -> dict:
+    """任务正常完成（带停止原因与产出证据 id）。"""
+    return _evt("task_completed", run_id, taskId=taskId, status=status,
+                stopReason=stopReason, evidenceIds=list(evidenceIds))
+
+
+def task_failed(run_id: int, *, taskId: str, reason: str) -> dict:
+    """任务失败（非预算耗尽类）。"""
+    return _evt("task_failed", run_id, taskId=taskId, reason=reason)
+
+
+def task_budget_exhausted(run_id: int, *, taskId: str, stopReason: str) -> dict:
+    """任务因步数/工具调用/无进展停止线结束。"""
+    return _evt("task_budget_exhausted", run_id, taskId=taskId, stopReason=stopReason)
+
+
+def followup_requested(run_id: int, *, evidenceKinds: list, questions: list, reason: str) -> dict:
+    """分析师请求补查（只声明证据缺口，无工具字段）。"""
+    return _evt("followup_requested", run_id, evidenceKinds=list(evidenceKinds),
+                questions=list(questions), reason=reason)
+
+
+def verification_passed(run_id: int, *, passed: bool, errorCount: int) -> dict:
+    """确定性校验通过。"""
+    return _evt("verification_passed", run_id, passed=bool(passed), errorCount=int(errorCount))
+
+
+def verification_failed(run_id: int, *, passed: bool, errors: list) -> dict:
+    """确定性校验未通过（带违规 code 列表）。"""
+    return _evt("verification_failed", run_id, passed=bool(passed), errors=list(errors))
+
+
+def case_dossier_loaded(run_id: int, *, sections: int, truncated: bool) -> dict:
+    """案件档案摘要加载（AG-P4 完整实现前可消 0 sections）。"""
+    return _evt("case_dossier_loaded", run_id, sections=int(sections),
+                truncated=bool(truncated))
+
+
+def needs_human(run_id: int, *, reason: str) -> dict:
+    """转人工队列（未知场景/校验仍不过等）。"""
+    return _evt("needs_human", run_id, reason=reason)
 
 
 def heartbeat(run_id: int) -> dict:
