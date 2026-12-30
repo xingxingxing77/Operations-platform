@@ -93,8 +93,8 @@ ARM_SCRIPTED = "scripted"
 ARM_REAL = "real-model"
 
 #: L2 §7-9 冻结的真实接口与模型：与运行时配置不一致 ⇒ 拒发（⛔ 静默换模型凑绿）
-FROZEN_MODEL = "step-3.5-flash"
-FROZEN_BASE_URL = "https://api.stepfun.com/v1"
+FROZEN_MODEL = "deepseek-v4.1-flash"
+FROZEN_BASE_URL = "https://opencode.ai/zen/go/v1"
 
 #: L2 §6.2 本轮统一硬闸（⛔ 按臂、按案例、按重跑、按运行组重置）
 TOTAL_MAX_COST_CNY = decimal.Decimal("5")
