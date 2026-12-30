@@ -1,0 +1,530 @@
+schema_version: 1
+facets:
+  layer:
+  - business
+  - integration
+  - data_sync
+  - platform
+  - security
+  - external
+  phenomenon:
+  - state_inconsistent
+  - missing_event
+  - duplicate_event
+  - latency
+  - resource_exhausted
+  - sync_lag
+  - execution_failed
+  - config_error
+  - external_error
+  - risk_anomaly
+nodes:
+- id: biz.order.paid_not_posted
+  parent: null
+  name: 支付成功但订单未更新（回调丢失/重复）
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - PAY_ORDER_MISMATCH
+  legacy_domain: A
+  default_scenarios:
+  - payment_not_posted
+  default_evidence_kinds:
+  - order_history
+  - payment_facts
+  - trade_events
+  default_playbooks:
+  - order_payment_consistency
+  severity_hint: 2
+  enabled: true
+- id: biz.order.payment_amount_mismatch
+  parent: null
+  name: 支付金额与订单金额不一致
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - PAY_AMOUNT_MISMATCH
+  legacy_domain: A
+  default_scenarios:
+  - payment_amount_mismatch
+  default_evidence_kinds:
+  - active_pay_query
+  - payment_facts
+  default_playbooks:
+  - order_payment_consistency
+  severity_hint: 2
+  enabled: true
+- id: biz.order.paid_order_closed
+  parent: null
+  name: 已付款订单被关闭
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - PAID_ORDER_CLOSED
+  legacy_domain: A
+  default_scenarios:
+  - paid_order_closed
+  default_evidence_kinds:
+  - order_history
+  - payment_facts
+  default_playbooks:
+  - order_payment_consistency
+  severity_hint: 2
+  enabled: true
+- id: biz.order.receive_state_conflict
+  parent: null
+  name: 收货状态矛盾
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - RECEIVE_STATE_CONFLICT
+  legacy_domain: A
+  default_scenarios:
+  - receive_state_conflict
+  default_evidence_kinds:
+  - order_history
+  - order_snapshot
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: biz.order.soft_deleted_active
+  parent: null
+  name: 进行中订单被软删
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - SOFT_DELETED_ACTIVE_ORDER
+  legacy_domain: A
+  default_scenarios:
+  - soft_deleted_active_order
+  default_evidence_kinds:
+  - order_history
+  - order_snapshot
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: biz.order.timeout_cancel_missing
+  parent: null
+  name: 超时未付订单未被关闭
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - TIMEOUT_UNPAID_NOT_CANCELLED
+  legacy_domain: A
+  default_scenarios:
+  - timeout_cancel_missing
+  default_evidence_kinds:
+  - message_attempt
+  - order_history
+  - rabbitmq_queue
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: biz.aftersale.refund_not_initiated
+  parent: null
+  name: 退款请求未发起
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - REFUND_NOT_INITIATED
+  legacy_domain: B
+  default_scenarios:
+  - refund_not_initiated
+  default_evidence_kinds:
+  - refund_state
+  - return_apply_state
+  default_playbooks:
+  - order_payment_consistency
+  severity_hint: 2
+  enabled: true
+- id: biz.aftersale.refund_status_unknown
+  parent: null
+  name: 退款状态未知
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - REFUND_STATUS_UNKNOWN
+  legacy_domain: B
+  default_scenarios:
+  - refund_status_unknown
+  default_evidence_kinds:
+  - active_pay_query
+  - refund_state
+  default_playbooks:
+  - order_payment_consistency
+  severity_hint: 2
+  enabled: true
+- id: biz.aftersale.refund_done_still_processing
+  parent: null
+  name: 退款已到账但本地仍处理中
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - REFUND_DONE_STILL_PROCESSING
+  legacy_domain: B
+  default_scenarios:
+  - refund_done_still_processing
+  default_evidence_kinds:
+  - refund_state
+  - return_apply_state
+  default_playbooks:
+  - order_payment_consistency
+  severity_hint: 2
+  enabled: true
+- id: biz.stock.lock_mismatch
+  parent: null
+  name: 库存锁定账与订单不一致
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - STOCK_LOCK_LEDGER_MISMATCH
+  legacy_domain: C
+  default_scenarios:
+  - stock_lock_mismatch
+  default_evidence_kinds:
+  - order_stock_items
+  - stock_snapshot
+  default_playbooks:
+  - inventory_consistency
+  severity_hint: 2
+  enabled: true
+- id: biz.stock.seckill_redis_mismatch
+  parent: null
+  name: 秒杀 Redis 余量与 DB 不一致
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - SECKILL_STOCK_MISMATCH
+  legacy_domain: C
+  default_scenarios:
+  - seckill_stock_mismatch
+  default_evidence_kinds:
+  - redis_stock_mismatch
+  - stock_snapshot
+  default_playbooks:
+  - inventory_consistency
+  severity_hint: 2
+  enabled: true
+- id: biz.stock.low_stock
+  parent: null
+  name: 可售库存偏低
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - resource_exhausted
+  aliases_event_types:
+  - LOW_STOCK
+  legacy_domain: C
+  default_scenarios:
+  - low_stock
+  default_evidence_kinds:
+  - stock_snapshot
+  default_playbooks:
+  - inventory_consistency
+  severity_hint: 2
+  enabled: true
+- id: biz.aftersale.return_handle_overdue
+  parent: null
+  name: 退货审核处理超时
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - RETURN_HANDLE_OVERDUE
+  legacy_domain: D
+  default_scenarios:
+  - return_handle_overdue
+  default_evidence_kinds:
+  - return_apply_state
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: biz.aftersale.coupon_not_returned
+  parent: null
+  name: 取消/退款后优惠券未归还
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - COUPON_NOT_RETURNED
+  legacy_domain: D
+  default_scenarios:
+  - coupon_not_returned
+  default_evidence_kinds:
+  - coupon_state
+  - order_history
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: biz.aftersale.points_ledger_missing
+  parent: null
+  name: 积分变更流水缺失
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - POINTS_LEDGER_MISSING
+  legacy_domain: D
+  default_scenarios:
+  - points_ledger_missing
+  default_evidence_kinds:
+  - points_history
+  - points_snapshot
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: biz.aftersale.return_refund_mismatch
+  parent: null
+  name: 退款金额与退货商品不匹配
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - RETURN_REFUND_MISMATCH
+  legacy_domain: B
+  default_scenarios:
+  - return_refund_mismatch
+  default_evidence_kinds:
+  - order_stock_items
+  - return_apply_state
+  default_playbooks:
+  - inventory_consistency
+  severity_hint: 2
+  enabled: true
+- id: infra.sync.es_sync_failure
+  parent: null
+  name: ES 同步失败积压
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - ES_SYNC_FAIL_PENDING
+  legacy_domain: E
+  default_scenarios:
+  - es_sync_failure
+  default_evidence_kinds:
+  - es_sync_fail_list
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: biz.order.idempotency_suspect
+  parent: null
+  name: 下单幂等守卫疑似失效
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - ORDER_IDEMPOTENCY_SUSPECT
+  legacy_domain: A
+  default_scenarios:
+  - order_idempotency_suspect
+  default_evidence_kinds:
+  - order_history
+  - order_snapshot
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: biz.order.unshipped_over_sla
+  parent: null
+  name: 发货超期（已付款待发货超 SLA）
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - UNSHIPPED_OVER_SLA
+  legacy_domain: A
+  default_scenarios:
+  - unshipped_over_sla
+  default_evidence_kinds:
+  - order_snapshot
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: infra.message.dlq_backlog
+  parent: null
+  name: 死信队列积压
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - DLQ_BACKLOG
+  legacy_domain: E
+  default_scenarios:
+  - dlq_backlog
+  default_evidence_kinds:
+  - rabbitmq_queue
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: infra.http.5xx_rate_high
+  parent: null
+  name: HTTP 5xx 率过高
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - HTTP_5XX_RATE_HIGH
+  legacy_domain: E
+  default_scenarios:
+  - http_5xx_rate_high
+  default_evidence_kinds:
+  - metric_snapshot
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: infra.http.p99_high
+  parent: null
+  name: HTTP p99 时延过高
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - HTTP_P99_HIGH
+  legacy_domain: E
+  default_scenarios:
+  - http_p99_high
+  default_evidence_kinds:
+  - metric_snapshot
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: infra.db.pool_exhausted
+  parent: null
+  name: 数据库连接池耗尽
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - DATASOURCE_POOL_EXHAUSTED
+  legacy_domain: E
+  default_scenarios:
+  - datasource_pool_exhausted
+  default_evidence_kinds:
+  - metric_snapshot
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: infra.redis.memory_high
+  parent: null
+  name: Redis 内存占用过高
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - REDIS_MEMORY_HIGH
+  legacy_domain: E
+  default_scenarios:
+  - redis_memory_high
+  default_evidence_kinds:
+  - metric_snapshot
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: ops.system.job_stale
+  parent: null
+  name: 系统作业过期（心跳/看护告警）
+  layer: platform
+  objects:
+  - service
+  phenomena:
+  - execution_failed
+  aliases_event_types:
+  - SYSTEM_JOB_STALE
+  legacy_domain: E
+  default_scenarios: []
+  default_evidence_kinds:
+  - metric_snapshot
+  default_playbooks:
+  - message_async
+  severity_hint: 2
+  enabled: true
+- id: manual.report
+  parent: null
+  name: 人工报障
+  layer: business
+  objects:
+  - order
+  phenomena:
+  - state_inconsistent
+  aliases_event_types:
+  - MANUAL_REPORT
+  legacy_domain: null
+  default_scenarios: []
+  default_evidence_kinds:
+  - order_snapshot
+  default_playbooks:
+  - order_payment_consistency
+  severity_hint: 2
+  enabled: true

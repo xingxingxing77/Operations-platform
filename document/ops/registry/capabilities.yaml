@@ -1,0 +1,665 @@
+schema_version: 1
+capabilities:
+- id: active_pay_query
+  kind: http_read
+  provider_ref: active_pay_query
+  description: 支付通道实时查单（只读）
+  input_schema:
+    order_sn:
+      type: string
+      minimum: 1
+      required: true
+  entity_scope: order_sn
+  output:
+    evidence_kind: active_pay_query
+    facts:
+    - id
+    - order_id
+    - order_sn
+    - trade_status
+    - amount
+    - currency
+    - channel
+    - queried_at
+    source_type: 2
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - B
+  legacy_domains:
+  - B
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:comment_ai_fail_list
+  kind: db_query
+  provider_ref: comment_ai_fail_list
+  description: 读取 AI 评论分析失败账 PENDING 行（pms_comment_ai_fail_log）
+  input_schema:
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 200
+      required: true
+      min: 1
+      max: 200
+  entity_scope: none
+  output:
+    evidence_kind: comment_ai_fail_list
+    facts:
+    - id
+    - comment_id
+    - product_id
+    - attempted_action
+    - attempts
+    - status
+    - create_time
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - E
+  legacy_domains:
+  - E
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:coupon_state
+  kind: db_query
+  provider_ref: coupon_state
+  description: 读取优惠券使用状态（sms_coupon_history）
+  input_schema:
+    order_id:
+      type: integer
+      minimum: 1
+      required: true
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 200
+      required: true
+      min: 1
+      max: 200
+  entity_scope: order_id
+  output:
+    evidence_kind: coupon_state
+    facts:
+    - id
+    - coupon_id
+    - member_id
+    - order_id
+    - order_sn
+    - use_status
+    - use_time
+    - create_time
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - D
+  legacy_domains:
+  - D
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:es_sync_fail_list
+  kind: db_query
+  provider_ref: es_sync_fail_list
+  description: 读取 ES 同步失败账 PENDING 行（pms_es_sync_fail_log）
+  input_schema:
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 200
+      required: true
+      min: 1
+      max: 200
+  entity_scope: none
+  output:
+    evidence_kind: es_sync_fail_list
+    facts:
+    - id
+    - product_id
+    - attempted_action
+    - attempts
+    - status
+    - create_time
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - E
+  legacy_domains:
+  - E
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:order_history
+  kind: db_query
+  provider_ref: order_history
+  description: 读取订单操作历史（oms_order_operate_history）
+  input_schema:
+    order_id:
+      type: integer
+      minimum: 1
+      required: true
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 200
+      required: true
+      min: 1
+      max: 200
+  entity_scope: order_id
+  output:
+    evidence_kind: order_history
+    facts:
+    - id
+    - order_id
+    - create_time
+    - order_status
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - A
+  - E
+  legacy_domains:
+  - A
+  - E
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:order_snapshot
+  kind: db_query
+  provider_ref: order_snapshot
+  description: 读取订单快照（oms_order 订单主表列）
+  input_schema:
+    order_id:
+      type: integer
+      minimum: 1
+      required: true
+  entity_scope: order_id
+  output:
+    evidence_kind: order_snapshot
+    facts:
+    - id
+    - order_sn
+    - status
+    - pay_type
+    - total_amount
+    - pay_amount
+    - payment_time
+    - confirm_status
+    - receive_time
+    - delete_status
+    - create_time
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - A
+  legacy_domains:
+  - A
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:order_stock_items
+  kind: db_query
+  provider_ref: order_stock_items
+  description: 读取订单商品项（oms_order_item）
+  input_schema:
+    order_id:
+      type: integer
+      minimum: 1
+      required: true
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 200
+      required: true
+      min: 1
+      max: 200
+  entity_scope: order_id
+  output:
+    evidence_kind: order_stock_items
+    facts:
+    - id
+    - order_id
+    - product_id
+    - product_sku_id
+    - product_sku_code
+    - product_quantity
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - C
+  - D
+  legacy_domains:
+  - C
+  - D
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:payment_facts
+  kind: db_query
+  provider_ref: payment_facts
+  description: 读取订单的本地支付事实（oms_order 支付相关列）
+  input_schema:
+    order_id:
+      type: integer
+      minimum: 1
+      required: true
+  entity_scope: order_id
+  output:
+    evidence_kind: payment_facts
+    facts:
+    - id
+    - order_sn
+    - status
+    - pay_type
+    - pay_amount
+    - total_amount
+    - payment_time
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - B
+  legacy_domains:
+  - B
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:points_history
+  kind: db_query
+  provider_ref: points_history
+  description: 读取会员积分流水（ums_integration_change_history）
+  input_schema:
+    order_id:
+      type: integer
+      minimum: 1
+      required: true
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 200
+      required: true
+      min: 1
+      max: 200
+  entity_scope: order_id
+  output:
+    evidence_kind: points_history
+    facts:
+    - id
+    - member_id
+    - create_time
+    - change_type
+    - change_count
+    - source_type
+    - operate_man
+    - operate_note
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - D
+  legacy_domains:
+  - D
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:points_snapshot
+  kind: db_query
+  provider_ref: points_snapshot
+  description: 读取会员积分快照（ums_member）
+  input_schema:
+    order_id:
+      type: integer
+      minimum: 1
+      required: true
+  entity_scope: order_id
+  output:
+    evidence_kind: points_snapshot
+    facts:
+    - id
+    - integration
+    - history_integration
+    - growth
+    - history_growth
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - D
+  legacy_domains:
+  - D
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:refund_state
+  kind: db_query
+  provider_ref: refund_state
+  description: 读取退款状态（oms_order_return_apply 退款列）
+  input_schema:
+    apply_id:
+      type: integer
+      minimum: 1
+      required: true
+  entity_scope: apply_id
+  output:
+    evidence_kind: refund_state
+    facts:
+    - id
+    - order_id
+    - order_sn
+    - status
+    - refund_status
+    - refund_trade_no
+    - return_amount
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - B
+  legacy_domains:
+  - B
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:return_apply_state
+  kind: db_query
+  provider_ref: return_apply_state
+  description: 读取售后单状态（oms_order_return_apply）
+  input_schema:
+    apply_id:
+      type: integer
+      minimum: 1
+      required: true
+  entity_scope: apply_id
+  output:
+    evidence_kind: return_apply_state
+    facts:
+    - id
+    - order_id
+    - order_sn
+    - status
+    - refund_status
+    - refund_trade_no
+    - return_amount
+    - handle_time
+    - create_time
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - D
+  legacy_domains:
+  - D
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: db_readonly:stock_snapshot
+  kind: db_query
+  provider_ref: stock_snapshot
+  description: 读取库存快照（pms_sku_stock）
+  input_schema:
+    sku_id:
+      type: integer
+      minimum: 1
+      required: true
+  entity_scope: sku_id
+  output:
+    evidence_kind: stock_snapshot
+    facts:
+    - id
+    - sku_code
+    - product_id
+    - stock
+    - lock_stock
+    source_type: 1
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - C
+  legacy_domains:
+  - C
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: order_timeline
+  kind: http_read
+  provider_ref: order_timeline
+  description: 读取订单链路时间线（portal 内部只读接口）
+  input_schema:
+    order_id:
+      type: integer
+      minimum: 1
+      required: true
+  entity_scope: order_id
+  output:
+    evidence_kind: order_timeline
+    facts: []
+    source_type: 2
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - A
+  legacy_domains:
+  - A
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: redis_stock_mismatch
+  kind: redis_read
+  provider_ref: redis_stock_mismatch
+  description: 秒杀 Redis 计数与 DB 库存对账（只读）
+  input_schema:
+    seckill_goods_id:
+      type: integer
+      minimum: 1
+      required: true
+  entity_scope: seckill_goods_id
+  output:
+    evidence_kind: redis_stock_mismatch
+    facts: []
+    source_type: 2
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - C
+  legacy_domains:
+  - C
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: search_runbook
+  kind: es_search
+  provider_ref: search_runbook
+  description: 检索运维手册（参考知识，不写证据）
+  input_schema:
+    query:
+      type: string
+      minimum: 1
+      required: true
+  entity_scope: none
+  output:
+    evidence_kind: null
+    facts: []
+    source_type: 3
+  writes_evidence: false
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags: []
+  legacy_domains: []
+  mcp_exposed: false
+  version: 1
+  enabled: true
+- id: trade_events
+  kind: http_read
+  provider_ref: trade_events
+  description: 读取订单交易事件（portal 内部只读接口）
+  input_schema:
+    order_id:
+      type: integer
+      minimum: 1
+      required: true
+  entity_scope: order_id
+  output:
+    evidence_kind: trade_events
+    facts:
+    - id
+    - order_id
+    - order_sn
+    - event_type
+    - source
+    - occurred_at
+    - create_time
+    - outcome
+    - error_code
+    source_type: 2
+  writes_evidence: true
+  read_only: true
+  timeout_ms: 5000
+  retry:
+    max_attempts: 2
+    transient_only: true
+    backoff_ms: 50
+  cost_class: low
+  cache_ttl_seconds: 0
+  redaction: default
+  tags:
+  - E
+  legacy_domains:
+  - E
+  mcp_exposed: false
+  version: 1
+  enabled: true
