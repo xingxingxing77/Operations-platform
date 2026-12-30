@@ -158,16 +158,6 @@ def test_strict_hypotheses_cover_unknown_refund_and_points_gaps():
     assert "H21" in points.strict_hypotheses
 
 
-def test_deterministic_dispatch_adds_strict_evidence_domains():
-    """确定性派单域 = 必派域 + strict 假设必需证据所在域（超时场景要补 B 域通道读数）。"""
-    from app import ops_evidence_plan
-
-    timeout = ops_scenarios.get_scenario("timeout_cancel_missing")
-    assert ops_evidence_plan.deterministic_domains(timeout) == ("A", "E", "B")
-    payment = ops_scenarios.get_scenario("payment_not_posted")
-    assert ops_evidence_plan.deterministic_domains(payment) == ("A", "B", "E")
-    refund = ops_scenarios.get_scenario("refund_not_initiated")
-    assert ops_evidence_plan.deterministic_domains(refund) == ("B", "D")
 
 
 def test_case_level_forbidden_actions_are_real_and_never_the_expected_action():

@@ -27,8 +27,8 @@ from jobs.ops_diagnose import estimate_call_cost_cny
 def _frozen_settings(**over):
     """冻结面全成立的设置替身（L2 §7-9 那一档）。"""
     base = dict(
-        llm_base_url="https://api.stepfun.com/v1/",
-        llm_model="step-3.5-flash",
+        llm_base_url="https://opencode.ai/zen/go/v1/",
+        llm_model="deepseek-v4.1-flash",
         llm_api_key="runtime-only",
         ops_diag_max_input_tokens=8000,
         ops_diag_max_output_tokens=4000,
@@ -47,7 +47,7 @@ def test_frozen_settings_pass_with_trailing_slash_base_url():
 
 
 @pytest.mark.parametrize("over, fragment", [
-    (dict(llm_model="step-3.5"), "模型不是冻结的"),
+    (dict(llm_model="deepseek-v4.1"), "模型不是冻结的"),
     (dict(llm_base_url="https://api.other.com/v1"), "接口不是冻结的"),
     (dict(llm_api_key=""), "没有模型凭据"),
     (dict(ops_diag_max_output_tokens=5000), "单发输出上限"),
@@ -66,8 +66,8 @@ def test_any_frozen_face_break_blocks_spend(over, fragment):
 # ---------------- ② 硬闸常量 = 总纲冻结值 ----------------
 
 def test_hard_caps_match_frozen_contract():
-    assert ev.FROZEN_MODEL == "step-3.5-flash"
-    assert ev.FROZEN_BASE_URL == "https://api.stepfun.com/v1"
+    assert ev.FROZEN_MODEL == "deepseek-v4.1-flash"
+    assert ev.FROZEN_BASE_URL == "https://opencode.ai/zen/go/v1"
     assert ev.TOTAL_MAX_COST_CNY == decimal.Decimal("5")
     assert ev.TOTAL_MAX_HTTP_CALLS == 120
     assert ev.TOTAL_MAX_INPUT_TOKENS == 8000
